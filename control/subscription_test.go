@@ -607,14 +607,30 @@ func TestSubscriptionEmptyPlaceholderFormatsAndOrderIsolation(t *testing.T) {
 		t.Fatal("subscription order allowed saving placeholder item")
 	}
 
-	// Hidden-native route with suspended landing must emit placeholder and never expose the direct credential.
+	// Admin presentation edits must be refused while active accounts only render placeholders.
+	if err := s.ChangeSubscriptionNames(context.Background(), map[string]string{"entry-example": ""}, map[string]string{"entry-example": "Renamed While Suspended"}); err == nil {
+		t.Fatal("subscription names saved without validating real subscription output")
+	}
+
+	// Hidden-native route with suspended landing must emit placeholder and never expose the direct credential,
+	// even when the account also retains an orphaned/disabled historical RouteCredential on the same entry.
 	rs, rd, rEntryCert, rLandingCert := subscriptionFixture(t, true)
 	reportRuntime(t, rs, rEntryCert, rd)
 	reportRuntime(t, rs, rLandingCert, artifact(1))
 	rs.business.material.Plan.Accounts[0].Grants[0].HideNative = true
+	disabledRouteCred := rs.business.material.Plan.Accounts[0].Credentials[1]
+	disabledRouteCred.ID = "retired-route-cred"
+	disabledRouteCred.User = "retired-route-user"
+	disabledRouteCred.Identity = glivela.Identity("33333333-3333-4333-8333-333333333333")
+	rs.business.material.Plan.Accounts[0].Credentials = append(rs.business.material.Plan.Accounts[0].Credentials, disabledRouteCred)
+	rs.business.material.Plan.Accounts[0].Usage = append(rs.business.material.Plan.Accounts[0].Usage, glivela.UsageMember{CredentialID: disabledRouteCred.ID, Active: true})
+	rs.business.material.ProtocolSecrets[disabledRouteCred.ID] = "33333333-3333-4333-8333-333333333333"
 	node := rs.nodes[rEntryCert]
 	plan := *node.Desired.clone().Entry
 	plan.Grants[0].HideNative = true
+	disabledMat := glivela.CredentialMaterial{Credential: disabledRouteCred, ProtocolID: "33333333-3333-4333-8333-333333333333"}
+	disabledMat.Credential.Enabled = false
+	plan.Credentials = append(plan.Credentials, disabledMat)
 	updated, err := NewEntryDesired(plan, *node.Desired.EntryNetwork)
 	if err != nil {
 		t.Fatal(err)
@@ -631,5 +647,41 @@ func TestSubscriptionEmptyPlaceholderFormatsAndOrderIsolation(t *testing.T) {
 	hiddenPlain, err := base64.StdEncoding.DecodeString(hiddenResp.Body.String())
 	if err != nil || string(hiddenPlain) != string(wantPlain) || bytes.Contains(hiddenPlain, []byte(rd.Entry.Credentials[0].ProtocolID)) || bytes.Contains(hiddenPlain, []byte(rd.Entry.Credentials[1].ProtocolID)) {
 		t.Fatalf("hidden-native fallback leaked real credential or missed placeholder: %q err=%v", string(hiddenPlain), err)
+	}
+
+	// Inactive native base credential on a routed account must emit placeholder instead of 503
+	// even if the route credential usage flag remains active while its desired entry credential is disabled.
+	rs2, rd2, rEntryCert2, rLandingCert2 := subscriptionFixture(t, true)
+	reportRuntime(t, rs2, rEntryCert2, rd2)
+	reportRuntime(t, rs2, rLandingCert2, artifact(1))
+	rs2.business.material.Plan.Accounts[0].Usage[0].Active = false
+	node2 := rs2.nodes[rEntryCert2]
+	plan2 := *node2.Desired.clone().Entry
+	plan2.Credentials[0].Credential.Enabled = false
+	plan2.Credentials[1].Credential.Enabled = false
+	updated2, err := NewEntryDesired(plan2, *node2.Desired.EntryNetwork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node2.Desired = updated2
+	rs2.nodes[rEntryCert2] = node2
+	inactiveRoutedResp := getSubscription(t, rs2, "/sub/example-token", "")
+	if inactiveRoutedResp.Code != http.StatusOK {
+		t.Fatalf("routed account with inactive base returned status=%d instead of placeholder", inactiveRoutedResp.Code)
+	}
+	inactiveRoutedPlain, err := base64.StdEncoding.DecodeString(inactiveRoutedResp.Body.String())
+	if err != nil || string(inactiveRoutedPlain) != string(wantPlain) {
+		t.Fatalf("routed inactive base placeholder mismatch: %q err=%v", string(inactiveRoutedPlain), err)
+	}
+
+	// Hysteria-only endpoint configuration drift must fail closed with 503 (never emit 200 placeholder).
+	hs, hd, hCert, _ := subscriptionFixture(t, false)
+	reportRuntime(t, hs, hCert, hd)
+	hs.business.material.Endpoints[0].VLESSEnabled = false
+	hs.business.material.Endpoints[0].HysteriaEnabled = true
+	hs.business.material.Endpoints[0].Hysteria = nil
+	hyDriftResp := getSubscription(t, hs, "/sub/example-token", "")
+	if hyDriftResp.Code != http.StatusServiceUnavailable {
+		t.Fatalf("Hysteria-only config drift returned status=%d instead of 503", hyDriftResp.Code)
 	}
 }

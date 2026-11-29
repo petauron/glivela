@@ -180,10 +180,19 @@ func (s *Store) subscriptionAccountLocked(ctx context.Context, accountID string,
 	byID := map[string]glivela.CredentialMaterial{}
 	entryNodes := map[string]Node{}
 	allEntries := map[string]Node{}
-	hiddenNative, publishedBases := map[string]bool{}, map[string]bool{}
+	credEnabled := map[string]bool{}
+	for _, credential := range account.Credentials {
+		credEnabled[credential.ID] = credential.Enabled && active[credential.ID]
+	}
+	hiddenNative, publishedBases, expectedRouteCreds := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, grant := range account.Grants {
-		if grant.Deployable() && grant.HideNative {
-			hiddenNative[grant.Base.ID] = true
+		if grant.Deployable() {
+			if grant.HideNative {
+				hiddenNative[grant.Base.ID] = true
+			}
+			if credEnabled[grant.Base.ID] && credEnabled[grant.Route.ID] {
+				expectedRouteCreds[grant.Route.ID] = true
+			}
 		}
 	}
 	for _, node := range s.nodes {
@@ -197,6 +206,9 @@ func (s *Store) subscriptionAccountLocked(ctx context.Context, accountID string,
 	configMismatch := false
 	for _, credential := range account.Credentials {
 		if !credential.Enabled || !active[credential.ID] {
+			continue
+		}
+		if credential.Kind == glivela.RouteCredential && !expectedRouteCreds[credential.ID] {
 			continue
 		}
 		entry, found := entryNodes[credential.EntryID]
@@ -256,16 +268,20 @@ func (s *Store) subscriptionAccountLocked(ctx context.Context, accountID string,
 					configMismatch = true
 				}
 			}
-			if credential.Kind == glivela.NativeCredential && endpoint.HysteriaEnabled && endpoint.Hysteria != nil && slices.Contains(entry.Desired.Entry.HysteriaEndpoints, *endpoint.Hysteria) {
-				expires, err := glivela.HysteriaCertificateNotAfter(*endpoint.Hysteria)
-				if err != nil || !expires.After(now) {
-					continue
+			if credential.Kind == glivela.NativeCredential && endpoint.HysteriaEnabled {
+				if endpoint.Hysteria == nil || !slices.Contains(entry.Desired.Entry.HysteriaEndpoints, *endpoint.Hysteria) {
+					configMismatch = true
+				} else {
+					expires, err := glivela.HysteriaCertificateNotAfter(*endpoint.Hysteria)
+					if err != nil || !expires.After(now) {
+						continue
+					}
+					link, err := glivela.Hysteria2LinkForCredential(*endpoint.Hysteria, material, name+" · HY2")
+					if err != nil {
+						return subscriptionContent{}, errSubscriptionUnverified
+					}
+					entries = append(entries, glivela.NativeEntry{Material: material, Protocol: glivela.Hysteria2, Link: link})
 				}
-				link, err := glivela.Hysteria2LinkForCredential(*endpoint.Hysteria, material, name+" · HY2")
-				if err != nil {
-					return subscriptionContent{}, errSubscriptionUnverified
-				}
-				entries = append(entries, glivela.NativeEntry{Material: material, Protocol: glivela.Hysteria2, Link: link})
 			}
 		}
 	}
