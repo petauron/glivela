@@ -33,6 +33,25 @@ func TestReadPairedBootstrapKeepsBothRoles(t *testing.T) {
 	}
 }
 
+func TestUnifiedNodeBootstrapRequiresNoEnrolledRoleAtInstall(t *testing.T) {
+	cfg := pairedBootstrap()
+	cfg.Mode = "node-host"
+	for _, role := range []*configuration{cfg.EntryNode, cfg.LandingNode} {
+		role.Certificate, role.Key = "", ""
+	}
+	roles, err := nodeHostRoles(cfg)
+	if err != nil || len(roles) != 2 {
+		t.Fatal("unified bootstrap rejected without role identities", err)
+	}
+	if roles[0].Certificate != "/private/entry/identity.pem" || roles[1].Certificate != "/private/landing/identity.pem" {
+		t.Fatal("role identities must be isolated inside their owned state directories")
+	}
+	cfg.EntryNode.Certificate = "/private/injected.pem"
+	if _, err := nodeHostRoles(cfg); err == nil {
+		t.Fatal("installer bootstrap accepted a role identity")
+	}
+}
+
 func pairedBootstrap() configuration {
 	entry := configuration{Mode: "node", Directory: "/private/entry", Installation: "/private/installation.json", Service: "node", Controller: "https://100.64.0.1:19443", Certificate: "/private/entry.crt", Key: "/private/entry.key", CA: "/private/ca.crt", Xray: control.SystemdDriver{Role: "entry", Installation: "/private/installation.json", Service: "entry-xray", Interface: "tailscale0"}}
 	landing := entry
