@@ -1746,7 +1746,6 @@ export function RelayTopology({
                     height={corridor.height}
                     rx={14}
                     className="gl-corridor-frame"
-                    data-corridor-kind={corridor.kind}
                   />
                   <rect
                     x={corridor.x + 1}
@@ -1755,7 +1754,6 @@ export function RelayTopology({
                     height={4}
                     rx={2}
                     className="gl-corridor-frame-accent"
-                    data-corridor-kind={corridor.kind}
                   />
                   <text x={corridor.x + 18} y={corridor.y + 25} className="gl-corridor-band-title">
                     {truncateSvgText(corridor.title, 360, 13)}
@@ -1825,7 +1823,6 @@ export function RelayTopology({
                           className="gl-corridor-add-entry-btn"
                           data-corridor-action="add-entry"
                           data-corridor-id={corridor.id}
-                          data-corridor-kind={corridor.kind}
                           data-tone={eg.tone}
                           data-disabled={addBtnDisabled ? "true" : undefined}
                           role="button"

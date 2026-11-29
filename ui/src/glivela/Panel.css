@@ -937,13 +937,13 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
 .gl-corridor-guide-text{fill:var(--gl-muted);font-size:12px;font-weight:600;}
 .gl-corridor-col-divider{stroke:var(--gl-line);stroke-width:1;stroke-dasharray:4 5;opacity:.75;}
 .gl-corridor-frame{fill:color-mix(in srgb,var(--gl-panel) 40%,var(--gl-bg));stroke:var(--gl-line);stroke-width:1;}
-.gl-corridor-frame[data-corridor-kind="fixed-relay"]{stroke:color-mix(in srgb,var(--gl-topo-relay) 34%,var(--gl-line));}
-.gl-corridor-frame[data-corridor-kind="direct"]{stroke:color-mix(in srgb,var(--gl-topo-direct) 34%,var(--gl-line));}
-.gl-corridor-frame[data-corridor-kind="pool"]{stroke:color-mix(in srgb,var(--gl-topo-pooled) 38%,var(--gl-line));}
+.gl-corridor-band[data-corridor-kind="fixed-relay"] > .gl-corridor-frame{stroke:color-mix(in srgb,var(--gl-topo-relay) 34%,var(--gl-line));}
+.gl-corridor-band[data-corridor-kind="direct"] > .gl-corridor-frame{stroke:color-mix(in srgb,var(--gl-topo-direct) 34%,var(--gl-line));}
+.gl-corridor-band[data-corridor-kind="pool"] > .gl-corridor-frame{stroke:color-mix(in srgb,var(--gl-topo-pooled) 38%,var(--gl-line));}
 .gl-corridor-frame-accent{fill:var(--gl-muted);opacity:.78;}
-.gl-corridor-frame-accent[data-corridor-kind="fixed-relay"]{fill:var(--gl-topo-relay);}
-.gl-corridor-frame-accent[data-corridor-kind="direct"]{fill:var(--gl-topo-direct);}
-.gl-corridor-frame-accent[data-corridor-kind="pool"]{fill:var(--gl-topo-pooled);}
+.gl-corridor-band[data-corridor-kind="fixed-relay"] > .gl-corridor-frame-accent{fill:var(--gl-topo-relay);}
+.gl-corridor-band[data-corridor-kind="direct"] > .gl-corridor-frame-accent{fill:var(--gl-topo-direct);}
+.gl-corridor-band[data-corridor-kind="pool"] > .gl-corridor-frame-accent{fill:var(--gl-topo-pooled);}
 .gl-corridor-band-title{fill:var(--gl-text);font-size:13px;font-weight:700;}
 .gl-corridor-band-sub{fill:var(--gl-muted);font-size:11.5px;font-weight:500;}
 .gl-corridor-entry-group{fill:color-mix(in srgb,var(--gl-control) 56%,var(--gl-bg));stroke:var(--gl-line);stroke-width:1;}

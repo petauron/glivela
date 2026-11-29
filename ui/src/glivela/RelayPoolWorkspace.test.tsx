@@ -162,7 +162,8 @@ it("renders interactive SVG topology with group role, aria-pressed keyboard cont
     expect(svg?.textContent).toContain("Direct Exit");
     expect(svg?.textContent).toContain("Fixed Exit");
     expect(svg?.querySelector("rect.gl-topo-pool-box")?.getAttribute("stroke-dasharray")).toBe("6 4");
-    expect(svg?.querySelectorAll('[data-path-kind="direct"]')).toHaveLength(1);
+    expect(svg?.querySelectorAll('[data-path-kind="direct"][data-path-segment="branch"]')).toHaveLength(1);
+    expect(svg?.querySelectorAll('[data-path-kind="direct"][data-path-segment="trunk"][marker-end]')).toHaveLength(1);
     expect(svg?.querySelectorAll('[data-path-kind="relay"]')).toHaveLength(2);
     expect(svg?.querySelectorAll('[data-node-kind="legacy-relay"]')).toHaveLength(1);
     expect(svg?.querySelectorAll('[data-path-kind="pooled"]')).toHaveLength(2);
@@ -520,7 +521,7 @@ it("opens existing pool with id='new' in edit mode instead of colliding with cre
       await act(async () => closeBtn.click());
     }
     await openWorkspaceView(div, "拓扑图");
-    const svgPoolGroup = div.querySelector('svg g[role="button"][aria-label*="Existing Pool Named New"]') as SVGGElement;
+    const svgPoolGroup = div.querySelector('svg [data-pool-id="new"] > g[role="button"]') as SVGGElement;
     expect(svgPoolGroup).not.toBeNull();
     await act(async () => {
       svgPoolGroup.dispatchEvent(new MouseEvent("click", { bubbles: true }));
