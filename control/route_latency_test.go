@@ -8,6 +8,7 @@ import (
 	"time"
 
 	glivela "github.com/petauron/glivela"
+	"github.com/petauron/glivela/landing"
 )
 
 func TestLatencyProbeValidateSupportsIPv4AndIPv6Sources(t *testing.T) {
@@ -263,5 +264,109 @@ func TestRelayPoolPerLegLatencyTargetsExchangeAndHistory(t *testing.T) {
 	}
 	if _, ok := afterByKey[leg2V6Key]; !ok {
 		t.Fatal("active relay-a leg2 target disappeared")
+	}
+}
+
+func TestRelayPoolLatencyAuthorizationFailClosedAndStarvationRotation(t *testing.T) {
+	// relayEIHListenerAuthorizesEdge must enforce exact address, port, ServerKey, role, userKey, and source.
+	edge := glivela.EntryRelayEdge{RelayNodeID: "relay-a", Address: "9.9.9.10", Port: glivela.RelayPoolPort, Source: "1.1.1.10"}
+	goodListener := landing.EIHListener{
+		Address:   "9.9.9.10",
+		Port:      glivela.RelayPoolPort,
+		ServerKey: "srv-key",
+		Users:     []landing.EIHUser{{Role: "relay", Key: "usr-key", Source: "1.1.1.10"}},
+	}
+	if !relayEIHListenerAuthorizesEdge([]landing.EIHListener{goodListener}, edge, "srv-key", "usr-key") {
+		t.Fatal("expected exact EIH listener to authorize relay edge")
+	}
+	if relayEIHListenerAuthorizesEdge([]landing.EIHListener{goodListener}, edge, "wrong-srv", "usr-key") ||
+		relayEIHListenerAuthorizesEdge([]landing.EIHListener{goodListener}, edge, "srv-key", "wrong-usr") ||
+		relayEIHListenerAuthorizesEdge([]landing.EIHListener{{Address: "9.9.9.10", Port: glivela.RelayPoolPort, ServerKey: "srv-key", Users: []landing.EIHUser{{Role: "landing", Key: "usr-key", Source: "1.1.1.10"}}}}, edge, "srv-key", "usr-key") ||
+		relayEIHListenerAuthorizesEdge([]landing.EIHListener{{Address: "9.9.9.10", Port: glivela.RelayPoolPort, ServerKey: "srv-key", Users: []landing.EIHUser{{Role: "relay", Key: "usr-key", Source: "1.1.1.11"}}}}, edge, "srv-key", "usr-key") {
+		t.Fatal("mismatched relay EIH listener authorized edge")
+	}
+
+	// findAuthorizedEIHLanding must fail closed on ambiguous matches across multiple landings.
+	mkLanding := func(id string) Node {
+		p := landing.Plan{
+			EIHListeners: []landing.EIHListener{{
+				Address: "8.8.4.4",
+				Port:    glivela.RelayPoolPort,
+				Users:   []landing.EIHUser{{Role: "landing", Source: "9.9.9.10"}},
+			}},
+		}
+		return Node{ID: id, Desired: Desired{Landing: &p}}
+	}
+	rt := landing.EIHRelayTarget{Address: "8.8.4.4", Port: glivela.RelayPoolPort}
+	if got, ok := findAuthorizedEIHLanding(map[string]Node{"landing-a": mkLanding("landing-a")}, "relay-a", "9.9.9.10", rt); !ok || got.ID != "landing-a" {
+		t.Fatalf("unique landing match failed: ok=%v got=%q", ok, got.ID)
+	}
+	if _, ok := findAuthorizedEIHLanding(map[string]Node{"landing-a": mkLanding("landing-a"), "landing-b": mkLanding("landing-b")}, "relay-a", "9.9.9.10", rt); ok {
+		t.Fatal("ambiguous EIH landing match was accepted")
+	}
+
+	// LatencyExchange must issue unissued probes ahead of previously-issued timed-out probes so
+	// an older entry rejecting an IPv4-sourced probe cannot starve another probe.
+	s, entryCert, landing1Cert, grant := managedServerLandingFixture(t)
+	revision := func() uint64 { return s.business.material.Plan.Accounts[0].Account.DesiredRevision }
+	relayBCert := strings.Repeat("e", 64)
+	relayBID := enrollPoolTestLanding(t, s, "relay-b", relayBCert, "100.64.0.25", "9.9.9.15", "9.9.9.15")
+	landing1ID := s.nodes[entryCert].Desired.EntryNetwork.Peers[0].Identity
+	reportFreshEntry(t, s, entryCert)
+	obs := glivela.DefaultObservatoryConfig()
+	if _, err := s.ChangeEntryRelayConfig(context.Background(), EntryRelayConfigChange{
+		EntryID:          grant.EntryID,
+		ExpectedRevision: s.nodes[entryCert].Desired.Revision,
+		Config:           glivela.EntryRelayConfig{SourceIPv4: "1.1.1.15", Observatory: &obs},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ChangeRelayPool(context.Background(), RelayPoolChange{
+		Pool: glivela.RelayPool{
+			ID:       "pool-rot",
+			Name:     "Pool Rotation",
+			Strategy: glivela.DefaultRelayPoolStrategy(1),
+			Members:  []glivela.RelayPoolMember{{NodeID: "relay-b", CertificateID: relayBCert, IngressIPv4: "9.9.9.15", EgressIPv4: "9.9.9.15"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	g := grant
+	g.ID = "pooled-rot"
+	g.RelayPoolID = "pool-rot"
+	g.LandingAddress = "8.8.4.4"
+	g.ExpectedExit = "8.8.4.4"
+	g.EgressIP = "8.8.4.4"
+	g.Name = "Rot Pooled"
+	g.ExpectedRevision = revision()
+	if _, err := s.ChangeRoute(context.Background(), g); err != nil {
+		t.Fatal(err)
+	}
+	reportFreshLanding(t, s, relayBCert, relayBID)
+	reportFreshLanding(t, s, landing1Cert, landing1ID)
+	reportFreshEntry(t, s, entryCert)
+
+	if _, err := s.RouteLatencies(true, false); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.LatencyExchange(context.Background(), entryCert, nil)
+	if err != nil || first == nil {
+		t.Fatalf("first LatencyExchange failed: probe=%+v err=%v", first, err)
+	}
+	// Simulate the first probe timing out (>30s) without a report while keeping an older QueuedAt.
+	s.mu.Lock()
+	for _, rec := range s.latencies {
+		if rec.Probe.AttemptID == first.AttemptID {
+			rec.QueuedAt = time.Now().UTC().Add(-2 * time.Minute)
+			rec.IssuedAt = time.Now().UTC().Add(-45 * time.Second)
+		}
+	}
+	s.mu.Unlock()
+	second, err := s.LatencyExchange(context.Background(), entryCert, nil)
+	if err != nil || second == nil {
+		t.Fatalf("second LatencyExchange failed: probe=%+v err=%v", second, err)
+	}
+	if second.AttemptID == first.AttemptID {
+		t.Fatalf("timed-out probe %s starved unissued probe", first.AttemptID)
 	}
 }

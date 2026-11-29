@@ -477,11 +477,18 @@ export function findTwoHopLatency(
   index?: TwoHopLatencyIndex,
 ): RouteLatency | undefined {
   const bucketKey = latencyKey(route.entryId, landingId, port);
-  let candidates = index
-    ? index.get(bucketKey) ?? []
-    : [...latencies.values()].filter(
-        (item) => item.entryId === route.entryId && item.landingId === landingId && item.port === port,
-      );
+  let candidates = (
+    index
+      ? index.get(bucketKey) ?? []
+      : [...latencies.values()].filter(
+          (item) => item.entryId === route.entryId && item.landingId === landingId && item.port === port,
+        )
+  ).filter((item) => {
+    // Backend two-hop probes are only ever unsourced or IPv6-sourced; exclude IPv4-sourced
+    // RelayPool port-24000 probes so dual-role nodes never cross-contaminate two-hop lookup.
+    const src = item.source?.trim() ?? "";
+    return src === "" || src.includes(":");
+  });
   if (candidates.length === 0) return undefined;
   if (route.landingAddress) {
     const exact = candidates.filter((item) => stripEndpointPort(item.address) === route.landingAddress);
@@ -544,55 +551,67 @@ export function findRelayPoolLegLatencies(
     });
   };
 
+  const ingressV4 = member.ingressIpv4?.trim() ?? "";
+  const ingressV6 = member.ingressIpv6?.trim() ?? "";
+  const egressV4 = member.egressIpv4?.trim() ?? "";
+  const egressV6 = member.egressIpv6?.trim() ?? "";
+  const landingAddr = stripEndpointPort(route.landingAddress);
+
+  // Mirror backend resolveRelayMemberHops fail-closed hop compatibility: if either hop
+  // lacks a compatible family address, this member cannot serve the route and must not
+  // borrow another route's live physical probe.
+  if (landingAddr) {
+    const wantLandingV6 = landingAddr.includes(":");
+    const expectedEgress = wantLandingV6 ? egressV6 : egressV4;
+    if (expectedEgress === "" || expectedEgress === landingAddr) {
+      return {};
+    }
+  } else if (egressV4 === "" && egressV6 === "") {
+    return {};
+  }
+
+  const entryCfg = entryRelayConfigs?.[route.entryId];
+  const effSrcV4 = entryCfg?.sourceIpv4?.trim() || entryRuntime?.publicIpv4?.trim() || "";
+  const effSrcV6 = entryCfg?.sourceIpv6?.trim() || entryRuntime?.publicIpv6?.trim() || "";
+  const hasEntrySourceInfo = effSrcV4 !== "" || effSrcV6 !== "";
+  const allowV4 = !route.ingressFamily || route.ingressFamily === "ipv4";
+  const allowV6 = !route.ingressFamily || route.ingressFamily === "ipv6";
+  const v6Compat = allowV6 && ingressV6 !== "" && (!hasEntrySourceInfo || (effSrcV6 !== "" && effSrcV6 !== ingressV6));
+  const v4Compat = allowV4 && ingressV4 !== "" && (!hasEntrySourceInfo || (effSrcV4 !== "" && effSrcV4 !== ingressV4));
+  if (!v6Compat && !v4Compat) {
+    return {};
+  }
+
   // Leg 1: entry -> relay:24000
   let leg1Candidates = lookupSourced(route.entryId, member.nodeId);
   if (route.ingressFamily === "ipv4" || route.ingressFamily === "ipv6") {
     const wantIpv6 = route.ingressFamily === "ipv6";
     leg1Candidates = leg1Candidates.filter((item) => stripEndpointPort(item.address).includes(":") === wantIpv6);
   }
-  const ingressV4 = member.ingressIpv4?.trim() ?? "";
-  const ingressV6 = member.ingressIpv6?.trim() ?? "";
   leg1Candidates = leg1Candidates.filter((item) => {
     const addr = stripEndpointPort(item.address);
     return addr.includes(":") ? ingressV6 !== "" && addr === ingressV6 : ingressV4 !== "" && addr === ingressV4;
   });
-  const entryCfg = entryRelayConfigs?.[route.entryId];
-  const cfgSrcV4 = entryCfg?.sourceIpv4?.trim() ?? "";
-  const cfgSrcV6 = entryCfg?.sourceIpv6?.trim() ?? "";
-  leg1Candidates = leg1Candidates.filter((item) => {
-    const src = item.source?.trim() ?? "";
-    if (src.includes(":")) return cfgSrcV6 === "" || src === cfgSrcV6;
-    return cfgSrcV4 === "" || src === cfgSrcV4;
-  });
+  if (hasEntrySourceInfo) {
+    leg1Candidates = leg1Candidates.filter((item) => {
+      const src = item.source?.trim() ?? "";
+      return src.includes(":") ? effSrcV6 !== "" && src === effSrcV6 : effSrcV4 !== "" && src === effSrcV4;
+    });
+  }
   if (leg1Candidates.length > 1 && !route.ingressFamily) {
     const v6 = leg1Candidates.filter((item) => stripEndpointPort(item.address).includes(":"));
     if (v6.length > 0) leg1Candidates = v6;
-  }
-  if (leg1Candidates.length > 1 && entryRuntime) {
-    const rtSrcV4 = entryRuntime.publicIpv4?.trim() ?? "";
-    const rtSrcV6 = entryRuntime.publicIpv6?.trim() ?? "";
-    const byRuntime = leg1Candidates.filter((item) => {
-      const src = item.source?.trim() ?? "";
-      return src.includes(":") ? rtSrcV6 !== "" && src === rtSrcV6 : rtSrcV4 !== "" && src === rtSrcV4;
-    });
-    if (byRuntime.length > 0) leg1Candidates = byRuntime;
   }
   const leg1 = leg1Candidates.length === 1 ? leg1Candidates[0] : undefined;
 
   // Leg 2: relay -> fixed landing:24000
   let leg2Candidates = lookupSourced(member.nodeId, route.egressId);
-  const landingAddr = stripEndpointPort(route.landingAddress);
-  const egressV4 = member.egressIpv4?.trim() ?? "";
-  const egressV6 = member.egressIpv6?.trim() ?? "";
   if (landingAddr) {
     const wantIpv6 = landingAddr.includes(":");
     const expectedEgress = wantIpv6 ? egressV6 : egressV4;
-    leg2Candidates =
-      expectedEgress === "" || expectedEgress === landingAddr
-        ? []
-        : leg2Candidates.filter(
-            (item) => stripEndpointPort(item.address) === landingAddr && item.source?.trim() === expectedEgress,
-          );
+    leg2Candidates = leg2Candidates.filter(
+      (item) => stripEndpointPort(item.address) === landingAddr && item.source?.trim() === expectedEgress,
+    );
   } else {
     leg2Candidates = leg2Candidates.filter((item) => {
       const addr = stripEndpointPort(item.address);
@@ -1040,13 +1059,15 @@ export function summarizePooledRoute(
       const relayRt = runtimesById.get(member.nodeId);
       const sample = findRouteObservatorySample(inventory.observatoryPaths, route, member.nodeId);
       const telemetry = evaluateObservatorySample(sample, route.entryId, inventory.entryRelayConfigs, now);
-      const legLatencies = latencies
-        ? findRelayPoolLegLatencies(latencies, route, member, inventory.entryRelayConfigs, latencyIndex, entryRt)
-        : undefined;
+      const nodeSuspended = member.nodeSuspended || isSuspensionActive(inventory.availability?.nodes[member.nodeId], now);
       const admitted =
         route.activeRelayIds !== undefined
           ? admittedSet.has(member.nodeId)
-          : (route.activeRelays ?? 0) > 0 && !member.drained && !member.nodeSuspended && member.runtimeReady;
+          : (route.activeRelays ?? 0) > 0 && !member.drained && !nodeSuspended && member.runtimeReady;
+      const legLatencies =
+        latencies && route.enabled && admitted && !member.drained && !nodeSuspended
+          ? findRelayPoolLegLatencies(latencies, route, member, inventory.entryRelayConfigs, latencyIndex, entryRt)
+          : undefined;
       paths.push({
         id: `${route.id}/${member.nodeId}`,
         route,
@@ -1059,7 +1080,7 @@ export function summarizePooledRoute(
         memberDrained: member.drained,
         drainReason: member.drainReason,
         drainResumeAt: member.drainResumeAt,
-        nodeSuspended: member.nodeSuspended || isSuspensionActive(inventory.availability?.nodes[member.nodeId], now),
+        nodeSuspended,
         admitted,
         entryRuntimeReady: entryRt?.runtimeReady ?? false,
         relayRuntimeReady: member.runtimeReady,

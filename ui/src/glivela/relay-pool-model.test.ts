@@ -21,6 +21,7 @@ import {
   findNearestTwoHopGroup,
   findPoolAtSvgPoint,
   findRelayPoolLegLatencies,
+  findTwoHopLatency,
   indexTwoHopLatencies,
   isEntryPoolSelectedOrConnected,
   isLegacyEdgeSelectedOrConnected,
@@ -2149,7 +2150,7 @@ describe("buildCorridorTopologyLayout", () => {
     expect(v4Summary.paths[0].leg2ProbeKey).toBe(leg2V6Key);
     expect(v4Summary.paths[0].leg2Latency?.latencyMs).toBe(21);
 
-    // Wrong landingAddress or mismatched egress IP yields undefined (never falls back to unrelated probe)
+    // Wrong landingAddress or mismatched egress IP yields undefined for BOTH legs (hop-incompatible member cannot borrow Leg 1)
     const wrongLanding = findRelayPoolLegLatencies(
       latencies,
       { ...inv.routes[0], landingAddress: "203.0.113.99" },
@@ -2159,6 +2160,79 @@ describe("buildCorridorTopologyLayout", () => {
     );
     expect(wrongLanding.leg1ProbeKey).toBe(leg1V6Key);
     expect(wrongLanding.leg2).toBeUndefined();
+
+    const missingEgressForLanding = findRelayPoolLegLatencies(
+      latencies,
+      inv.routes[0],
+      { ...inv.relayPools![0].members[0], egressIpv4: undefined },
+      inv.entryRelayConfigs,
+      idx,
+    );
+    expect(missingEgressForLanding.leg1).toBeUndefined();
+    expect(missingEgressForLanding.leg2).toBeUndefined();
+
+    // IPv4-only entry with unrelated IPv6 port-24000 probe on dual-stack relay must enforce effective entry sources
+    // before preferring IPv6, and must reject mismatched runtime-only sources.
+    const v4OnlyEntryCfg = { "e-1": { revision: "1", sourceIpv4: "198.51.100.1" } };
+    const v4OnlyMatch = findRelayPoolLegLatencies(
+      latencies,
+      inv.routes[0],
+      inv.relayPools![0].members[0],
+      v4OnlyEntryCfg,
+      idx,
+      { publicIpv4: "198.51.100.1" },
+    );
+    expect(v4OnlyMatch.leg1ProbeKey).toBe(leg1V4Key);
+    expect(v4OnlyMatch.leg2ProbeKey).toBe(leg2V4Key);
+
+    const runtimeMismatch = findRelayPoolLegLatencies(
+      new Map([[leg1V4Key, latencies.get(leg1V4Key)!], [leg2V4Key, latencies.get(leg2V4Key)!]]),
+      inv.routes[0],
+      inv.relayPools![0].members[0],
+      undefined,
+      undefined,
+      { publicIpv4: "198.51.100.99" },
+    );
+    expect(runtimeMismatch.leg1).toBeUndefined();
+
+    // Two-hop lookup on dual-role node must ignore IPv4-sourced RelayPool port-24000 probes.
+    const twoHopV6Key = latencyKey("e-1", "r-1", 24000, "2001:db8::1", "2001:db8::2");
+    const dualRoleRoute: Route = {
+      id: "rt-2hop-v6",
+      accountId: "a1",
+      entryId: "e-1",
+      egressId: "r-1",
+      port: 24000,
+      enabled: true,
+      hideNative: false,
+      state: "verified",
+    };
+    const dualRoleLatencies = new Map<string, RouteLatency>([
+      [twoHopV6Key, latencies.get(leg1V6Key)!],
+      [leg1V4Key, latencies.get(leg1V4Key)!],
+    ]);
+    expect(findTwoHopLatency(dualRoleLatencies, dualRoleRoute, "r-1", 24000, indexTwoHopLatencies(dualRoleLatencies))).toBe(
+      latencies.get(leg1V6Key),
+    );
+    const leg1OnlyLatencies = new Map<string, RouteLatency>([[leg1V4Key, latencies.get(leg1V4Key)!]]);
+    expect(findTwoHopLatency(leg1OnlyLatencies, dualRoleRoute, "r-1", 24000, indexTwoHopLatencies(leg1OnlyLatencies))).toBeUndefined();
+
+    // Disabled routes, drained members, suspended members, and unadmitted paths must never borrow live probes.
+    const disabledSummary = summarizePooledRoute({ ...inv.routes[0], enabled: false }, inv, now, latencies, idx);
+    expect(disabledSummary.paths[0].leg1Latency).toBeUndefined();
+    expect(disabledSummary.paths[0].leg2Latency).toBeUndefined();
+
+    const drainedInv: Inventory = {
+      ...inv,
+      relayPools: [{ ...inv.relayPools![0], members: [{ ...inv.relayPools![0].members[0], drained: true }] }],
+    };
+    const drainedSummary = summarizePooledRoute(inv.routes[0], drainedInv, now, latencies, idx);
+    expect(drainedSummary.paths[0].leg1Latency).toBeUndefined();
+    expect(drainedSummary.paths[0].leg2Latency).toBeUndefined();
+
+    const unadmittedSummary = summarizePooledRoute({ ...inv.routes[0], activeRelayIds: [] }, inv, now, latencies, idx);
+    expect(unadmittedSummary.paths[0].leg1Latency).toBeUndefined();
+    expect(unadmittedSummary.paths[0].leg2Latency).toBeUndefined();
 
     // Ambiguous duplicate source for same family without entryRelayConfigs/runtime disambiguation returns undefined
     const dupLatencies = new Map<string, RouteLatency>([
