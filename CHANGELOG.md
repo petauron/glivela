@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.0](https://github.com/petauron/glivela/compare/v0.4.0...v0.5.0) (2026-11-29)
+
+
+### Features
+
+* **relay-pool:** measure and display per-leg TCP latency for three-hop routes ([#262](https://github.com/petauron/glivela/issues/262)) ([34462b9](https://github.com/petauron/glivela/commit/34462b9f00655f7582caa821e895be450740cefc))
+* **subscription:** return readable placeholder node when zero nodes are publishable ([#261](https://github.com/petauron/glivela/issues/261)) ([ef21806](https://github.com/petauron/glivela/commit/ef218060427d03ee1f5028306085b95af59c6dd3))
+* **ui:** display region flags on Glivela nodes ([#254](https://github.com/petauron/glivela/issues/254)) ([8cc032d](https://github.com/petauron/glivela/commit/8cc032d5de7a6ccd9fe3bab4fe12b6ac905f31b1))
+* **ui:** show live route traffic and group physical hosts ([#258](https://github.com/petauron/glivela/issues/258)) ([c9a803a](https://github.com/petauron/glivela/commit/c9a803a6f470c67b3d91bea4efc3d7d21b490f89)), closes [#255](https://github.com/petauron/glivela/issues/255) [#257](https://github.com/petauron/glivela/issues/257)
+
 ## [0.4.0](https://github.com/petauron/glivela/compare/v0.3.1...v0.4.0) (2026-11-29)
 
 
