@@ -107,31 +107,44 @@ type BusinessInventory struct {
 	Runtimes          []BusinessRuntime                   `json:"runtimes"`
 }
 
+// RouteTrafficSample projects one verified, fresh, cumulative Xray counter
+// reading for a route's dedicated credential without exposing credential IDs
+// or secrets. Callers diff two samples from the same core generation and
+// applied revision to compute real uplink/downlink rates.
+type RouteTrafficSample struct {
+	StartedAt     string    `json:"startedAt"`
+	SampledAt     time.Time `json:"sampledAt"`
+	Revision      uint64    `json:"revision,string"`
+	UploadBytes   int64     `json:"uploadBytes,string"`
+	DownloadBytes int64     `json:"downloadBytes,string"`
+}
+
 type BusinessRoute struct {
-	UDP                     bool     `json:"udp"`
-	ClientChainID           string   `json:"clientChainId,omitempty"`
-	RelayPoolID             string   `json:"relayPoolId,omitempty"`
-	PendingRelayPoolID      string   `json:"pendingRelayPoolId,omitempty"`
-	PendingLegacyCutover    bool     `json:"pendingLegacyCutover,omitempty"`
-	RetiringLegacyTransport bool     `json:"retiringLegacyTransport,omitempty"`
-	RelayID                 string   `json:"relayId,omitempty"`
-	ActiveRelays            int      `json:"activeRelays,omitempty"`
-	ActiveRelayIDs          []string `json:"activeRelayIds,omitempty"`
-	LandingAddress          string   `json:"landingAddress,omitempty"`
-	ExpectedExit            string   `json:"expectedExit,omitempty"`
-	EgressIP                string   `json:"egressIp,omitempty"`
-	IngressFamily           string   `json:"ingressFamily,omitempty"`
-	Name                    string   `json:"name,omitempty"`
-	Port                    int      `json:"port"`
-	IPv4Port                int      `json:"ipv4Port,omitempty"`
-	ID                      string   `json:"id"`
-	AccountID               string   `json:"accountId"`
-	EntryID                 string   `json:"entryId"`
-	EgressID                string   `json:"egressId"`
-	IPv4EgressID            string   `json:"ipv4EgressId,omitempty"`
-	Enabled                 bool     `json:"enabled"`
-	HideNative              bool     `json:"hideNative"`
-	State                   string   `json:"state"`
+	UDP                     bool                `json:"udp"`
+	ClientChainID           string              `json:"clientChainId,omitempty"`
+	RelayPoolID             string              `json:"relayPoolId,omitempty"`
+	PendingRelayPoolID      string              `json:"pendingRelayPoolId,omitempty"`
+	PendingLegacyCutover    bool                `json:"pendingLegacyCutover,omitempty"`
+	RetiringLegacyTransport bool                `json:"retiringLegacyTransport,omitempty"`
+	RelayID                 string              `json:"relayId,omitempty"`
+	ActiveRelays            int                 `json:"activeRelays,omitempty"`
+	ActiveRelayIDs          []string            `json:"activeRelayIds,omitempty"`
+	LandingAddress          string              `json:"landingAddress,omitempty"`
+	ExpectedExit            string              `json:"expectedExit,omitempty"`
+	EgressIP                string              `json:"egressIp,omitempty"`
+	IngressFamily           string              `json:"ingressFamily,omitempty"`
+	Name                    string              `json:"name,omitempty"`
+	Port                    int                 `json:"port"`
+	IPv4Port                int                 `json:"ipv4Port,omitempty"`
+	ID                      string              `json:"id"`
+	AccountID               string              `json:"accountId"`
+	EntryID                 string              `json:"entryId"`
+	EgressID                string              `json:"egressId"`
+	IPv4EgressID            string              `json:"ipv4EgressId,omitempty"`
+	Enabled                 bool                `json:"enabled"`
+	HideNative              bool                `json:"hideNative"`
+	State                   string              `json:"state"`
+	TrafficSample           *RouteTrafficSample `json:"trafficSample,omitempty"`
 }
 
 type BusinessRuntime struct {
@@ -441,6 +454,18 @@ func (s *Store) Business() BusinessInventory {
 		}
 	}
 	credentials, grants, projectionErr := effectiveBusinessCredentials(m, now)
+	var verifiedTrafficByEntry map[string]*verifiedEntryTraffic
+	if m.Ownership != nil && !s.business.faulted && projectionErr == nil {
+		verifiedTrafficByEntry = make(map[string]*verifiedEntryTraffic)
+		for _, entry := range s.nodes {
+			if entry.Desired.Entry == nil {
+				continue
+			}
+			if snap := s.verifiedEntryTrafficLocked(entry, now); snap != nil {
+				verifiedTrafficByEntry[entry.ID] = snap
+			}
+		}
+	}
 	for _, item := range m.Plan.Accounts {
 		entryIDs := []string{}
 		account := BusinessAccount{RetiredUsageBytes: item.RetiredUsageBytes, Account: item.Account, EntryIDs: entryIDs, Schedule: m.ResetSchedules[item.Account.ID], Usage: append([]glivela.UsageMember{}, item.Usage...), Traffic: map[string]glivela.ImportTrafficCounters{}}
@@ -486,6 +511,12 @@ func (s *Store) Business() BusinessInventory {
 			port, ipv4Port, activeRelays := 0, 0, 0
 			var relayID string
 			var activeRelayIDs []string
+			var trafficSample *RouteTrafficSample
+			if verifiedTrafficByEntry != nil && grant.Enabled && state != "disabled" && state != "policy-disabled" && state != "temporarily-suspended" {
+				if snap := verifiedTrafficByEntry[grant.EntryID]; snap != nil {
+					trafficSample = snap.routeSample(grants[grant.ID], credentials[grant.Route.ID])
+				}
+			}
 			for _, entry := range s.nodes {
 				if entry.ID != grant.EntryID || entry.Desired.Entry == nil {
 					continue
@@ -556,6 +587,7 @@ func (s *Store) Business() BusinessInventory {
 				Enabled:                 grant.Enabled,
 				HideNative:              grant.HideNative,
 				State:                   state,
+				TrafficSample:           trafficSample,
 			})
 		}
 	}
@@ -605,4 +637,63 @@ func (s *Store) Business() BusinessInventory {
 	slices.SortFunc(view.Runtimes, func(a, b BusinessRuntime) int { return strings.Compare(a.ID, b.ID) })
 	slices.SortFunc(view.Routes, func(a, b BusinessRoute) int { return strings.Compare(a.ID, b.ID) })
 	return view
+}
+
+type verifiedEntryTraffic struct {
+	sample   *EntryTraffic
+	revision uint64
+	creds    map[string]glivela.CredentialMaterial
+	grants   map[string]glivela.RouteGrant
+}
+
+func (s *Store) verifiedEntryTrafficLocked(entry Node, now time.Time) *verifiedEntryTraffic {
+	if entry.Desired.Entry == nil || !s.availableRuntime(entry, now) {
+		return nil
+	}
+	sample := entry.Receipt.Traffic
+	if sample == nil || validateEntryTraffic(entry.Desired, sample) != nil || sample.SampledAt.After(now) || now.Sub(sample.SampledAt) > time.Minute {
+		return nil
+	}
+	if barrier := s.recoveryBarrier(entry.ID); !barrier.IsZero() && !sample.SampledAt.After(barrier) {
+		return nil
+	}
+	creds := make(map[string]glivela.CredentialMaterial, len(entry.Desired.Entry.Credentials))
+	for _, cred := range entry.Desired.Entry.Credentials {
+		creds[cred.Credential.ID] = cred
+	}
+	grants := make(map[string]glivela.RouteGrant, len(entry.Desired.Entry.Grants))
+	for _, grant := range entry.Desired.Entry.Grants {
+		grants[grant.ID] = grant
+	}
+	return &verifiedEntryTraffic{
+		sample:   sample,
+		revision: entry.Receipt.Revision,
+		creds:    creds,
+		grants:   grants,
+	}
+}
+
+func (v *verifiedEntryTraffic) routeSample(effective glivela.RouteGrant, routeCred glivela.CredentialMaterial) *RouteTrafficSample {
+	if v == nil || !effective.Deployable() {
+		return nil
+	}
+	appliedCred, hasCred := v.creds[effective.Route.ID]
+	if !hasCred || appliedCred != routeCred {
+		return nil
+	}
+	appliedGrant, hasGrant := v.grants[effective.ID]
+	if !hasGrant || !sameGrantPolicy(appliedGrant, effective) {
+		return nil
+	}
+	counter, found := v.sample.Counters[effective.Route.ID]
+	if !found || counter.Upload < 0 || counter.Download < 0 {
+		return nil
+	}
+	return &RouteTrafficSample{
+		StartedAt:     v.sample.StartedAt,
+		SampledAt:     v.sample.SampledAt,
+		Revision:      v.revision,
+		UploadBytes:   counter.Upload,
+		DownloadBytes: counter.Download,
+	}
 }

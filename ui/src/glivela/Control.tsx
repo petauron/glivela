@@ -8,7 +8,13 @@ import { useRouteLatencies, type RouteLatency } from "./RouteLatency";
 import { NetworkPanel, useNetworkOptimization } from "./NetworkOptimization";
 import { RealityTarget } from "./RealityTarget";
 import { useControlRequest } from "./ControlAccess";
-import { formatNodeWithFlag, hostNames, hostRegions } from "./control-format";
+import {
+  formatNodeWithFlag,
+  groupRuntimesByPhysicalHost,
+  hostNames,
+  hostRegions,
+  summarizePhysicalHost,
+} from "./control-format";
 import type { Inventory } from "./control-types";
 import { PanelShell, type PanelPage } from "./PanelShell";
 import { NodeWorkspace } from "./NodeWorkspace";
@@ -527,7 +533,23 @@ export function GlivelaControl({
   };
 
   const disabled = busy || !owned || readOnly;
-  const applied = inventory?.runtimes.filter((n) => n.runtimeReady).length ?? 0;
+  const hostGroups = useMemo(() => (inventory ? groupRuntimesByPhysicalHost(inventory) : []), [inventory]);
+  const nodeSubtitle = useMemo(() => {
+    if (!inventory) return "读取节点运行状态";
+    let readyCount = 0;
+    let pendingCount = 0;
+    let pausedCount = 0;
+    for (const host of hostGroups) {
+      const status = summarizePhysicalHost(host.runtimes, inventory.availability, latency.now);
+      if (status.kind === "ready") readyCount += 1;
+      else if (status.kind === "paused") pausedCount += 1;
+      else pendingCount += 1;
+    }
+    const parts = [`${hostGroups.length} 个节点`, `${readyCount} 个已应用`];
+    if (pendingCount > 0) parts.push(`${pendingCount} 个待核验`);
+    if (pausedCount > 0) parts.push(`${pausedCount} 个已停用`);
+    return parts.join(" · ");
+  }, [hostGroups, inventory, latency.now]);
   const routesSubtitles: Record<RouteWorkspaceView, string> = {
     overview: "查看当前线路、已配置中转池与运行状态",
     list: "按入口搜索、筛选、测速并管理每条线路详情",
@@ -535,9 +557,7 @@ export function GlivelaControl({
     manage: "管理中转池成员、入口探测与端口 24000 切窗迁移",
   };
   const subtitles: Record<PanelPage, string> = {
-    nodes: inventory
-      ? `${new Set(inventory.runtimes.map((node) => node.hostId || node.id)).size} 个节点 · ${applied} 个角色已应用 · ${inventory.runtimes.length - applied} 个角色待核验`
-      : "读取节点运行状态",
+    nodes: nodeSubtitle,
     accounts: "管理账户额度与订阅访问",
     routes: routesSubtitles[routesView],
     quality: "查看实际出口评分、解锁状态与检测时间",

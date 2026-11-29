@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	glivela "github.com/petauron/glivela"
 )
@@ -255,5 +256,123 @@ func TestBusinessInventoryExposesSortedAuthorizedEntryIDsWithoutCredentials(t *t
 	}
 	if decoded.Accounts[1].EntryIDs == nil || len(decoded.Accounts[1].EntryIDs) != 0 {
 		t.Fatalf("MarshalJSON did not serialize empty accounts[1].entryIds as [], got %#v", decoded.Accounts[1].EntryIDs)
+	}
+}
+
+func TestBusinessInventoryProjectsVerifiedRouteTrafficSampleWithoutCredentials(t *testing.T) {
+	d := routedEntryArtifact(t)
+	base := d.Entry.Credentials[0]
+	routeCred := d.Entry.Credentials[1]
+	grant := d.Entry.Grants[0]
+	endpoint := d.Entry.RealityEndpoints[0]
+
+	const largeUp int64 = 9007199254740993
+	const largeDown int64 = 9007199254740995
+	now := time.Now().UTC()
+	startedAt := now.Add(-10 * time.Minute)
+	sampledAt := now.Add(-5 * time.Second)
+	entryCert := glivela.Identity("entry-cert-traffic-example")
+
+	makeStore := func(mutate func(*Store, *Node, *glivela.RouteGrant)) *Store {
+		s := store(t)
+		node := Node{
+			ID:            grant.EntryID,
+			CertificateID: entryCert,
+			Desired:       d.clone(),
+			ReportedAt:    now.Add(-2 * time.Second),
+			Receipt: &Observation{
+				AppliedReceipt: glivela.AppliedReceipt{
+					Revision:     d.Revision,
+					ConfigSHA256: d.ConfigSHA256,
+					RuntimeReady: true,
+				},
+				Traffic: &EntryTraffic{
+					StartedAt: startedAt.Format(time.RFC3339Nano),
+					SampledAt: sampledAt,
+					Counters: map[string]TrafficCounter{
+						base.Credential.ID:      {Upload: 11, Download: 22},
+						routeCred.Credential.ID: {Upload: largeUp, Download: largeDown},
+					},
+				},
+			},
+		}
+		g := grant
+		s.business = &businessState{
+			material: glivela.ImportMaterial{
+				Ownership: &glivela.BusinessOwnership{},
+				Endpoints: []glivela.ImportEndpoint{{Reality: endpoint, QuotaAppliedEnabled: true}},
+				ProtocolSecrets: map[string]string{
+					base.Credential.ID:      base.ProtocolID,
+					routeCred.Credential.ID: routeCred.ProtocolID,
+				},
+				Plan: glivela.ImportPlan{
+					Accounts: []glivela.ImportAccount{{
+						Account:     glivela.Account{ID: grant.AccountID, DisplayName: "Demo", Plan: glivela.AccountPlan{Enabled: true}},
+						Credentials: []glivela.Credential{base.Credential, routeCred.Credential},
+						Grants:      []glivela.RouteGrant{g},
+						Usage: []glivela.UsageMember{
+							{CredentialID: base.Credential.ID, Active: true},
+							{CredentialID: routeCred.Credential.ID, Active: true},
+						},
+					}},
+				},
+			},
+		}
+		if mutate != nil {
+			mutate(s, &node, &g)
+			s.business.material.Plan.Accounts[0].Grants[0] = g
+		}
+		s.nodes[entryCert] = node
+		return s
+	}
+
+	// Happy path: fresh, config-verified sample projected with exact 64-bit decimal strings and zero credential leaks
+	inv := makeStore(nil).Business()
+	if len(inv.Routes) != 1 || inv.Routes[0].TrafficSample == nil {
+		t.Fatalf("expected verified route traffic sample, got %#v", inv.Routes)
+	}
+	got := inv.Routes[0].TrafficSample
+	if got.UploadBytes != largeUp || got.DownloadBytes != largeDown || got.Revision != d.Revision || got.StartedAt != startedAt.Format(time.RFC3339Nano) || !got.SampledAt.Equal(sampledAt) {
+		t.Fatalf("unexpected route traffic sample: %#v", got)
+	}
+	routeJSON, err := json.Marshal(inv.Routes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(routeJSON)
+	for _, want := range []string{`"uploadBytes":"9007199254740993"`, `"downloadBytes":"9007199254740995"`, `"revision":"1"`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("expected %s in route JSON: %s", want, text)
+		}
+	}
+	for _, forbidden := range []string{routeCred.Credential.ID, base.Credential.ID, routeCred.ProtocolID, base.ProtocolID, routeCred.Credential.Identity, base.Credential.Identity} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("credential identifier or secret %q leaked into BusinessRoute JSON: %s", forbidden, text)
+		}
+	}
+
+	// Fail-closed cases: stale sample, future sample, stale runtime, mismatched config digest, missing traffic, disabled route
+	cases := []struct {
+		name   string
+		mutate func(*Store, *Node, *glivela.RouteGrant)
+	}{
+		{"stale-sample", func(_ *Store, n *Node, _ *glivela.RouteGrant) {
+			n.Receipt.Traffic.SampledAt = now.Add(-2 * time.Minute)
+		}},
+		{"future-sample", func(_ *Store, n *Node, _ *glivela.RouteGrant) { n.Receipt.Traffic.SampledAt = now.Add(2 * time.Minute) }},
+		{"stale-runtime", func(_ *Store, n *Node, _ *glivela.RouteGrant) { n.ReportedAt = now.Add(-2 * time.Minute) }},
+		{"wrong-config-digest", func(_ *Store, n *Node, _ *glivela.RouteGrant) {
+			n.Receipt.AppliedReceipt.ConfigSHA256 = glivela.Identity("other")
+		}},
+		{"missing-traffic", func(_ *Store, n *Node, _ *glivela.RouteGrant) { n.Receipt.Traffic = nil }},
+		{"disabled-route", func(_ *Store, _ *Node, g *glivela.RouteGrant) { g.Enabled = false }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			view := makeStore(tc.mutate).Business()
+			if len(view.Routes) != 1 || view.Routes[0].TrafficSample != nil {
+				t.Fatalf("case %s expected nil trafficSample, got %#v", tc.name, view.Routes)
+			}
+		})
 	}
 }

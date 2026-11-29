@@ -627,7 +627,7 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(findButtonByText(container, "新增中转池").disabled).toBe(true);
   });
 
-  it("enforces readOnly prop on GlivelaControl even when inventory.state is owned without showing unowned-takeover alert, while keeping topology simulation enabled", async () => {
+  it("enforces readOnly prop on GlivelaControl even when inventory.state is owned without showing unowned-takeover alert, while keeping topology flow toggle enabled", async () => {
     const server = unifiedInventory({ state: "owned" });
     vi.stubGlobal(
       "fetch",
@@ -652,7 +652,7 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(container.textContent).not.toContain("离线数据接管");
     expect(findButtonByText(container.querySelector(".gl-page-actions")!, "新增线路").disabled).toBe(true);
     expect(container.querySelectorAll("[data-drag-handle]")).toHaveLength(0);
-    expect((container.querySelector(".gl-corridor-sim-btn") as HTMLButtonElement).disabled).toBe(false);
+    expect((container.querySelector(".gl-corridor-flow-btn") as HTMLButtonElement).disabled).toBe(false);
 
     await act(async () => findButtonByText(container.querySelector('[aria-label="线路视图"]')!, "高级管理").click());
     await flush();

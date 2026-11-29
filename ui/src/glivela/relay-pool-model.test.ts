@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { latencyKey, type RouteLatency } from "./RouteLatency";
 import type { Inventory, Route, SocketCutoverPlan } from "./control-types";
 import {
+  ROUTE_TRAFFIC_MAX_GAP_MS,
+  ROUTE_TRAFFIC_STALE_MS,
   TWO_HOP_GROUP_INLINE_LABEL_LIMIT,
+  advanceRouteTrafficTracker,
   buildCorridorTopologyLayout,
   buildDefaultRelayPoolMember,
   buildEntryRelayConfigPayload,
@@ -11,6 +14,7 @@ import {
   buildRouteOverview,
   buildTopologyModel,
   canStartSocketCutover,
+  createEmptyRouteTrafficTracker,
   estimateSvgTextWidth,
   evaluateObservatorySample,
   findNearestDenseTwoHopEdge,
@@ -23,6 +27,8 @@ import {
   isTwoHopSelectedOrConnected,
   isValidDisplayName,
   isValidIdentifier,
+  resolveAllRouteTraffic,
+  resolveRouteTraffic,
   routeTopologyKind,
   summarizePooledRoute,
   truncateSvgText,
@@ -1617,13 +1623,12 @@ describe("buildCorridorTopologyLayout", () => {
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
     const layout = buildCorridorTopologyLayout({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false });
 
-    // 29 unique hosts / 30 roles / 1 dual-role host (never double-counted by same-host relay+direct-out!)
+    // 29 unique physical hosts (22 active in corridors + 7 idle hosts; c-e19/c-l-sg is counted once as active)
     expect(layout.summary.uniqueHostCount).toBe(29);
-    expect(layout.summary.runtimeRoleCount).toBe(30);
-    expect(layout.summary.entryRoleCount).toBe(19);
-    expect(layout.summary.landingRoleCount).toBe(11);
-    expect(layout.summary.dualRoleHosts).toHaveLength(1);
-    expect(layout.summary.dualRoleHosts[0]).toMatchObject({ entryId: "c-e19", landingId: "c-l-sg" });
+    expect(layout.summary.activeHostCount).toBe(22);
+    expect(layout.summary.idleHostCount).toBe(7);
+    expect(layout.idleHosts).toHaveLength(7);
+    expect(layout.idleHosts.some((h) => h.hostId === "c-l-sg")).toBe(false);
 
     // Unbound pool is excluded; 1 fixed-relay corridor (folding HK direct-out) + 2 pure direct corridors (LA, SV)
     expect(layout.summary.activePoolCount).toBe(0);
@@ -1631,7 +1636,12 @@ describe("buildCorridorTopologyLayout", () => {
     const hkCorridor = layout.corridors[0];
     expect(hkCorridor.hub?.directCount).toBe(7);
     expect(hkCorridor.hub?.transitCount).toBe(18);
-    expect(hkCorridor.exits.some((ex) => ex.sameHostDirectOut && ex.landingId === "c-l-hk")).toBe(true);
+    expect(hkCorridor.hub?.hostId).toBe("c-l-hk");
+    const hkSelfOut = hkCorridor.exits.find((ex) => ex.sameHostDirectOut && ex.landingId === "c-l-hk");
+    expect(hkSelfOut).toBeDefined();
+    expect(hkSelfOut?.hostId).toBe("c-l-hk");
+    expect(hkSelfOut?.name).toBe("合成香港中转枢纽");
+    expect(hkSelfOut?.isHostRef).toBe(true);
     // All verified active paths are flowEligible === true
     expect(hkCorridor.paths.every((p) => p.flowEligible)).toBe(true);
 
@@ -1639,10 +1649,49 @@ describe("buildCorridorTopologyLayout", () => {
     const laCorridor = layout.corridors.find((c) => c.id === "corridor-direct-c-l-la")!;
     expect(laCorridor.entries).toHaveLength(5);
     expect(laCorridor.paths).toHaveLength(5);
+  });
 
-    // Quiet bottom docks list the 3 native-only entries and 5 standby landings
-    expect(layout.nativeOnlyEntries).toHaveLength(3);
-    expect(layout.standbyLandings).toHaveLength(5);
+  it("keeps one primary card per verified physical hostId across corridors, marks secondary positions as refs, and never merges distinct hosts by display name", () => {
+    const now = Date.parse("2026-11-29T00:00:00Z");
+    const inv: Inventory = {
+      state: "owned",
+      accounts: [{ account: { id: "a1", displayName: "A1", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } }, usage: [], schedule: { nextResetAt: "" }, traffic: {} }],
+      endpoints: [{ id: "ep-sg", entryId: "e-sg", nodeId: "host-sg", name: "新加坡主机", retired: false }],
+      nodes: [
+        { id: "e-in", name: "上海入口" },
+        { id: "host-sg", name: "新加坡主机" },
+        { id: "l-sg-other", name: "新加坡主机" },
+      ],
+      runtimes: [
+        { id: "e-in", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "e-sg", hostId: "host-sg", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "l-sg", hostId: "host-sg", role: "landing", certificateId: "a".repeat(64), revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "l-sg-other", role: "landing", certificateId: "b".repeat(64), revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+      ],
+      relayPools: [],
+      routes: [
+        { id: "rt-1", accountId: "a1", entryId: "e-in", egressId: "l-sg", port: 1080, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-2", accountId: "a1", entryId: "e-sg", egressId: "l-sg-other", port: 1080, enabled: true, hideNative: false, state: "verified" },
+      ],
+    };
+    const names = new Map([
+      ["e-in", "上海入口"],
+      ["host-sg", "新加坡主机"],
+      ["l-sg-other", "新加坡主机"],
+    ]);
+    const layout = buildCorridorTopologyLayout({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false });
+
+    // 3 unique physical hosts: e-in, host-sg (e-sg + l-sg), and l-sg-other (distinct despite identical display name)
+    expect(layout.summary.uniqueHostCount).toBe(3);
+    expect(layout.summary.activeHostCount).toBe(3);
+    expect(layout.summary.idleHostCount).toBe(0);
+
+    const sgExit = layout.corridors.flatMap((c) => c.exits).find((ex) => ex.landingId === "l-sg");
+    const sgEntry = layout.corridors.flatMap((c) => c.entries).find((e) => e.entryId === "e-sg");
+    const otherExit = layout.corridors.flatMap((c) => c.exits).find((ex) => ex.landingId === "l-sg-other");
+    expect(sgExit).toMatchObject({ hostId: "host-sg", name: "新加坡主机", isHostRef: false });
+    expect(sgEntry).toMatchObject({ hostId: "host-sg", name: "新加坡主机", isHostRef: true });
+    expect(otherExit).toMatchObject({ hostId: "l-sg-other", name: "新加坡主机", isHostRef: false });
   });
 
   it("enforces shared inbound/outbound pooled flow eligibility and Fail-Closed blocked semantics", () => {
@@ -1790,5 +1839,209 @@ describe("buildCorridorTopologyLayout", () => {
     expect(b2Out.memberNodeIds).toEqual(["r-b"]);
     expect(pureIn.memberNodeIds).toEqual([]);
     expect(pureOut.memberNodeIds).toEqual([]);
+  });
+
+  it("diffs same-generation 64-bit route traffic samples, preserves duplicates until 35s expiry, and re-baselines on gap/rollback/restart", () => {
+    const t0 = Date.parse("2026-11-29T00:00:00Z");
+    const startedA = "2026-11-28T23:00:00Z";
+    const startedB = "2026-11-29T00:01:00Z";
+    const makeRoute = (trafficSample?: Route["trafficSample"]): Route => ({
+      id: "rt-1",
+      accountId: "a1",
+      entryId: "e-1",
+      egressId: "l-1",
+      port: 1080,
+      enabled: true,
+      hideNative: false,
+      state: "verified",
+      trafficSample,
+    });
+
+    // 1. First sample -> waiting
+    let tracker = createEmptyRouteTrafficTracker();
+    const s1 = {
+      startedAt: startedA,
+      sampledAt: new Date(t0).toISOString(),
+      revision: "3",
+      uploadBytes: "9007199254740993",
+      downloadBytes: "9007199254741000",
+    };
+    tracker = advanceRouteTrafficTracker(tracker, [makeRoute(s1)], t0);
+    expect(resolveRouteTraffic(tracker, "rt-1", t0).state).toBe("waiting");
+
+    // 2. Second sample 15s later -> active with exact BigInt delta rate
+    const t1 = t0 + 15_000;
+    const s2 = {
+      startedAt: startedA,
+      sampledAt: new Date(t1).toISOString(),
+      revision: "3",
+      uploadBytes: "9007199254755993", // +15000 B -> 1000 B/s
+      downloadBytes: "9007199254801000", // +60000 B -> 4000 B/s
+    };
+    tracker = advanceRouteTrafficTracker(tracker, [makeRoute(s2)], t1);
+    const active = resolveRouteTraffic(tracker, "rt-1", t1);
+    expect(active.state).toBe("active");
+    expect(active.uploadBytesPerSec).toBe(1000);
+    expect(active.downloadBytesPerSec).toBe(4000);
+
+    // 3. Exact duplicate sample preserves prior measurement until 35s expiry
+    const dupTracker = advanceRouteTrafficTracker(tracker, [makeRoute(s2)], t1 + 10_000);
+    expect(dupTracker).toBe(tracker);
+    expect(resolveRouteTraffic(dupTracker, "rt-1", t1 + 10_000)).toMatchObject({
+      state: "active",
+      uploadBytesPerSec: 1000,
+      downloadBytesPerSec: 4000,
+    });
+    expect(resolveRouteTraffic(dupTracker, "rt-1", t1 + ROUTE_TRAFFIC_STALE_MS + 1).state).toBe("stale");
+
+    // 4. Newer timestamp with unchanged counters -> idle (0 B/s)
+    const t2 = t1 + 15_000;
+    const s3 = { ...s2, sampledAt: new Date(t2).toISOString() };
+    tracker = advanceRouteTrafficTracker(tracker, [makeRoute(s3)], t2);
+    expect(resolveRouteTraffic(tracker, "rt-1", t2)).toMatchObject({
+      state: "idle",
+      uploadBytesPerSec: 0,
+      downloadBytesPerSec: 0,
+    });
+
+    // 5. Counter rollback within same generation -> re-baseline (waiting)
+    const t3 = t2 + 15_000;
+    const sRollback = { ...s3, sampledAt: new Date(t3).toISOString(), uploadBytes: "100" };
+    tracker = advanceRouteTrafficTracker(tracker, [makeRoute(sRollback)], t3);
+    expect(resolveRouteTraffic(tracker, "rt-1", t3).state).toBe("waiting");
+
+    // 6. Core restart (startedAt changed) -> re-baseline (waiting)
+    const t4 = t3 + 15_000;
+    const sRestart = {
+      startedAt: startedB,
+      sampledAt: new Date(t4).toISOString(),
+      revision: "3",
+      uploadBytes: "5000",
+      downloadBytes: "9000",
+    };
+    tracker = advanceRouteTrafficTracker(tracker, [makeRoute(sRestart)], t4);
+    expect(resolveRouteTraffic(tracker, "rt-1", t4).state).toBe("waiting");
+
+    // 7. Sampling gap exceeding ROUTE_TRAFFIC_MAX_GAP_MS (35s) -> re-baseline (waiting)
+    const t5 = t4 + ROUTE_TRAFFIC_MAX_GAP_MS + 5_000;
+    const sGap = {
+      ...sRestart,
+      sampledAt: new Date(t5).toISOString(),
+      uploadBytes: "25000",
+      downloadBytes: "49000",
+    };
+    tracker = advanceRouteTrafficTracker(tracker, [makeRoute(sGap)], t5);
+    expect(resolveRouteTraffic(tracker, "rt-1", t5).state).toBe("waiting");
+
+    // 8. Missing sample -> unavailable
+    tracker = advanceRouteTrafficTracker(tracker, [makeRoute(undefined)], t5 + 15_000);
+    expect(resolveRouteTraffic(tracker, "rt-1", t5 + 15_000).state).toBe("unavailable");
+  });
+
+  it("attributes real traffic honestly without splitting IPv4 composite legs, deduplicates summary totals, simplifies direct copy, and preserves exact RouteLatency on two-hop edges", () => {
+    const now = Date.parse("2026-11-29T00:00:00Z");
+    const inv: Inventory = {
+      state: "owned",
+      accounts: [
+        { account: { id: "a1", displayName: "A1", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } }, usage: [], schedule: { nextResetAt: "" }, traffic: {} },
+        { account: { id: "a2", displayName: "A2", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } }, usage: [], schedule: { nextResetAt: "" }, traffic: {} },
+      ],
+      endpoints: [],
+      nodes: [
+        { id: "e-1", name: "入口一" },
+        { id: "l-direct", name: "直连出口" },
+        { id: "l-split-v6", name: "分流主出口" },
+        { id: "l-split-v4", name: "分流IPv4出口" },
+        { id: "r-hub", name: "固定中转" },
+        { id: "l-relay", name: "中转出口" },
+      ],
+      runtimes: [
+        { id: "e-1", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        ...["l-direct", "l-split-v6", "l-split-v4", "r-hub", "l-relay"].map((id) => ({
+          id,
+          certificateId: "a".repeat(64),
+          role: "landing",
+          revision: "1",
+          appliedRevision: "1",
+          runtimeReady: true,
+          relayPoolCapable: true,
+          reportedAt: "",
+          peers: [],
+        })),
+      ],
+      relayPools: [],
+      routes: [
+        { id: "rt-d1", accountId: "a1", entryId: "e-1", egressId: "l-direct", port: 1080, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-d2", accountId: "a2", entryId: "e-1", egressId: "l-direct", port: 1080, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-split", accountId: "a1", entryId: "e-1", egressId: "l-split-v6", ipv4EgressId: "l-split-v4", port: 1080, ipv4Port: 1080, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-relay", accountId: "a1", entryId: "e-1", relayId: "r-hub", egressId: "l-relay", port: 24000, enabled: true, hideNative: false, state: "verified" },
+      ],
+    };
+    const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+    const latKey = latencyKey("e-1", "l-direct", 1080);
+    const latSample: RouteLatency = {
+      entryId: "e-1",
+      landingId: "l-direct",
+      port: 1080,
+      state: "ready",
+      latencyMs: 28,
+      checkedAt: new Date(now - 5_000).toISOString(),
+      samples: 3,
+      history: [{ checkedAt: new Date(now - 5_000).toISOString(), latencyMs: 28, samples: 3 }],
+    };
+    const latencies = new Map<string, RouteLatency>([[latKey, latSample]]);
+    const routeTraffic = resolveAllRouteTraffic(
+      advanceRouteTrafficTracker(
+        advanceRouteTrafficTracker(
+          createEmptyRouteTrafficTracker(),
+          inv.routes.map((r) => ({
+            ...r,
+            trafficSample: { startedAt: "2026-11-28T23:00:00Z", sampledAt: new Date(now - 15_000).toISOString(), revision: "1", uploadBytes: "0", downloadBytes: "0" },
+          })),
+          now - 15_000,
+        ),
+        inv.routes.map((r) => ({
+          ...r,
+          trafficSample: {
+            startedAt: "2026-11-28T23:00:00Z",
+            sampledAt: new Date(now).toISOString(),
+            revision: "1",
+            uploadBytes: r.id === "rt-d1" ? "15000" : r.id === "rt-d2" ? "30000" : r.id === "rt-split" ? "90000" : "45000",
+            downloadBytes: r.id === "rt-d1" ? "0" : r.id === "rt-d2" ? "15000" : r.id === "rt-split" ? "90000" : "60000",
+          },
+        })),
+        now,
+      ),
+      inv.routes,
+      now,
+    );
+
+    const layout = buildCorridorTopologyLayout({ inventory: inv, names, latencies, now, latencyFailed: false, routeTraffic });
+
+    // Aggregated direct path sums rt-d1 (1000/0) + rt-d2 (2000/1000) once -> 3000/1000
+    const directCorridor = layout.corridors.find((c) => c.id === "corridor-direct-l-direct")!;
+    expect(directCorridor.title).toBe("直连 · 直连出口");
+    expect(directCorridor.directBadge?.text).toBe("直连（2 条）");
+    expect(directCorridor.exits[0].badgeText).toBe("直连");
+    expect(directCorridor.subtitle).not.toContain("无中转");
+    const directPath = directCorridor.paths[0];
+    expect(directPath.traffic).toMatchObject({ state: "active", uploadBytesPerSec: 3000, downloadBytesPerSec: 1000 });
+
+    // IPv4 split legs must NOT attribute route total to either split exit
+    const splitV6Path = layout.corridors.find((c) => c.id === "corridor-direct-l-split-v6")!.paths[0];
+    const splitV4Path = layout.corridors.find((c) => c.id === "corridor-direct-l-split-v4")!.paths[0];
+    expect(splitV6Path.traffic).toMatchObject({ state: "unattributable", uploadBytesPerSec: 0, downloadBytesPerSec: 0, unattributableRouteCount: 1 });
+    expect(splitV4Path.traffic).toMatchObject({ state: "unattributable", uploadBytesPerSec: 0, downloadBytesPerSec: 0, unattributableRouteCount: 1 });
+
+    // Fixed relay in/out carry rt-relay (3000/4000), while summary.traffic deduplicates rt-relay once (3000+3000=6000 up, 1000+4000=5000 down)
+    const relayCorridor = layout.corridors.find((c) => c.id === "corridor-relay-r-hub")!;
+    expect(relayCorridor.paths.find((p) => p.id === "corridor-relay-in-r-hub-e-1")?.traffic).toMatchObject({ state: "active", uploadBytesPerSec: 3000, downloadBytesPerSec: 4000 });
+    expect(relayCorridor.paths.find((p) => p.id === "corridor-relay-out-r-hub-l-relay")?.traffic).toMatchObject({ state: "active", uploadBytesPerSec: 3000, downloadBytesPerSec: 4000 });
+    expect(layout.summary.traffic).toMatchObject({ state: "active", uploadBytesPerSec: 6000, downloadBytesPerSec: 5000, unattributableRouteCount: 1 });
+
+    // Two-hop edges preserve exact RouteLatency + latencyProbeKey
+    const d1Edge = layout.topologyModel.twoHopEdges.find((e) => e.route.id === "rt-d1")!;
+    expect(d1Edge.latency).toBe(latSample);
+    expect(d1Edge.latencyProbeKey).toBe(latKey);
   });
 });

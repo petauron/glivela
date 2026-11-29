@@ -987,16 +987,18 @@ it("groups direct and active pool corridors cleanly, clips wide titles, excludes
     expect(wideEntryCard.querySelector(".gl-topo-card-title")?.textContent?.endsWith("…")).toBe(true);
     expect(wideEntryCard.querySelector(".gl-topo-card-title")?.getAttribute("clip-path")).toMatch(/^url\(#/);
 
-    // Disabled (entry-5 -> landing-1) and unavailable (entry-4 -> landing-2) direct paths are marked flowEligible=false with ZERO simulated traffic dots
+    // Disabled (entry-5 -> landing-1) and unavailable (entry-4 -> landing-2) direct paths are marked flowEligible=false with ZERO flow particles
     const disabledPath = svg.querySelector('[data-path-id="corridor-direct-landing-1-entry-5"]');
     expect(disabledPath?.getAttribute("data-flow-eligible")).toBe("false");
-    expect(svg.querySelector('.gl-topo-sim-particle[data-path-id="corridor-direct-landing-1-entry-5"]')).toBeNull();
+    expect(svg.querySelector('.gl-topo-flow-particle[data-path-id="corridor-direct-landing-1-entry-5"]')).toBeNull();
     const unavailablePath = svg.querySelector('[data-path-id="corridor-direct-landing-2-entry-4"]');
     expect(unavailablePath?.getAttribute("data-flow-eligible")).toBe("false");
-    expect(svg.querySelector('.gl-topo-sim-particle[data-path-id="corridor-direct-landing-2-entry-4"]')).toBeNull();
-    // Healthy verified direct path (entry-1 -> landing-1) IS flowEligible=true and has simulated traffic dots
-    expect(svg.querySelector('[data-path-id="corridor-direct-landing-1-entry-1"]')?.getAttribute("data-flow-eligible")).toBe("true");
-    expect(svg.querySelectorAll('.gl-topo-sim-particle[data-path-id="corridor-direct-landing-1-entry-1"]').length).toBeGreaterThan(0);
+    expect(svg.querySelector('.gl-topo-flow-particle[data-path-id="corridor-direct-landing-2-entry-4"]')).toBeNull();
+    // Healthy verified direct path (entry-1 -> landing-1) IS flowEligible=true, with ZERO fake particles when no live traffic samples exist
+    const healthyDirectPath = svg.querySelector('[data-path-id="corridor-direct-landing-1-entry-1"]');
+    expect(healthyDirectPath?.getAttribute("data-flow-eligible")).toBe("true");
+    expect(healthyDirectPath?.getAttribute("data-traffic-state")).toBe("unavailable");
+    expect(svg.querySelector('.gl-topo-flow-particle[data-path-id="corridor-direct-landing-1-entry-1"]')).toBeNull();
 
     // Selecting Exit Node 1 shows all 3 direct routes cleanly in the focus card
     const exitOneCard = svg.querySelector('[data-node-kind="landing"][data-node-id="landing-1"]') as SVGGElement;
@@ -1004,7 +1006,7 @@ it("groups direct and active pool corridors cleanly, clips wide titles, excludes
       exitOneCard.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定出口：Exit Node 1");
-    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("直连转发线路（3 条）");
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("直连线路（3 条）");
   } finally {
     await act(async () => root.unmount());
     div.remove();
@@ -1908,7 +1910,7 @@ it("renders 3/2/2 direct exits as three separate corridors, highlights selected 
       exitACard.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定出口：Exit A");
-    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("直连转发线路（3 条）");
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("直连线路（3 条）");
     expect(svg.querySelector('[data-node-kind="landing"][data-node-id="t3-b"]')?.getAttribute("data-dimmed")).toBe("true");
 
     // Clearing selection restores all 3 corridors un-dimmed
@@ -2480,6 +2482,118 @@ it("renders dedicated configured relay pools section for all states, keeps pools
       );
     });
     expect(div.querySelector('section[aria-label="已配置中转池"]')?.textContent).toContain("暂未配置中转池");
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
+it("diffs consecutive route traffic samples in RelayPoolWorkspace, preserves live flow across sub-view switches, and expires stale dots after 35s", async () => {
+  const t0 = Date.parse("2026-11-29T00:00:00Z");
+  const startedAt = "2026-11-28T23:00:00Z";
+  const makeInv = (sampledAtMs: number, uploadBytes: string, downloadBytes: string): Inventory => ({
+    state: "owned",
+    accounts: [
+      {
+        account: { id: "a1", displayName: "Demo", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } },
+        usage: [],
+        schedule: { nextResetAt: "" },
+        traffic: {},
+      },
+    ],
+    endpoints: [{ id: "ep-1", entryId: "e-1", nodeId: "e-1", name: "Entry 1", retired: false }],
+    nodes: [
+      { id: "e-1", name: "上海入口" },
+      { id: "l-1", name: "香港出口" },
+    ],
+    runtimes: [
+      { id: "e-1", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: new Date(sampledAtMs).toISOString(), peers: ["l-1"] },
+      { id: "l-1", certificateId: "a".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: new Date(sampledAtMs).toISOString(), peers: [] },
+    ],
+    relayPools: [],
+    routes: [
+      {
+        id: "rt-live",
+        accountId: "a1",
+        entryId: "e-1",
+        egressId: "l-1",
+        port: 1080,
+        enabled: true,
+        hideNative: false,
+        state: "verified",
+        trafficSample: {
+          startedAt,
+          sampledAt: new Date(sampledAtMs).toISOString(),
+          revision: "1",
+          uploadBytes,
+          downloadBytes,
+        },
+      },
+    ],
+  });
+
+  const names = new Map([
+    ["e-1", "上海入口"],
+    ["l-1", "香港出口"],
+  ]);
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    // 1. Poll #1 on Overview establishes baseline; switching to Topology shows waiting with 0 particles
+    const inv1 = makeInv(t0, "10000", "20000");
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={inv1}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: new Map(), now: t0, error: "" }}
+        />,
+      );
+    });
+    await openWorkspaceView(div, "拓扑图");
+    expect(div.querySelector(".gl-corridor-pill")?.textContent).toContain("等待下次采样");
+    expect(div.querySelectorAll(".gl-topo-flow-particle")).toHaveLength(0);
+
+    // 2. Poll #2 15s later diffs real uplink & downlink -> renders both upload & download particles
+    const t1 = t0 + 15_000;
+    const inv2 = makeInv(t1, "40000", "170000");
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={inv2}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: new Map(), now: t1, error: "" }}
+        />,
+      );
+    });
+    expect(div.querySelector(".gl-corridor-pill")?.textContent).toContain("已采样上下行");
+    expect(div.querySelector('.gl-topo-flow-particle[data-path-id="corridor-direct-l-1-e-1"][data-flow-direction="upload"]')).not.toBeNull();
+    expect(div.querySelector('.gl-topo-flow-particle[data-path-id="corridor-direct-l-1-e-1"][data-flow-direction="download"]')).not.toBeNull();
+
+    // 3. Switching away to Overview and back to Topology preserves measured rates without resetting to waiting
+    await openWorkspaceView(div, "线路概览");
+    await openWorkspaceView(div, "拓扑图");
+    expect(div.querySelector('.gl-topo-flow-particle[data-path-id="corridor-direct-l-1-e-1"][data-flow-direction="upload"]')).not.toBeNull();
+
+    // 4. Advancing clock past 35s with no fresher sample expires to stale and removes particles
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={inv2}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: new Map(), now: t1 + 36_000, error: "" }}
+        />,
+      );
+    });
+    expect(div.querySelector(".gl-corridor-pill")?.textContent).toContain("采样已过期");
+    expect(div.querySelectorAll(".gl-topo-flow-particle")).toHaveLength(0);
   } finally {
     await act(async () => root.unmount());
     div.remove();
