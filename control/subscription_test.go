@@ -659,6 +659,8 @@ func TestSubscriptionEmptyPlaceholderFormatsAndOrderIsolation(t *testing.T) {
 	plan2 := *node2.Desired.clone().Entry
 	plan2.Credentials[0].Credential.Enabled = false
 	plan2.Credentials[1].Credential.Enabled = false
+	plan2.Grants[0].Base.Enabled = false
+	plan2.Grants[0].Route.Enabled = false
 	updated2, err := NewEntryDesired(plan2, *node2.Desired.EntryNetwork)
 	if err != nil {
 		t.Fatal(err)
