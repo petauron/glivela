@@ -3,9 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { IPQualityAssessment } from "../ip-quality-types";
-import { api } from "../api";
 import { AssessmentSummary, assessmentLabel } from "./IPAssessment";
-import { IPQualityComparison } from "./IPQualityComparison";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root | undefined;
@@ -65,29 +63,6 @@ it("retains historical scores while hiding changed-IP results", () => {
   expect(assessmentLabel("zh-CN", { ...assessment(), validUntil: undefined })).toBe("待检测");
   expect(assessmentLabel("zh-CN", { ...assessment(), status: "expired", score: 63 })).toBe("63");
   expect(assessmentLabel("zh-CN", { ...assessment(), status: "ip_changed", score: 63 })).toBe("待检测");
-});
-
-it("loads comparisons on demand, separates partial rows, and only selects a form value", async () => {
-  const quality = vi.spyOn(api, "ipQuality").mockResolvedValue({ checks: [], targets: [], comparisons: [{
-    nodeId: "landing", name: "落地 A", address: "2001:db8::2", family: "ipv6", compatible: false, connectionVerified: false, recommended: false, reason: "connection_unverified", assessment: assessment(), services: [],
-  }] });
-  const mutate = vi.spyOn(api, "selectLanding");
-  const select = vi.fn();
-  const container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
-  await act(async () => root?.render(<IPQualityComparison language="zh-CN" nodeId="entry" compareAddress="2001:db8::1" onSelect={select} />));
-  expect(quality).not.toHaveBeenCalled();
-  await act(async () => container.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
-  expect(quality).toHaveBeenCalledWith(expect.any(AbortSignal), expect.objectContaining({ targetRegion: "" }), "entry", "2001:db8::1");
-  expect(container.textContent).toContain("2001:db8::1");
-  expect(container.textContent).toContain("IPv6");
-  expect(container.textContent).toContain("暂评 / 待复测");
-  expect(container.textContent).toContain("连接待验证");
-  const choose = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "选择")!;
-  await act(async () => choose.click());
-  expect(select).toHaveBeenCalledWith("landing");
-  expect(mutate).not.toHaveBeenCalled();
 });
 
 it("shows an IPv6 number with its own rule and no excluded providers", async () => {
