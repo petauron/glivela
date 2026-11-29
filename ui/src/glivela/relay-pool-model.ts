@@ -925,14 +925,14 @@ export function validatePoolDraft(draft: {
     return `请填写有效的中转池名称（1-${MAX_DISPLAY_NAME_RUNES} 个字符，不含换行或控制字符）。`;
   }
   if (!Number.isInteger(draft.strategy.expected) || draft.strategy.expected < 1 || draft.strategy.expected > 64) {
-    return "leastLoad 期望并发节点数（expected）必须是 1 到 64 的整数。";
+    return "参与分流的路径数必须是 1 到 64 的整数。";
   }
   if (!Number.isInteger(draft.strategy.maxRttMs) || draft.strategy.maxRttMs < 50 || draft.strategy.maxRttMs > 30000) {
-    return "最大参考 RTT（maxRttMs）必须是 50 到 30000 毫秒之间的整数。";
+    return "探测延迟上限必须是 50 到 30000 毫秒之间的整数。";
   }
   const tol = draft.strategy.tolerance ?? 0;
   if (!Number.isFinite(tol) || tol < 0 || tol > 1) {
-    return "容差比例（tolerance）必须在 0 到 1 之间。";
+    return "探测失败率上限必须在 0 到 1 之间。";
   }
   const seen = new Set<string>();
   for (const member of draft.members) {

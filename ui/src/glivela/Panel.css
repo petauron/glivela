@@ -577,6 +577,7 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
 .gl-pool-fieldset{border:1px solid var(--gl-line);border-radius:8px;padding:14px;margin:0;display:flex;flex-direction:column;gap:12px;}
 .gl-pool-fieldset legend{font-size:13px;font-weight:600;padding:0 6px;}
 .gl-pool-strategy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;}
+.gl-pool-strategy [data-slot="field-description"]{margin:0;}
 .gl-pool-add-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;}
 .gl-pool-member-editor-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px;}
 .gl-pool-member-editor-card{border:1px solid var(--gl-line);border-radius:8px;padding:12px;background:var(--gl-bg);display:flex;flex-direction:column;gap:10px;}

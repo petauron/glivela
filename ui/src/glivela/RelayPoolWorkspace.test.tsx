@@ -491,6 +491,12 @@ it("opens existing pool with id='new' in edit mode instead of colliding with cre
   inv.routes = inv.routes.map((r) => (r.relayPoolId === "pool-ap" ? { ...r, relayPoolId: "new" } : r));
   const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
   const save = vi.fn(async () => true);
+  const idInputSelector = '.gl-pool-form input[id$="-id"]';
+  const closePoolEditor = () => {
+    const closeBtn = document.querySelector<HTMLButtonElement>('[data-slot="sheet-close"]');
+    expect(closeBtn).not.toBeNull();
+    closeBtn!.click();
+  };
 
   const div = document.createElement("div");
   document.body.append(div);
@@ -511,15 +517,11 @@ it("opens existing pool with id='new' in edit mode instead of colliding with cre
     const editPoolBtn = [...div.querySelectorAll("button")].find((b) => b.textContent?.includes("编辑池")) as HTMLButtonElement;
     await act(async () => editPoolBtn.click());
     expect(document.body.textContent).toContain("编辑中转池 · Existing Pool Named New");
-    const idInput = [...document.querySelectorAll("input")].find((el) => el.value === "new") as HTMLInputElement;
-    expect(idInput).toBeDefined();
-    expect(idInput.readOnly).toBe(true);
+    expect(document.querySelector(".gl-pool-form code")?.textContent).toBe("new");
+    expect(document.querySelector(idInputSelector)).toBeNull();
 
     // Close edit sheet and verify SVG pool selection -> "编辑中转池" also opens edit mode for id="new"
-    const closeBtn = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("Close")) as HTMLButtonElement | undefined;
-    if (closeBtn) {
-      await act(async () => closeBtn.click());
-    }
+    await act(async () => closePoolEditor());
     await openWorkspaceView(div, "拓扑图");
     const svgPoolGroup = div.querySelector('svg [data-pool-id="new"] > g[role="button"]') as SVGGElement;
     expect(svgPoolGroup).not.toBeNull();
@@ -530,9 +532,28 @@ it("opens existing pool with id='new' in edit mode instead of colliding with cre
     expect(svgEditBtn).toBeDefined();
     await act(async () => svgEditBtn.click());
     expect(document.body.textContent).toContain("编辑中转池 · Existing Pool Named New");
-    const svgIdInput = [...document.querySelectorAll("input")].find((el) => el.value === "new") as HTMLInputElement;
-    expect(svgIdInput).toBeDefined();
-    expect(svgIdInput.readOnly).toBe(true);
+    expect(document.querySelector(".gl-pool-form code")?.textContent).toBe("new");
+    expect(document.querySelector(idInputSelector)).toBeNull();
+
+    await act(async () => closePoolEditor());
+    await openWorkspaceView(div, "高级管理");
+    const createPoolBtn = [...div.querySelectorAll("button")].find((b) => b.textContent?.trim() === "新增中转池");
+    expect(createPoolBtn).toBeDefined();
+    await act(async () => createPoolBtn!.click());
+    const newIdInput = document.querySelector<HTMLInputElement>(idInputSelector);
+    expect(newIdInput?.value).toBe("");
+    expect(newIdInput?.readOnly).toBe(false);
+    expect(newIdInput?.disabled).toBe(false);
+
+    const routingSettings = document.querySelector<HTMLDetailsElement>(".gl-pool-strategy");
+    const expectedInput = routingSettings?.querySelector<HTMLInputElement>('input[id$="-expected"]');
+    expect(routingSettings?.open).toBe(false);
+    expect(expectedInput?.value).toBe("1");
+    await act(async () => {
+      expectedInput!.value = "";
+      expect(expectedInput!.checkValidity()).toBe(false);
+    });
+    expect(routingSettings?.open).toBe(true);
   } finally {
     await act(async () => root.unmount());
     div.remove();
@@ -1965,7 +1986,7 @@ it("drags eligible landings and legacy relays into existing pools as editable dr
         id: "pool-hk",
         name: "香港迁移池",
         revision: "5",
-        strategy: { expected: 1, maxRttMs: 500, tolerance: 0.05 },
+        strategy: { expected: 1, maxRttMs: 501, tolerance: 0.055 },
         routeIds: ["r-pool-hk"],
         members: [
           { nodeId: "d-hk", certificateId: "1".repeat(64), ingressIpv4: "198.51.100.11", egressIpv4: "198.51.100.11", drained: false, nodeSuspended: false, runtimeReady: true },
@@ -1975,7 +1996,7 @@ it("drags eligible landings and legacy relays into existing pools as editable dr
         id: "pool-ap",
         name: "亚太备用池",
         revision: "2",
-        strategy: { expected: 1, maxRttMs: 500, tolerance: 0.05 },
+        strategy: { expected: 1, maxRttMs: 500 },
         routeIds: ["r-pool-ap"],
         members: [
           { nodeId: "d-jp", certificateId: "3".repeat(64), ingressIpv4: "198.51.100.13", egressIpv4: "198.51.100.13", drained: false, nodeSuspended: false, runtimeReady: true },
@@ -2137,6 +2158,9 @@ it("drags eligible landings and legacy relays into existing pools as editable dr
     expect(save).not.toHaveBeenCalled();
     const draftBanner = document.querySelector('[data-draft-append-node="d-la"]');
     expect(draftBanner?.textContent).toContain("模拟美西 LA");
+    expect(document.querySelector(".gl-pool-form code")?.textContent).toBe("pool-hk");
+    expect(document.querySelector('.gl-pool-form input[id$="-id"]')).toBeNull();
+    expect(document.querySelector<HTMLDetailsElement>(".gl-pool-strategy")?.open).toBe(false);
     const editorCards = [...document.querySelectorAll(".gl-pool-member-editor-card")];
     expect(editorCards).toHaveLength(2);
     expect(editorCards[0].textContent).toContain("#1 模拟香港中转");
@@ -2154,6 +2178,7 @@ it("drags eligible landings and legacy relays into existing pools as editable dr
         expectedRevision: "5",
         pool: expect.objectContaining({
           id: "pool-hk",
+          strategy: { expected: 1, maxRttMs: 501, tolerance: 0.055 },
           members: [
             expect.objectContaining({ nodeId: "d-hk", certificateId: "1".repeat(64) }),
             expect.objectContaining({
@@ -2181,6 +2206,7 @@ it("drags eligible landings and legacy relays into existing pools as editable dr
     expect(joinBtn).not.toBeUndefined();
     await act(async () => joinBtn.click());
     expect(document.querySelector('[data-draft-append-node="d-hk"]')).not.toBeNull();
+    expect(document.querySelector<HTMLInputElement>('.gl-pool-strategy input[id$="-tolerance"]')?.value).toBe("0");
     // Closing without saving triggers 0 extra saves
     const closeBtn = document.querySelector('[data-slot="sheet-close"]') as HTMLButtonElement | null;
     if (closeBtn) await act(async () => closeBtn.click());
