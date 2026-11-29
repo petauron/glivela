@@ -2,8 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LockKeyhole, LockKeyholeOpen, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { knownRegionCode } from "@/lib/regions";
 import { AssessmentBadge, AssessmentSummary } from "../views/IPAssessment";
 import { useControlRequest } from "./ControlAccess";
+import { NodeLabel } from "./NodeLabel";
+import { nodeRegionSearchText } from "./control-format";
 import { qualityCategories, qualityHistory, qualityRecords, qualityStates, serviceResult, unlockSummary, type QualityRecord, type QualityResults, type QualityTarget } from "./quality-model";
 
 const errors: Record<string, string> = { timeout: "检测超时", docker_unavailable: "节点未准备好已审核的检测镜像或 Docker 不可用", download_failed: "固定版本检测镜像未能下载", invalid_report: "检测未返回匹配此 IP 的有效报告", ip_changed: "实际出口 IP 已变化", detection_failed: "检测或容器清理未确认", target_changed: "节点配置或目标已变化", interrupted: "检测已中断" };
@@ -71,10 +74,16 @@ function UnlockDetails({ record }: { record: QualityRecord }) {
   </Tabs>;
 }
 
-export function IPQuality({ control, names }: { control: QualityControl; names: Map<string, string> }) {
+export function IPQuality({ control, names, regions }: { control: QualityControl; names: Map<string, string>; regions?: Map<string, string> }) {
   const [query, setQuery] = useState("");
   const { results, error, reload } = control;
-  const records = control.records.filter(record => `${names.get(record.nodeId) ?? record.nodeId} ${record.address}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+  const regionFor = (record: QualityRecord) =>
+    regions?.get(record.nodeId) ??
+    (record.target ? regions?.get(record.target.runtimeId) : undefined) ??
+    (record.target && !record.check?.historical && record.check?.assessment.status !== "ip_changed"
+      ? knownRegionCode(record.check?.report?.regionCode)
+      : undefined);
+  const records = control.records.filter(record => `${names.get(record.nodeId) ?? record.nodeId} ${nodeRegionSearchText(regionFor(record))} ${record.address}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   return <section className="gl-settings-section gl-quality" aria-label="IP 质量与解锁评测">
     <header className="gl-quality-heading"><div><h2>节点质量列表</h2><p className="gl-secondary">按实际出口查看评分与解锁结果，展开可查看分类详情。</p></div><Button variant="outline" onClick={reload}>刷新结果</Button></header>
     <div className="gl-toolbar"><label className="gl-search"><Search aria-hidden="true"/><input aria-label="搜索质量记录" placeholder="搜索节点或出口 IP…" value={query} onChange={event => setQuery(event.target.value)}/></label></div>
@@ -82,9 +91,10 @@ export function IPQuality({ control, names }: { control: QualityControl; names: 
     {!results ? <p role="status">{error ? "未能读取评测记录，请刷新重试。" : "正在读取评测记录…"}</p> : !records.length ? <p className="gl-secondary">{query ? "没有匹配的出口记录，可清除筛选查看其他节点。" : "暂无出口记录和检测结果。"}</p> : null}
     <div className="gl-quality-list">{records.map(record => {
       const { check, nodeId, address } = record;
+      const regionCode = regionFor(record);
       return <article key={`${nodeId}/${address}`} className="gl-quality-card">
         <details><summary className="gl-quality-row">
-          <span className="gl-quality-identity"><strong>{names.get(nodeId) ?? nodeId}</strong><span className="gl-secondary">{address} · {address.includes(":") ? "IPv6" : "IPv4"}</span></span>
+          <span className="gl-quality-identity"><strong><NodeLabel name={names.get(nodeId) ?? nodeId} regionCode={regionCode}/></strong><span className="gl-secondary">{address} · {address.includes(":") ? "IPv6" : "IPv4"}</span></span>
           <AssessmentBadge language="zh-CN" assessment={check?.assessment}/><UnlockSummary record={record}/>
           <span className="gl-secondary gl-quality-time">{check?.checkedAt ? <time dateTime={check.checkedAt}>{new Date(check.checkedAt).toLocaleString()}</time> : "尚未检测"}</span>
           <span className="gl-secondary">展开详情</span>

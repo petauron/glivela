@@ -27,6 +27,8 @@ import { Input } from "@/components/ui/input";
 import { SelectControl } from "@/components/SelectControl";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import type { Inventory, RelayPoolMember } from "./control-types";
+import { NodeLabel } from "./NodeLabel";
+import { formatNodeWithFlag, nodeRegionSearchText } from "./control-format";
 import type { DeliveredRouteRef, RecentRouteDelivery } from "./route-delivery";
 import { buildDefaultRelayPoolMember, DEFAULT_POOL_STRATEGY } from "./relay-pool-model";
 import {
@@ -90,6 +92,7 @@ function isPointInElement(el: HTMLElement | null, clientX: number, clientY: numb
 export function RouteCanvas({
   inventory,
   names,
+  regions,
   now,
   busy,
   onLockChange,
@@ -103,6 +106,7 @@ export function RouteCanvas({
 }: {
   inventory: Inventory;
   names: Map<string, string>;
+  regions?: Map<string, string>;
   now: number;
   busy: boolean;
   onLockChange?: (locked: boolean) => void;
@@ -176,6 +180,10 @@ export function RouteCanvas({
   }, [draft.accountId, inventory.accounts, isSubmitting, partialProgress]);
 
   const nodeName = useCallback((id: string) => names.get(id) ?? id, [names]);
+  const nodeLabelText = useCallback(
+    (id: string) => formatNodeWithFlag(nodeName(id), regions?.get(id)),
+    [nodeName, regions],
+  );
   const runtimesById = useMemo(() => new Map(inventory.runtimes.map((rt) => [rt.id, rt])), [inventory.runtimes]);
   const poolsById = useMemo(() => new Map((inventory.relayPools ?? []).map((p) => [p.id, p])), [inventory.relayPools]);
 
@@ -505,7 +513,7 @@ export function RouteCanvas({
         entryId: row.entryId,
         egressId: targetDraft.egressId,
         relayPoolId: resolvedPoolId,
-        label: `${nodeName(row.entryId)} → ${targetDraft.egressId ? nodeName(targetDraft.egressId) : "—"}`,
+        label: `${nodeLabelText(row.entryId)} → ${targetDraft.egressId ? nodeLabelText(targetDraft.egressId) : "—"}`,
       }));
       const refreshError = targetSession.refreshError || targetSession.reconcileError;
       return {
@@ -518,7 +526,7 @@ export function RouteCanvas({
         refreshError,
       };
     },
-    [nodeName],
+    [nodeLabelText],
   );
 
   const handleConfirmOrRetrySave = async () => {
@@ -610,9 +618,11 @@ export function RouteCanvas({
       (item) =>
         item.name.toLocaleLowerCase().includes(q) ||
         item.id.toLocaleLowerCase().includes(q) ||
+        (sidebarContext.kind !== "existing-pool" &&
+          nodeRegionSearchText(regions?.get(item.id)).toLocaleLowerCase().includes(q)) ||
         item.reasons.some((r) => r.toLocaleLowerCase().includes(q)),
     );
-  }, [search, sidebarContext.items]);
+  }, [regions, search, sidebarContext.items, sidebarContext.kind]);
 
   const selectedLandingRuntime = draft.egressId ? runtimesById.get(draft.egressId) : undefined;
   const selectedExistingPool = draft.existingPoolId ? poolsById.get(draft.existingPoolId) : undefined;
@@ -781,7 +791,7 @@ export function RouteCanvas({
                         return (
                           <li key={row.routeId} className="gl-rc-node-chip" data-invalid={incapable || undefined}>
                             <div className="gl-rc-node-chip-main">
-                              <strong>{nodeName(row.entryId)}</strong>
+                              <strong><NodeLabel name={nodeName(row.entryId)} regionCode={regions?.get(row.entryId)} /></strong>
                               {incapable ? (
                                 <small className="gl-rc-chip-error">不支持中转池</small>
                               ) : !rt?.runtimeReady ? (
@@ -963,7 +973,7 @@ export function RouteCanvas({
                               ) : null}
                             </div>
                             <small>
-                              成员：{selectedExistingPool.members.map((m) => nodeName(m.nodeId)).join(" / ") || "无"} · 复用现有池，不改动其成员
+                              成员：{selectedExistingPool.members.map((m) => nodeLabelText(m.nodeId)).join(" / ") || "无"} · 复用现有池，不改动其成员
                             </small>
                           </div>
                         ) : (
@@ -1059,7 +1069,7 @@ export function RouteCanvas({
                                 <li key={member.nodeId} className="gl-rc-pool-member-item">
                                   <div className="gl-rc-pool-member-head">
                                     <strong>
-                                      #{index + 1} {nodeName(member.nodeId)}
+                                      #{index + 1} <NodeLabel name={nodeName(member.nodeId)} regionCode={regions?.get(member.nodeId)} />
                                     </strong>
                                     {!draftLocked ? (
                                       <div className="gl-rc-pool-member-ops">
@@ -1178,7 +1188,7 @@ export function RouteCanvas({
                   {draft.egressId ? (
                     <div className="gl-rc-selected-box">
                       <div className="gl-rc-selected-head">
-                        <strong>{nodeName(draft.egressId)}</strong>
+                        <strong><NodeLabel name={nodeName(draft.egressId)} regionCode={regions?.get(draft.egressId)} /></strong>
                         {!draftLocked ? (
                           <Button
                             type="button"
@@ -1476,7 +1486,7 @@ export function RouteCanvas({
                   </div>
                   <div>
                     <span>入口组（{validation.summary.entryNames.length} 台）</span>
-                    <strong>{validation.summary.entryNames.join("、") || "尚未添加"}</strong>
+                    <strong>{draft.rows.length > 0 ? draft.rows.map((r) => nodeLabelText(r.entryId)).join("、") : "尚未添加"}</strong>
                   </div>
                   <div>
                     <span>中转方式</span>
@@ -1484,7 +1494,7 @@ export function RouteCanvas({
                   </div>
                   <div>
                     <span>固定出口</span>
-                    <strong>{validation.summary.landingName}</strong>
+                    <strong>{draft.egressId ? nodeLabelText(draft.egressId) : validation.summary.landingName}</strong>
                   </div>
                   <div>
                     <span>将新增线路</span>
@@ -1582,7 +1592,8 @@ export function RouteCanvas({
                       {draft.rows.map((row) => (
                         <li key={row.routeId} className="gl-rc-result-row" data-row-status={row.status} data-route-id={row.routeId}>
                           <span>
-                            {nodeName(row.entryId)} → {draft.egressId ? nodeName(draft.egressId) : "—"}
+                            <NodeLabel name={nodeName(row.entryId)} regionCode={regions?.get(row.entryId)} /> →{" "}
+                            {draft.egressId ? <NodeLabel name={nodeName(draft.egressId)} regionCode={regions?.get(draft.egressId)} /> : "—"}
                             <small className="gl-route-meta">（{row.routeId.slice(0, 8)}）</small>
                           </span>
                           <div className="gl-rc-result-row-right">
@@ -1758,7 +1769,12 @@ export function RouteCanvas({
                               <GripVertical className="gl-rc-grip" aria-hidden="true" />
                             </span>
                           ) : null}
-                          <strong>{item.name}</strong>
+                          <strong>
+                            <NodeLabel
+                              name={item.name}
+                              regionCode={sidebarContext.kind === "existing-pool" ? undefined : regions?.get(item.id)}
+                            />
+                          </strong>
                         </div>
                         <Button
                           type="button"

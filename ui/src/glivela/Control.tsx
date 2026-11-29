@@ -8,7 +8,7 @@ import { useRouteLatencies, type RouteLatency } from "./RouteLatency";
 import { NetworkPanel, useNetworkOptimization } from "./NetworkOptimization";
 import { RealityTarget } from "./RealityTarget";
 import { useControlRequest } from "./ControlAccess";
-import { hostNames } from "./control-format";
+import { formatNodeWithFlag, hostNames, hostRegions } from "./control-format";
 import type { Inventory } from "./control-types";
 import { PanelShell, type PanelPage } from "./PanelShell";
 import { NodeWorkspace } from "./NodeWorkspace";
@@ -39,12 +39,14 @@ type ManageResult = {
 export function GlivelaControl({
   standalone = false,
   agents = [],
+  sites = [],
   initialPage = "nodes",
   initialRoutesView = "overview",
   readOnly = false,
 }: {
   standalone?: boolean;
-  agents?: { id: string; name: string }[];
+  agents?: { id: string; name: string; siteId?: string }[];
+  sites?: { id: string; name: string }[];
   initialPage?: PanelPage;
   initialRoutesView?: RouteWorkspaceView;
   readOnly?: boolean;
@@ -403,6 +405,10 @@ export function GlivelaControl({
   }, [liveInventory, manage]);
 
   const quality = useIPQuality(!!inventory && (page === "nodes" || page === "quality"));
+  const regions = useMemo(
+    () => (inventory ? hostRegions(inventory, agents, sites, quality.records) : new Map<string, string>()),
+    [inventory, agents, sites, quality.records],
+  );
   const [dialog, setDialog] = useState<"account" | "route" | "availability" | null>(null);
   const [routeDialogMode, setRouteDialogMode] = useState<"canvas" | "classic">("canvas");
   const [routeCanvasLocked, setRouteCanvasLocked] = useState(false);
@@ -483,7 +489,10 @@ export function GlivelaControl({
         const entryId = typeof payload.entryId === "string" ? payload.entryId : "";
         const egressId = typeof payload.egressId === "string" ? payload.egressId : "";
         const relayPoolId = typeof payload.relayPoolId === "string" ? payload.relayPoolId : undefined;
-        const routeLabel = entryId && egressId ? `${names.get(entryId) ?? entryId} → ${names.get(egressId) ?? egressId}` : undefined;
+        const routeLabel =
+          entryId && egressId
+            ? `${formatNodeWithFlag(names.get(entryId) ?? entryId, regions.get(entryId))} → ${formatNodeWithFlag(names.get(egressId) ?? egressId, regions.get(egressId))}`
+            : undefined;
         setPage("routes");
         setRoutesView("list");
         if (routeId && accountId) {
@@ -620,7 +629,7 @@ export function GlivelaControl({
                   ? `已部分保存 ${recentDelivery.routes.length}/${recentDelivery.totalPlannedCount ?? recentDelivery.routes.length} 条线路`
                   : recentDelivery.routes.length > 1
                     ? `已保存 ${recentDelivery.routes.length} 条线路`
-                    : `配置已保存：${deliveredRouteDisplayLabel(recentDelivery.routes[0], names)}`}
+                    : `配置已保存：${deliveredRouteDisplayLabel(recentDelivery.routes[0], names, regions)}`}
               </strong>
               <small>所属账户：{accountDisplayLabel(inventory.accounts, recentDelivery.accountId)}</small>
             </div>
@@ -646,7 +655,7 @@ export function GlivelaControl({
                 variant="outline"
                 onClick={() => {
                   const r = recentDelivery.routes[0];
-                  focusSavedRoute(r.routeId, deliveredRouteDisplayLabel(r, names), r.accountId);
+                  focusSavedRoute(r.routeId, deliveredRouteDisplayLabel(r, names, regions), r.accountId);
                 }}
               >
                 查看这条线路
@@ -657,9 +666,9 @@ export function GlivelaControl({
                   key={r.routeId}
                   type="button"
                   variant="outline"
-                  onClick={() => focusSavedRoute(r.routeId, deliveredRouteDisplayLabel(r, names), r.accountId)}
+                  onClick={() => focusSavedRoute(r.routeId, deliveredRouteDisplayLabel(r, names, regions), r.accountId)}
                 >
-                  查看：{deliveredRouteDisplayLabel(r, names)}（{r.routeId.slice(0, 6)}）
+                  查看：{deliveredRouteDisplayLabel(r, names, regions)}（{r.routeId.slice(0, 6)}）
                 </Button>
               ))
             )}
@@ -704,7 +713,9 @@ export function GlivelaControl({
               onEgressSaved={async () => { await refresh(); }}
               inventory={inventory}
               names={names}
+              regions={regions}
               agents={agents}
+              sites={sites}
               onBind={(nodeId, expectedAgentId, agentId) => change("host-binding", { nodeId, expectedAgentId, agentId })}
               quality={quality}
               network={network}
@@ -766,6 +777,7 @@ export function GlivelaControl({
               focusAccountRequest={focusAccountRequest}
               recentDelivery={recentDelivery}
               names={names}
+              regions={regions}
               now={latency.now}
               onRefreshInventory={() => void manualRefresh()}
               onViewRoute={(routeId, accountId) => {
@@ -773,9 +785,9 @@ export function GlivelaControl({
                 const live = inventory.routes.find((r) => r.id === routeId);
                 const resolvedAccountId = accountId ?? matched?.accountId ?? live?.accountId;
                 const resolvedLabel = matched
-                  ? deliveredRouteDisplayLabel(matched, names)
+                  ? deliveredRouteDisplayLabel(matched, names, regions)
                   : live
-                    ? `${names.get(live.entryId) ?? live.entryId} → ${names.get(live.egressId) ?? live.egressId}`
+                    ? `${formatNodeWithFlag(names.get(live.entryId) ?? live.entryId, regions.get(live.entryId))} → ${formatNodeWithFlag(names.get(live.egressId) ?? live.egressId, regions.get(live.egressId))}`
                     : undefined;
                 focusSavedRoute(routeId, resolvedLabel, resolvedAccountId);
               }}
@@ -786,6 +798,7 @@ export function GlivelaControl({
             <RelayPoolWorkspace
               inventory={inventory}
               names={names}
+              regions={regions}
               disabled={disabled}
               standalone={standalone}
               active={page === "routes"}
@@ -808,15 +821,15 @@ export function GlivelaControl({
             />
           </div>
           <div className="gl-tab-body gl-settings-body" hidden={page !== "quality"}>
-            <IPQuality control={quality} names={names} />
+            <IPQuality control={quality} names={names} regions={regions} />
           </div>
           <div className="gl-tab-body gl-settings-body" hidden={page !== "diagnostics"}>
             <div className="gl-settings-section">
-              <AvailabilityEditor inventory={inventory} names={names} disabled={disabled} save={change} />
+              <AvailabilityEditor inventory={inventory} names={names} regions={regions} disabled={disabled} save={change} />
             </div>
           </div>
           <div className="gl-tab-body gl-settings-body" hidden={page !== "settings"}>
-            <RealityTarget endpoints={inventory.endpoints} names={names} disabled={disabled} />
+            <RealityTarget endpoints={inventory.endpoints} names={names} regions={regions} disabled={disabled} />
             <details className="gl-maintenance">
               <summary>维护与卸载</summary>
               <p>
@@ -861,12 +874,13 @@ export function GlivelaControl({
                 </SheetHeader>
                 <div className="gl-dialog-body">
                   {dialog === "account" ? (
-                    <CreateAccount inventory={inventory} names={names} disabled={disabled} save={saveDialog} />
+                    <CreateAccount inventory={inventory} names={names} regions={regions} disabled={disabled} save={saveDialog} />
                   ) : dialog === "route" ? (
                     routeDialogMode === "canvas" ? (
                       <RouteCanvas
                         inventory={inventory}
                         names={names}
+                        regions={regions}
                         now={latency.now}
                         busy={busy}
                         onLockChange={setRouteCanvasLocked}
@@ -880,7 +894,7 @@ export function GlivelaControl({
                           const item = saved.routes.find((r) => r.routeId === routeId);
                           setDialog(null);
                           setRouteCanvasLocked(false);
-                          focusSavedRoute(routeId, item ? deliveredRouteDisplayLabel(item, names) : undefined, saved.accountId);
+                          focusSavedRoute(routeId, item ? deliveredRouteDisplayLabel(item, names, regions) : undefined, saved.accountId);
                         }}
                         onViewAccountSubscription={(accountId, delivery) => {
                           const saved = recordDelivery(delivery);
@@ -908,6 +922,7 @@ export function GlivelaControl({
                         <CreateRoute
                           inventory={inventory}
                           names={names}
+                          regions={regions}
                           disabled={disabled}
                           save={saveDialog}
                           latencies={latency.values}
@@ -917,7 +932,7 @@ export function GlivelaControl({
                       </div>
                     )
                   ) : (
-                    <AvailabilityEditor key={pauseNode} inventory={inventory} names={names} disabled={disabled} save={saveDialog} initialNodeID={pauseNode} expanded />
+                    <AvailabilityEditor key={pauseNode} inventory={inventory} names={names} regions={regions} disabled={disabled} save={saveDialog} initialNodeID={pauseNode} expanded />
                   )}
                 </div>
               </SheetContent>
@@ -929,7 +944,7 @@ export function GlivelaControl({
             </p>
           ) : null}
           {networkNode ? (
-            <NetworkPanel nodeId={networkNode} name={names.get(networkNode) ?? networkNode} control={network} onClose={() => setNetworkNode("")} />
+            <NetworkPanel nodeId={networkNode} name={names.get(networkNode) ?? networkNode} regionCode={regions.get(networkNode)} control={network} onClose={() => setNetworkNode("")} />
           ) : null}
         </>
       )}

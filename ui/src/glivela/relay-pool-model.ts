@@ -305,21 +305,54 @@ export const TWO_HOP_GROUP_INLINE_LABEL_LIMIT = 12;
 
 // Conservative proportional-font width estimator (in CSS/SVG px) so wide uppercase ASCII
 // characters (e.g. W/M) and CJK ideographs never overflow cards or collide with badges.
+function isRegionalIndicator(cp: number): boolean {
+  return cp >= 0x1f1e6 && cp <= 0x1f1ff;
+}
+
+function splitSvgGlyphs(value: string): string[] {
+  const chars = Array.from(value);
+  const glyphs: string[] = [];
+  for (let i = 0; i < chars.length; i += 1) {
+    const cur = chars[i];
+    const next = chars[i + 1];
+    if (
+      next &&
+      isRegionalIndicator(cur.codePointAt(0) ?? 0) &&
+      isRegionalIndicator(next.codePointAt(0) ?? 0)
+    ) {
+      glyphs.push(cur + next);
+      i += 1;
+    } else {
+      glyphs.push(cur);
+    }
+  }
+  return glyphs;
+}
+
+function estimateSvgGlyphWidth(glyph: string, fontSizePx: number): number {
+  const cp = glyph.codePointAt(0) ?? 0;
+  if (glyph.length > 2 && isRegionalIndicator(cp)) {
+    return fontSizePx * 1.18;
+  }
+  if (cp > 0x2e7f) {
+    return fontSizePx * 1.04;
+  }
+  if (glyph === "W" || glyph === "M" || glyph === "@" || glyph === "%") {
+    return fontSizePx * 0.96;
+  }
+  if ((cp >= 0x41 && cp <= 0x5a) || (cp >= 0x30 && cp <= 0x39)) {
+    return fontSizePx * 0.74;
+  }
+  if ("ilI1tfrj.,:;-|! `'\"()[]/".includes(glyph)) {
+    return fontSizePx * 0.38;
+  }
+  return fontSizePx * 0.6;
+}
+
 export function estimateSvgTextWidth(value: string, fontSizePx: number): number {
   let width = 0;
-  for (const ch of value) {
-    const cp = ch.codePointAt(0) ?? 0;
-    if (cp > 0x2e7f) {
-      width += fontSizePx * 1.04;
-    } else if (ch === "W" || ch === "M" || ch === "@" || ch === "%") {
-      width += fontSizePx * 0.96;
-    } else if ((cp >= 0x41 && cp <= 0x5a) || (cp >= 0x30 && cp <= 0x39)) {
-      width += fontSizePx * 0.74;
-    } else if ("ilI1tfrj.,:;-|! `'\"()[]/".includes(ch)) {
-      width += fontSizePx * 0.38;
-    } else {
-      width += fontSizePx * 0.6;
-    }
+  for (const glyph of splitSvgGlyphs(value)) {
+    width += estimateSvgGlyphWidth(glyph, fontSizePx);
   }
   return width;
 }
@@ -330,11 +363,11 @@ export function truncateSvgText(value: string, maxPx: number, fontSizePx: number
   const budget = Math.max(0, maxPx - ellipsisPx);
   let width = 0;
   let out = "";
-  for (const ch of value) {
-    const next = estimateSvgTextWidth(ch, fontSizePx);
+  for (const glyph of splitSvgGlyphs(value)) {
+    const next = estimateSvgGlyphWidth(glyph, fontSizePx);
     if (width + next > budget) break;
     width += next;
-    out += ch;
+    out += glyph;
   }
   return `${out.trimEnd()}…`;
 }

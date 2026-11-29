@@ -4,6 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectControl } from "@/components/SelectControl";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { NodeLabel } from "./NodeLabel";
+import { formatNodeWithFlag } from "./control-format";
 import type {
   EntryRelayConfig,
   Inventory,
@@ -33,6 +35,7 @@ import {
 export function RelayPoolEditor({
   inventory,
   names,
+  regions,
   initial,
   initialAppendNodeId,
   disabled,
@@ -40,6 +43,7 @@ export function RelayPoolEditor({
 }: {
   inventory: Inventory;
   names: Map<string, string>;
+  regions?: Map<string, string>;
   initial?: RelayPoolView;
   initialAppendNodeId?: string;
   disabled: boolean;
@@ -156,7 +160,7 @@ export function RelayPoolEditor({
           <div className="gl-unsaved" role="status" data-draft-append-node={appendedNodeId}>
             <h3>已加入新成员草稿（尚未保存）</h3>
             <p>
-              已将「{nodeName(appendedNodeId)}」及默认地址追加至成员列表末尾；原成员顺序保持不变，且不会修改其他中转池或现有线路绑定。核对后点击下方「保存中转池配置」才会按 rev {baseRevision} 提交。
+              已将「{formatNodeWithFlag(nodeName(appendedNodeId), regions?.get(appendedNodeId))}」及默认地址追加至成员列表末尾；原成员顺序保持不变，且不会修改其他中转池或现有线路绑定。核对后点击下方「保存中转池配置」才会按 rev {baseRevision} 提交。
             </p>
           </div>
         ) : null}
@@ -279,7 +283,7 @@ export function RelayPoolEditor({
               placeholder={availableLandings.length ? "选择已登记的落地节点…" : "没有可新增的落地节点"}
               options={availableLandings.map((rt) => ({
                 value: rt.id,
-                label: `${nodeName(rt.id)}（${rt.runtimeReady ? "已应用" : "离线/待回执"}${rt.relayPoolCapable ? " · 支持 EIH" : ""}）`,
+                label: `${formatNodeWithFlag(nodeName(rt.id), regions?.get(rt.id))}（${rt.runtimeReady ? "已应用" : "离线/待回执"}${rt.relayPoolCapable ? " · 支持 EIH" : ""}）`,
               }))}
             />
             <Button type="button" variant="outline" disabled={disabled || !addNodeId} onClick={addMember}>
@@ -299,7 +303,7 @@ export function RelayPoolEditor({
                     <div className="gl-pool-member-editor-head">
                       <div>
                         <strong>
-                          #{index + 1} {nodeName(member.nodeId)}
+                          #{index + 1} <NodeLabel name={nodeName(member.nodeId)} regionCode={regions?.get(member.nodeId)} />
                         </strong>
                         <small>
                           {rt ? formatRevisionReceipt(rt.revision, rt.appliedRevision, rt.runtimeReady) : "未找到运行时回执"}
@@ -413,12 +417,14 @@ export function RelayPoolEditor({
 export function EntryObservatoryEditor({
   entry,
   name,
+  regionCode,
   initialConfig,
   disabled,
   save,
 }: {
   entry: Runtime;
   name: string;
+  regionCode?: string;
   initialConfig?: EntryRelayConfig;
   disabled: boolean;
   save: (operation: string, body: unknown) => Promise<boolean>;
@@ -499,7 +505,7 @@ export function EntryObservatoryEditor({
         <div className="gl-readonly-field">
           <span>目标入口与回执状态</span>
           <p className="gl-context-copy">
-            <strong>{name}</strong> · {formatRevisionReceipt(entry.revision, entry.appliedRevision, entry.runtimeReady)} · 草稿基准 R
+            <strong><NodeLabel name={name} regionCode={regionCode} /></strong> · {formatRevisionReceipt(entry.revision, entry.appliedRevision, entry.runtimeReady)} · 草稿基准 R
             {baseEntryRevision} / C{baseConfigRevision}
             {entry.relayPoolCapable ? " · 支持中转池渲染" : " · 尚未上报中转池渲染能力"}
           </p>

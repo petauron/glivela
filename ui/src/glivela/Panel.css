@@ -1074,6 +1074,10 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
 .gl-corridor-focus-list ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px;}
 .gl-corridor-focus-list li{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 10px;border-radius:7px;border:1px solid var(--gl-line);background:var(--gl-control);font-size:12.5px;}
 .gl-corridor-footnote{margin:0;font-size:11.5px;line-height:17px;color:var(--gl-muted);}
+.gl-node-label{display:inline-flex;align-items:center;gap:0.35em;min-width:0;max-width:100%;vertical-align:baseline;}
+.gl-node-label-text{min-width:0;}
+.gl-node-name strong .gl-node-label{display:flex;}
+.gl-node-name strong .gl-node-label-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 @container glivela-panel (max-width:920px){
  .gl-corridor-kpis{grid-template-columns:1fr;}
  .gl-corridor-dock-grid{grid-template-columns:1fr;}

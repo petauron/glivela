@@ -1,4 +1,4 @@
-import { isSuspensionActive } from "./control-format";
+import { formatNodeWithFlag, isSuspensionActive } from "./control-format";
 import type { Account, Inventory, Route } from "./control-types";
 
 export type DeliveredRouteRef = {
@@ -91,10 +91,11 @@ export function accountDisplayLabel(
 export function deliveredRouteDisplayLabel(
   ref: DeliveredRouteRef,
   names: Map<string, string>,
+  regions?: Map<string, string>,
 ): string {
   if (ref.label) return ref.label;
-  const entry = names.get(ref.entryId) ?? ref.entryId;
-  const egress = names.get(ref.egressId) ?? ref.egressId;
+  const entry = formatNodeWithFlag(names.get(ref.entryId) ?? ref.entryId, regions?.get(ref.entryId));
+  const egress = formatNodeWithFlag(names.get(ref.egressId) ?? ref.egressId, regions?.get(ref.egressId));
   return `${entry} → ${egress}`;
 }
 

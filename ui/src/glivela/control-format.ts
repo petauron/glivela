@@ -1,3 +1,5 @@
+import { displayRegionFlag, knownRegionCode, regionName, siteRegionCode } from "@/lib/regions";
+import { qualityHistory, type QualityRecord } from "./quality-model";
 import type { Account, Suspension } from "./control-types";
 
 // Expired suspensions retain the recovery barrier but no longer suspend a node.
@@ -27,4 +29,121 @@ export function hostNames(inventory: { nodes: { id: string; name: string; center
  const names = new Map(hosts);
  for (const endpoint of inventory.endpoints) names.set(endpoint.entryId, hosts.get(endpoint.nodeId) ?? endpoint.entryId);
  return names;
+}
+
+type RegionCandidate = {
+ code: string;
+ tier: number;
+ checkedAtMs: number;
+ ipv6: boolean;
+ address: string;
+};
+
+function isBetterRegionCandidate(next: RegionCandidate, current: RegionCandidate | undefined): boolean {
+ if (!current) return true;
+ if (next.tier !== current.tier) return next.tier < current.tier;
+ if (next.checkedAtMs !== current.checkedAtMs) return next.checkedAtMs > current.checkedAtMs;
+ if (next.ipv6 !== current.ipv6) return !next.ipv6;
+ return next.address.localeCompare(current.address) < 0;
+}
+
+// Resolve each node/runtime/entry ID to an ISO 3166-1 alpha-2 region code.
+// Priority: Vastora site region first, falling back to non-historical/same-IP
+// IPQuality exit report region; omit when unknown rather than guessing.
+export function hostRegions(
+ inventory: {
+  nodes: readonly { id: string; name: string; centerAgentId?: string }[];
+  endpoints: readonly { entryId: string; nodeId: string }[];
+  runtimes: readonly { id: string; hostId?: string }[];
+ },
+ agents: readonly { id: string; name: string; siteId?: string }[] = [],
+ sites: readonly { id: string; name: string }[] = [],
+ qualityRecords: readonly QualityRecord[] = [],
+): Map<string, string> {
+ const siteRegions = new Map<string, string>();
+ for (const site of sites) {
+  const code = siteRegionCode(site);
+  if (code) siteRegions.set(site.id, code);
+ }
+ const agentRegions = new Map<string, string>();
+ for (const agent of agents) {
+  if (!agent.siteId) continue;
+  const code = siteRegions.get(agent.siteId);
+  if (code) agentRegions.set(agent.id, code);
+ }
+
+ const hostRegion = new Map<string, string>();
+ const knownNodeIds = new Set<string>();
+ for (const node of inventory.nodes) {
+  knownNodeIds.add(node.id);
+  const code = agentRegions.get(node.centerAgentId ?? node.id);
+  if (code) hostRegion.set(node.id, code);
+ }
+ for (const runtime of inventory.runtimes) {
+  const hostId = runtime.hostId || runtime.id;
+  if (hostRegion.has(hostId) || knownNodeIds.has(hostId)) continue;
+  const code = agentRegions.get(hostId) ?? agentRegions.get(runtime.id);
+  if (code) hostRegion.set(hostId, code);
+ }
+
+ const runtimeToHost = new Map<string, string>();
+ for (const endpoint of inventory.endpoints) runtimeToHost.set(endpoint.entryId, endpoint.nodeId);
+ for (const runtime of inventory.runtimes) {
+  if (runtime.hostId) runtimeToHost.set(runtime.id, runtime.hostId);
+ }
+
+ const hostFallback = new Map<string, RegionCandidate>();
+ const runtimeFallback = new Map<string, RegionCandidate>();
+ const nodeFallback = new Map<string, RegionCandidate>();
+ for (const record of qualityRecords) {
+  const check = record.check;
+  const code = knownRegionCode(check?.report?.regionCode);
+  if (!check || !code || !record.target || check.historical || check.assessment.status === "ip_changed") {
+   continue;
+  }
+  const parsed = check.checkedAt ? Date.parse(check.checkedAt) : Number.NaN;
+  const candidate: RegionCandidate = {
+   code,
+   tier: qualityHistory(record) ? 1 : 0,
+   checkedAtMs: Number.isFinite(parsed) ? parsed : 0,
+   ipv6: record.address.includes(":"),
+   address: record.address,
+  };
+  const runtimeId = record.target.runtimeId;
+  const hostId = runtimeToHost.get(runtimeId) ?? runtimeToHost.get(record.nodeId) ?? record.nodeId;
+  if (isBetterRegionCandidate(candidate, hostFallback.get(hostId))) hostFallback.set(hostId, candidate);
+  if (isBetterRegionCandidate(candidate, runtimeFallback.get(runtimeId))) runtimeFallback.set(runtimeId, candidate);
+  if (isBetterRegionCandidate(candidate, nodeFallback.get(record.nodeId))) nodeFallback.set(record.nodeId, candidate);
+ }
+
+ for (const [hostId, candidate] of hostFallback) {
+  if (!hostRegion.has(hostId)) hostRegion.set(hostId, candidate.code);
+ }
+
+ const regions = new Map<string, string>(hostRegion);
+ for (const endpoint of inventory.endpoints) {
+  const code = hostRegion.get(endpoint.nodeId);
+  if (code) regions.set(endpoint.entryId, code);
+ }
+ for (const runtime of inventory.runtimes) {
+  const hostId = runtime.hostId || runtime.id;
+  const code = hostRegion.get(hostId) ?? runtimeFallback.get(runtime.id)?.code;
+  if (code && !regions.has(runtime.id)) regions.set(runtime.id, code);
+ }
+ for (const [nodeId, candidate] of nodeFallback) {
+  if (!regions.has(nodeId)) regions.set(nodeId, candidate.code);
+ }
+ return regions;
+}
+
+export function formatNodeWithFlag(name: string, regionCode?: string): string {
+ const flag = displayRegionFlag(regionCode);
+ return flag ? `${flag} ${name}` : name;
+}
+
+export function nodeRegionSearchText(regionCode?: string): string {
+ const code = knownRegionCode(regionCode);
+ if (!code) return "";
+ const localized = regionName(code, ["zh-CN"]);
+ return localized && localized !== code ? `${code} ${localized}` : code;
 }
