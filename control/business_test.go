@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	glivela "github.com/petauron/glivela"
@@ -189,5 +190,70 @@ func TestBusinessAPIPreserves64BitValuesForBrowserClients(t *testing.T) {
 	traffic := view.Traffic["credential-example"]
 	if view.Account.Plan["totalBytes"] != want || view.Account.Plan["expiryTime"] != want || view.Account.DesiredRevision != want || view.Account.AppliedRevision != want || len(view.Usage) != 1 || view.Usage[0].Baseline != want || view.Usage[0].Observed != want || traffic.UploadBytes != want || traffic.DownloadBytes != want || traffic.RawUploadBytes != want || traffic.RawDownloadBytes != want {
 		t.Fatal("64-bit API value rounded or omitted")
+	}
+}
+
+func TestBusinessInventoryExposesSortedAuthorizedEntryIDsWithoutCredentials(t *testing.T) {
+	s := store(t)
+	s.business = &businessState{
+		material: glivela.ImportMaterial{
+			Ownership: &glivela.BusinessOwnership{},
+			Endpoints: []glivela.ImportEndpoint{
+				{Reality: glivela.RealityEndpoint{ID: "ep-b", EntryID: "entry-b"}},
+				{Reality: glivela.RealityEndpoint{ID: "ep-a", EntryID: "entry-a"}},
+				{Reality: glivela.RealityEndpoint{ID: "ep-retired", EntryID: "entry-retired"}, Retired: true},
+			},
+			Plan: glivela.ImportPlan{
+				Accounts: []glivela.ImportAccount{
+					{
+						Account: glivela.Account{ID: "acct-1", DisplayName: "Demo"},
+						Credentials: []glivela.Credential{
+							{ID: "cred-b1", Kind: glivela.NativeCredential, EntryID: "entry-b", Identity: "secret-should-not-leak"},
+							{ID: "cred-a", Kind: glivela.NativeCredential, EntryID: "entry-a", Identity: "secret-a"},
+							{ID: "cred-b2", Kind: glivela.NativeCredential, EntryID: "entry-b", Identity: "secret-b2"},
+							{ID: "cred-retired", Kind: glivela.NativeCredential, EntryID: "entry-retired", Identity: "secret-ret"},
+							{ID: "cred-unregistered", Kind: glivela.NativeCredential, EntryID: "entry-missing", Identity: "secret-miss"},
+							{ID: "cred-route", Kind: glivela.RouteCredential, EntryID: "entry-route-only", Identity: "secret-route"},
+						},
+					},
+					{
+						Account: glivela.Account{ID: "acct-empty", DisplayName: "Empty"},
+					},
+				},
+			},
+		},
+	}
+
+	inv := s.Business()
+	if len(inv.Accounts) != 2 {
+		t.Fatalf("expected 2 accounts, got %d", len(inv.Accounts))
+	}
+	got := inv.Accounts[0].EntryIDs
+	if len(got) != 2 || got[0] != "entry-a" || got[1] != "entry-b" {
+		t.Fatalf("expected sorted deduplicated active native entryIds [entry-a entry-b], got %v", got)
+	}
+	if inv.Accounts[1].EntryIDs == nil || len(inv.Accounts[1].EntryIDs) != 0 {
+		t.Fatalf("expected non-nil empty entryIds slice for empty account, got %#v", inv.Accounts[1].EntryIDs)
+	}
+	encoded, err := json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "secret-") {
+		t.Fatal("credential secret leaked into BusinessInventory JSON")
+	}
+	var decoded struct {
+		Accounts []struct {
+			EntryIDs []string `json:"entryIds"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Accounts) != 2 || !reflect.DeepEqual(decoded.Accounts[0].EntryIDs, []string{"entry-a", "entry-b"}) {
+		t.Fatalf("MarshalJSON did not preserve accounts[0].entryIds, got %#v", decoded.Accounts)
+	}
+	if decoded.Accounts[1].EntryIDs == nil || len(decoded.Accounts[1].EntryIDs) != 0 {
+		t.Fatalf("MarshalJSON did not serialize empty accounts[1].entryIds as [], got %#v", decoded.Accounts[1].EntryIDs)
 	}
 }

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Plus, RefreshCw, Settings2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Layers, List, Network, Plus, RefreshCw, Settings2, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import type { RouteLatency } from "./RouteLatency";
+import type { SpeedBody, SpeedList } from "./LinkSpeed";
 import { useControlRequest } from "./ControlAccess";
 import type {
   Inventory,
@@ -20,34 +21,112 @@ import {
   effectiveEntryObservatory,
   formatRevisionReceipt,
   isCutoverConsumerMigratable,
+  isRelayPoolCandidateRuntime,
   isValidDrainReason,
   isZeroTimestamp,
   normalizeRelayPoolMember,
   type InspectedCutoverState,
+  type TopologySelection,
 } from "./relay-pool-model";
 import { EntryObservatoryEditor, RelayPoolEditor } from "./RelayPoolForms";
 import { RelayTopology } from "./RelayTopology";
+import { RouteOverview } from "./RouteOverview";
+import { RouteWorkspace } from "./RouteWorkspace";
 
+export type RouteWorkspaceView = "overview" | "list" | "topology" | "manage";
 type SubTab = "pools" | "observatory" | "cutover";
-type PoolEditorTarget = { mode: "create" } | { mode: "edit"; id: string } | null;
+type PoolEditorTarget =
+  | { mode: "create" }
+  | { mode: "edit"; id: string; appendNodeId?: string; seq?: number }
+  | null;
+
+const emptyLoadSpeeds = async (body: SpeedBody, signal?: AbortSignal): Promise<SpeedList> => {
+  if (body.afterRevision) {
+    return new Promise<SpeedList>((_resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new DOMException("Aborted", "AbortError"));
+        return;
+      }
+      signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+    });
+  }
+  return { revision: "0", channels: [], tests: [] };
+};
 
 export function RelayPoolWorkspace({
   inventory,
   names,
   disabled,
   standalone = false,
+  active = true,
+  view: controlledView,
+  defaultView = "overview",
+  onViewChange,
   save,
   latency,
+  loadSpeeds,
+  focusRouteRequest,
+  onFocusRouteResolved,
+  onRefreshInventory,
+  onOpenAccountSubscription,
+  onCreateRoute,
+  onCreateAccount,
 }: {
   inventory: Inventory;
   names: Map<string, string>;
   disabled: boolean;
   standalone?: boolean;
+  active?: boolean;
+  view?: RouteWorkspaceView;
+  defaultView?: RouteWorkspaceView;
+  onViewChange?: (view: RouteWorkspaceView) => void;
   save: (operation: string, body: unknown) => Promise<boolean>;
-  latency: { values: Map<string, RouteLatency>; now: number; error: string };
+  latency: {
+    values: Map<string, RouteLatency>;
+    now: number;
+    busy?: boolean;
+    error: string;
+    refresh?: (force?: boolean) => Promise<void>;
+  };
+  loadSpeeds?: (body: SpeedBody, signal?: AbortSignal) => Promise<SpeedList>;
+  focusRouteRequest?: { seq: number; routeId: string; accountId?: string; label?: string } | null;
+  onFocusRouteResolved?: (seq: number) => void;
+  onRefreshInventory?: () => void;
+  onOpenAccountSubscription?: (accountId: string, routeIds?: string[]) => void;
+  onCreateRoute?: () => void;
+  onCreateAccount?: () => void;
 }) {
   const manage = useControlRequest();
+  const [uncontrolledView, setUncontrolledView] = useState<RouteWorkspaceView>(defaultView);
+  const view: RouteWorkspaceView = controlledView ?? uncontrolledView;
+  const [listMounted, setListMounted] = useState(view === "list");
+  useEffect(() => {
+    if (view === "list") setListMounted(true);
+  }, [view]);
+  const setView = (next: RouteWorkspaceView) => {
+    if (controlledView === undefined) setUncontrolledView(next);
+    onViewChange?.(next);
+  };
+  const effectiveDisabled = disabled || !active;
+  const manageDisabled = effectiveDisabled || view !== "manage";
+  const routeLatency = useMemo(
+    () => ({
+      values: latency.values,
+      now: latency.now,
+      busy: latency.busy ?? false,
+      error: latency.error,
+      refresh: latency.refresh ?? (async () => {}),
+    }),
+    [latency.busy, latency.error, latency.now, latency.refresh, latency.values],
+  );
+  const [topologyFocus, setTopologyFocus] = useState<{ seq: number; selection: TopologySelection } | undefined>(undefined);
   const [subTab, setSubTab] = useState<SubTab>("pools");
+  const manageTabRefs = useRef<Record<SubTab, HTMLButtonElement | null>>({
+    pools: null,
+    observatory: null,
+    cutover: null,
+  });
+  const pendingManageFocus = useRef<SubTab | null>(null);
   const [poolEditorTarget, setPoolEditorTarget] = useState<PoolEditorTarget>(null);
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [drainTarget, setDrainTarget] = useState<{ poolId: string; nodeId: string } | null>(null);
@@ -69,6 +148,36 @@ export function RelayPoolWorkspace({
       inspectAbort.current = {};
     };
   }, []);
+
+  // Close portal editors and abort background cutover inspect requests whenever leaving the active Routes workspace
+  useEffect(() => {
+    if (active) return;
+    setPoolEditorTarget(null);
+    setEditingEntryId(null);
+    for (const controller of Object.values(inspectAbort.current)) {
+      controller.abort();
+    }
+    inspectAbort.current = {};
+    setCutoverPlans((prev) => {
+      const hasPending = Object.values(prev).some((state) => state.pending);
+      if (!hasPending) return prev;
+      return Object.fromEntries(Object.entries(prev).filter(([, state]) => !state.pending));
+    });
+  }, [active]);
+
+  // Abort pending cutover pre-checks when leaving the manage view so returning can re-inspect cleanly
+  useEffect(() => {
+    if (view === "manage") return;
+    for (const controller of Object.values(inspectAbort.current)) {
+      controller.abort();
+    }
+    inspectAbort.current = {};
+    setCutoverPlans((prev) => {
+      const hasPending = Object.values(prev).some((state) => state.pending);
+      if (!hasPending) return prev;
+      return Object.fromEntries(Object.entries(prev).filter(([, state]) => !state.pending));
+    });
+  }, [view]);
 
   const pools = inventory.relayPools ?? [];
   const entries = useMemo(() => inventory.runtimes.filter((rt) => rt.role === "entry"), [inventory.runtimes]);
@@ -250,44 +359,182 @@ export function RelayPoolWorkspace({
     }
   };
 
+  useEffect(() => {
+    if (view !== "manage" || !pendingManageFocus.current) return;
+    const target = pendingManageFocus.current;
+    if (subTab === target) {
+      pendingManageFocus.current = null;
+      manageTabRefs.current[target]?.focus();
+    }
+  }, [view, subTab]);
+
+  const openTopology = (selection?: TopologySelection) => {
+    pendingManageFocus.current = null;
+    setTopologyFocus((prev) => ({ seq: (prev?.seq ?? 0) + 1, selection: selection ?? null }));
+    setView("topology");
+  };
+
+  const openManage = (tab?: SubTab) => {
+    const target = tab ?? subTab;
+    setTopologyFocus(undefined);
+    pendingManageFocus.current = target;
+    setSubTab(target);
+    setView("manage");
+  };
+
+  const switchTopView = (next: RouteWorkspaceView) => {
+    setTopologyFocus(undefined);
+    pendingManageFocus.current = null;
+    setView(next);
+  };
+
+  const openList = () => {
+    switchTopView("list");
+  };
+
+  const openAddNodeToPool = (poolId: string, nodeId: string) => {
+    if (effectiveDisabled) return;
+    const targetPool = pools.find((p) => p.id === poolId);
+    if (!targetPool) return;
+    if (targetPool.members.some((m) => m.nodeId === nodeId)) return;
+    if (!isRelayPoolCandidateRuntime(runtimesById.get(nodeId))) return;
+    setPoolEditorTarget((prev) => ({
+      mode: "edit",
+      id: targetPool.id,
+      appendNodeId: nodeId,
+      seq: (prev && "seq" in prev ? prev.seq ?? 0 : 0) + 1,
+    }));
+  };
+
   return (
     <div className="gl-pools-workspace">
-      <RelayTopology
-        inventory={inventory}
-        names={names}
-        latencies={latency.values}
-        now={latency.now}
-        latencyFailed={!!latency.error}
-        onEditPool={(pool) => setPoolEditorTarget({ mode: "edit", id: pool.id })}
-        onEditEntryObservatory={(entry) => setEditingEntryId(entry.id)}
-      />
-
-      <div className="gl-toolbar gl-pools-toolbar">
-        <div className="gl-segment" role="group" aria-label="中转池管理视图">
-          <button type="button" aria-pressed={subTab === "pools"} onClick={() => setSubTab("pools")}>
-            中转池管理（{pools.length}）
+      <div className="gl-workspace-viewbar" role="group" aria-label="线路视图">
+        <div className="gl-segment gl-workspace-view-tabs">
+          <button type="button" aria-pressed={view === "overview"} onClick={() => switchTopView("overview")}>
+            <Layers aria-hidden="true" />
+            线路概览
           </button>
-          <button type="button" aria-pressed={subTab === "observatory"} onClick={() => setSubTab("observatory")}>
-            入口探测与源地址（{entries.length}）
+          <button type="button" aria-pressed={view === "list"} onClick={() => switchTopView("list")}>
+            <List aria-hidden="true" />
+            线路列表
           </button>
-          <button type="button" aria-pressed={subTab === "cutover"} onClick={() => setSubTab("cutover")}>
-            端口 24000 切窗与迁移（{cutovers.length + legacyCutoverRoutes.length + occupiedLandings.length}）
+          <button type="button" aria-pressed={view === "topology"} onClick={() => switchTopView("topology")}>
+            <Network aria-hidden="true" />
+            拓扑图
           </button>
         </div>
-        {subTab === "pools" ? (
-          <Button type="button" disabled={disabled} onClick={() => setPoolEditorTarget({ mode: "create" })}>
-            <Plus />
-            新增中转池
-          </Button>
-        ) : null}
+        <Button
+          type="button"
+          variant={view === "manage" ? "secondary" : "outline"}
+          className="gl-workspace-manage-trigger"
+          aria-pressed={view === "manage"}
+          onClick={() => switchTopView("manage")}
+        >
+          <SlidersHorizontal aria-hidden="true" />
+          高级管理
+        </Button>
       </div>
 
-      {subTab === "pools" ? (
+      {view === "overview" ? (
+        <RouteOverview
+          inventory={inventory}
+          names={names}
+          latencies={latency.values}
+          now={latency.now}
+          latencyFailed={!!latency.error}
+          canCreateRoute={!effectiveDisabled}
+          onOpenList={openList}
+          onOpenTopology={openTopology}
+          onOpenManage={openManage}
+          onCreateRoute={onCreateRoute}
+          onCreateAccount={onCreateAccount}
+        />
+      ) : null}
+
+      {listMounted ? (
+        <div className="gl-routes-list-pane" hidden={view !== "list"}>
+          <RouteWorkspace
+            inventory={inventory}
+            names={names}
+            disabled={effectiveDisabled || view !== "list"}
+            save={save}
+            latency={routeLatency}
+            loadSpeeds={loadSpeeds ?? emptyLoadSpeeds}
+            active={active && view === "list"}
+            visible={active && view === "list"}
+            focusRouteRequest={focusRouteRequest}
+            onFocusRouteResolved={onFocusRouteResolved}
+            onRefreshInventory={onRefreshInventory}
+            onOpenAccountSubscription={onOpenAccountSubscription}
+            onCreateRoute={onCreateRoute}
+            onCreateAccount={onCreateAccount}
+          />
+        </div>
+      ) : null}
+
+      {view === "topology" ? (
+        <RelayTopology
+          inventory={inventory}
+          names={names}
+          latencies={latency.values}
+          now={latency.now}
+          latencyFailed={!!latency.error}
+          active={active && view === "topology"}
+          disabled={effectiveDisabled}
+          focusRequest={topologyFocus}
+          onEditPool={(pool) => {
+            if (!effectiveDisabled) setPoolEditorTarget({ mode: "edit", id: pool.id });
+          }}
+          onRequestAddNodeToPool={effectiveDisabled ? undefined : openAddNodeToPool}
+          onEditEntryObservatory={(entry) => {
+            if (!effectiveDisabled) setEditingEntryId(entry.id);
+          }}
+        />
+      ) : null}
+
+      {view === "manage" ? (
+        <>
+          <div className="gl-toolbar gl-pools-toolbar">
+            <div className="gl-segment" role="group" aria-label="中转池管理视图">
+              <button
+                ref={(el) => { manageTabRefs.current.pools = el; }}
+                type="button"
+                aria-pressed={subTab === "pools"}
+                onClick={() => setSubTab("pools")}
+              >
+                中转池管理（{pools.length}）
+              </button>
+              <button
+                ref={(el) => { manageTabRefs.current.observatory = el; }}
+                type="button"
+                aria-pressed={subTab === "observatory"}
+                onClick={() => setSubTab("observatory")}
+              >
+                入口探测与源地址（{entries.length}）
+              </button>
+              <button
+                ref={(el) => { manageTabRefs.current.cutover = el; }}
+                type="button"
+                aria-pressed={subTab === "cutover"}
+                onClick={() => setSubTab("cutover")}
+              >
+                端口 24000 切窗与迁移（{cutovers.length + legacyCutoverRoutes.length + occupiedLandings.length}）
+              </button>
+            </div>
+            {subTab === "pools" ? (
+              <Button type="button" disabled={manageDisabled} onClick={() => setPoolEditorTarget({ mode: "create" })}>
+                <Plus />
+                新增中转池
+              </Button>
+            ) : null}
+          </div>
+
+          {subTab === "pools" ? (
         <section className="gl-pools-section" aria-label="中转池列表">
           {pools.length === 0 ? (
             <div className="gl-empty">
               <h3>尚未创建中转池</h3>
-              <p>创建有序中转池后，即可在「线路组合」中为固定落地绑定三跳池化线路。</p>
+              <p>创建有序中转池后，即可在「线路」中点击「新增线路」为固定落地绑定三跳池化线路。</p>
             </div>
           ) : (
             <div className="gl-pools-grid">
@@ -308,19 +555,19 @@ export function RelayPoolWorkspace({
                         </p>
                       </div>
                       <div className="gl-pool-card-actions">
-                        <Button type="button" variant="outline" disabled={disabled} onClick={() => setPoolEditorTarget({ mode: "edit", id: pool.id })}>
+                        <Button type="button" variant="outline" disabled={manageDisabled} onClick={() => setPoolEditorTarget({ mode: "edit", id: pool.id })}>
                           <Settings2 />
                           编辑池
                         </Button>
                         {confirmDeletePool === pool.id ? (
                           <div className="gl-inline-confirm" role="group" aria-label={`确认删除中转池 ${pool.name}`}>
-                            <Button type="button" variant="outline" disabled={disabled} onClick={() => setConfirmDeletePool("")}>
+                            <Button type="button" variant="outline" disabled={manageDisabled} onClick={() => setConfirmDeletePool("")}>
                               取消
                             </Button>
                             <Button
                               type="button"
                               variant="destructive"
-                              disabled={disabled || pool.routeIds.length > 0}
+                              disabled={manageDisabled || pool.routeIds.length > 0}
                               onClick={() => void deletePool(pool)}
                             >
                               确认删除
@@ -330,7 +577,7 @@ export function RelayPoolWorkspace({
                           <Button
                             type="button"
                             variant="ghost"
-                            disabled={disabled || pool.routeIds.length > 0}
+                            disabled={manageDisabled || pool.routeIds.length > 0}
                             title={pool.routeIds.length > 0 ? "仍有线路引用该中转池，请先删除对应线路。" : "删除中转池"}
                             onClick={() => setConfirmDeletePool(pool.id)}
                           >
@@ -400,7 +647,7 @@ export function RelayPoolWorkspace({
                                   <Button
                                     type="button"
                                     variant="outline"
-                                    disabled={disabled || index === 0}
+                                    disabled={manageDisabled || index === 0}
                                     aria-label={`上移 ${pool.name} 成员 ${nodeName(member.nodeId)}`}
                                     onClick={() => void reorderMember(pool, index, -1)}
                                   >
@@ -409,7 +656,7 @@ export function RelayPoolWorkspace({
                                   <Button
                                     type="button"
                                     variant="outline"
-                                    disabled={disabled || index === pool.members.length - 1}
+                                    disabled={manageDisabled || index === pool.members.length - 1}
                                     aria-label={`下移 ${pool.name} 成员 ${nodeName(member.nodeId)}`}
                                     onClick={() => void reorderMember(pool, index, 1)}
                                   >
@@ -419,7 +666,7 @@ export function RelayPoolWorkspace({
                                     <Button
                                       type="button"
                                       variant="outline"
-                                      disabled={disabled}
+                                      disabled={manageDisabled}
                                       onClick={() => void resumeMember(pool, member.nodeId)}
                                     >
                                       恢复候选
@@ -428,7 +675,7 @@ export function RelayPoolWorkspace({
                                     <Button
                                       type="button"
                                       variant="outline"
-                                      disabled={disabled}
+                                      disabled={manageDisabled}
                                       onClick={() => {
                                         setDrainTarget({ poolId: pool.id, nodeId: member.nodeId });
                                         setDrainReason(member.drainReason ?? "");
@@ -441,13 +688,13 @@ export function RelayPoolWorkspace({
                                   )}
                                   {confirmRemoveMember === removeKey ? (
                                     <div className="gl-inline-confirm" role="group" aria-label={`确认摘除成员 ${nodeName(member.nodeId)}`}>
-                                      <Button type="button" variant="outline" disabled={disabled} onClick={() => setConfirmRemoveMember("")}>
+                                      <Button type="button" variant="outline" disabled={manageDisabled} onClick={() => setConfirmRemoveMember("")}>
                                         取消
                                       </Button>
                                       <Button
                                         type="button"
                                         variant="destructive"
-                                        disabled={disabled}
+                                        disabled={manageDisabled}
                                         onClick={() => void removeMemberImmediately(pool, member.nodeId)}
                                       >
                                         确认摘除
@@ -457,7 +704,7 @@ export function RelayPoolWorkspace({
                                     <Button
                                       type="button"
                                       variant="ghost"
-                                      disabled={disabled}
+                                      disabled={manageDisabled}
                                       onClick={() => setConfirmRemoveMember(removeKey)}
                                     >
                                       {member.runtimeReady ? "摘除" : "离线摘除"}
@@ -489,7 +736,7 @@ export function RelayPoolWorkspace({
                                     <label>
                                       排空原因（可选）
                                       <Input
-                                        disabled={disabled}
+                                        disabled={manageDisabled}
                                         placeholder="例如：路由维护 / 晚高峰绕行"
                                         value={drainReason}
                                         onChange={(event) => setDrainReason(event.target.value)}
@@ -499,7 +746,7 @@ export function RelayPoolWorkspace({
                                       自动恢复时间（可选，本机时区；留空手动恢复）
                                       <Input
                                         type="datetime-local"
-                                        disabled={disabled}
+                                        disabled={manageDisabled}
                                         value={drainResumeAt}
                                         onChange={(event) => setDrainResumeAt(event.target.value)}
                                       />
@@ -511,11 +758,11 @@ export function RelayPoolWorkspace({
                                     </p>
                                   ) : null}
                                   <div className="gl-drain-inline-actions">
-                                    <Button type="button" variant="outline" disabled={disabled} onClick={() => setDrainTarget(null)}>
+                                    <Button type="button" variant="outline" disabled={manageDisabled} onClick={() => setDrainTarget(null)}>
                                       <X />
                                       取消
                                     </Button>
-                                    <Button type="submit" disabled={disabled}>
+                                    <Button type="submit" disabled={manageDisabled}>
                                       确认排空
                                     </Button>
                                   </div>
@@ -575,7 +822,7 @@ export function RelayPoolWorkspace({
                         </small>
                       </td>
                       <td>
-                        <Button type="button" variant="outline" disabled={disabled} onClick={() => setEditingEntryId(entry.id)}>
+                        <Button type="button" variant="outline" disabled={manageDisabled} onClick={() => setEditingEntryId(entry.id)}>
                           编辑配置
                         </Button>
                       </td>
@@ -636,7 +883,7 @@ export function RelayPoolWorkspace({
                               <Button
                                 type="button"
                                 variant="outline"
-                                disabled={disabled}
+                                disabled={manageDisabled}
                                 onClick={() => void save("socket-cutover", { action: "cutover-legacy", grantId: route.id })}
                               >
                                 切换至中转池
@@ -680,7 +927,7 @@ export function RelayPoolWorkspace({
                         <Button
                           type="button"
                           variant="outline"
-                          disabled={disabled}
+                          disabled={manageDisabled}
                           onClick={() => void save("socket-cutover", { action: "advance", cutoverId: cutover.id })}
                         >
                           <RefreshCw />
@@ -689,7 +936,7 @@ export function RelayPoolWorkspace({
                         <Button
                           type="button"
                           variant="ghost"
-                          disabled={disabled}
+                          disabled={manageDisabled}
                           onClick={() => void save("socket-cutover", { action: "rollback", cutoverId: cutover.id })}
                         >
                           回滚切窗
@@ -727,12 +974,12 @@ export function RelayPoolWorkspace({
                             </p>
                           </div>
                           <div className="gl-pool-card-actions">
-                            <Button type="button" variant="outline" disabled={disabled} onClick={() => void inspectCutover(rt.id, address, rt.revision)}>
+                            <Button type="button" variant="outline" disabled={manageDisabled} onClick={() => void inspectCutover(rt.id, address, rt.revision)}>
                               检查占用与影响范围
                             </Button>
                             <Button
                               type="button"
-                              disabled={disabled || !gate.allowed}
+                              disabled={manageDisabled || !gate.allowed}
                               title={gate.allowed ? "确认以上影响范围后开启受控切窗" : gate.reason}
                               onClick={async () => {
                                 const ok = await save("socket-cutover", {
@@ -806,21 +1053,38 @@ export function RelayPoolWorkspace({
           </div>
         </section>
       ) : null}
+        </>
+      ) : null}
 
-      {showPoolSheet ? (
+      {active && showPoolSheet ? (
         <Sheet open onOpenChange={(open) => { if (!open) setPoolEditorTarget(null); }}>
           <SheetContent className="gl-panel-sheet overflow-y-auto" data-standalone={standalone || undefined}>
             <SheetHeader>
-              <SheetTitle>{poolEditorTarget?.mode === "create" ? "新增中转池" : `编辑中转池 · ${editingPool!.name}`}</SheetTitle>
-              <SheetDescription>配置有序中转成员与 leastLoad 选路参数；保存仅写入期望配置，各节点生效以实际回执为准。</SheetDescription>
+              <SheetTitle>
+                {poolEditorTarget?.mode === "create"
+                  ? "新增中转池"
+                  : poolEditorTarget?.appendNodeId
+                    ? `加入中转池 · ${editingPool!.name}`
+                    : `编辑中转池 · ${editingPool!.name}`}
+              </SheetTitle>
+              <SheetDescription>
+                {poolEditorTarget?.mode === "edit" && poolEditorTarget.appendNodeId
+                  ? `已将「${nodeName(poolEditorTarget.appendNodeId)}」加入成员草稿末尾；仅在点击保存后按当前修订提交，不会从其他池移除或改变线路绑定。`
+                  : "配置有序中转成员与 leastLoad 选路参数；保存仅写入期望配置，各节点生效以实际回执为准。"}
+              </SheetDescription>
             </SheetHeader>
             <div className="gl-dialog-body">
               <RelayPoolEditor
-                key={poolEditorTarget?.mode === "create" ? "create" : `edit:${editingPool!.id}`}
+                key={
+                  poolEditorTarget?.mode === "create"
+                    ? "create"
+                    : `edit:${editingPool!.id}:${poolEditorTarget?.appendNodeId ?? ""}:${poolEditorTarget?.seq ?? 0}`
+                }
                 inventory={inventory}
                 names={names}
                 initial={poolEditorTarget?.mode === "edit" ? editingPool ?? undefined : undefined}
-                disabled={disabled}
+                initialAppendNodeId={poolEditorTarget?.mode === "edit" ? poolEditorTarget.appendNodeId : undefined}
+                disabled={effectiveDisabled}
                 save={async (op, body) => {
                   const ok = await save(op, body);
                   if (ok) setPoolEditorTarget(null);
@@ -832,7 +1096,7 @@ export function RelayPoolWorkspace({
         </Sheet>
       ) : null}
 
-      {editingEntry ? (
+      {active && editingEntry ? (
         <Sheet open onOpenChange={(open) => { if (!open) setEditingEntryId(null); }}>
           <SheetContent className="gl-panel-sheet overflow-y-auto" data-standalone={standalone || undefined}>
             <SheetHeader>
@@ -845,7 +1109,7 @@ export function RelayPoolWorkspace({
                 entry={editingEntry}
                 name={nodeName(editingEntry.id)}
                 initialConfig={inventory.entryRelayConfigs?.[editingEntry.id]}
-                disabled={disabled}
+                disabled={effectiveDisabled}
                 save={async (op, body) => {
                   const ok = await save(op, body);
                   if (ok) setEditingEntryId(null);

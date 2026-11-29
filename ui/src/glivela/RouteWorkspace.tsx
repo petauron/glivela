@@ -1,11 +1,12 @@
-import { useState } from "react";
-import { Search, X, MoreHorizontal } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Search, X, MoreHorizontal, RefreshCw, Link2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LatencyCell, latencyKey, type RouteLatency } from "./RouteLatency";
 import { LinkSpeed, RouteSpeedSummary, speedKey, useLinkSpeed, type SpeedBody, type SpeedList } from "./LinkSpeed";
 import { isSuspensionActive, routeLabels } from "./control-format";
 import type { Inventory, Route } from "./control-types";
 import { PathMTU } from "./PathMTU";
+import { accountDisplayLabel, evaluateLiveRouteStage } from "./route-delivery";
 import {
   buildRouteChangePayload,
   formatSampleAge,
@@ -59,6 +60,13 @@ export function RouteWorkspace({
   latency,
   loadSpeeds,
   active,
+  visible = true,
+  focusRouteRequest,
+  onFocusRouteResolved,
+  onRefreshInventory,
+  onOpenAccountSubscription,
+  onCreateRoute,
+  onCreateAccount,
 }: {
   inventory: Inventory;
   names: Map<string, string>;
@@ -67,18 +75,27 @@ export function RouteWorkspace({
   latency: { values: Map<string, RouteLatency>; now: number; busy: boolean; error: string; refresh: (force?: boolean) => Promise<void> };
   loadSpeeds: (body: SpeedBody, signal?: AbortSignal) => Promise<SpeedList>;
   active: boolean;
+  visible?: boolean;
+  focusRouteRequest?: { seq: number; routeId: string; accountId?: string; label?: string } | null;
+  onFocusRouteResolved?: (seq: number) => void;
+  onRefreshInventory?: () => void;
+  onOpenAccountSubscription?: (accountId: string, routeIds?: string[]) => void;
+  onCreateRoute?: () => void;
+  onCreateAccount?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [selected, setSelected] = useState("");
   const [deleteKey, setDeleteKey] = useState("");
+  const [pendingFocus, setPendingFocus] = useState<{ seq: number; routeId: string; accountId?: string; label?: string } | null>(null);
+  const lastHandledFocusSeq = useRef(0);
   const speed = useLinkSpeed(loadSpeeds, active);
   const rows = inventory.routes;
   const poolsById = new Map((inventory.relayPools ?? []).map((p) => [p.id, p]));
   const nodeName = (id: string) => names.get(id) ?? id;
   const poolName = (id?: string) => (id ? poolsById.get(id)?.name ?? id : "");
   const label = (row: Route) => `${nodeName(row.entryId)} → ${nodeName(row.egressId)}`;
-  const accountName = (id: string) => inventory.accounts.find((a) => a.account.id === id)?.account.displayName ?? id;
+  const accountName = (id: string) => accountDisplayLabel(inventory.accounts, id);
   const landingIds = (row: Route) => [...new Set([row.egressId, row.ipv4EgressId].filter((id): id is string => !!id))];
   const isThreeHop = (row: Route) => !!row.relayId || !!row.relayPoolId;
   const routeLatency = (row: Route, landingId: string) =>
@@ -123,18 +140,70 @@ export function RouteWorkspace({
     return { enabled: true, detail: "线路已启用；实际连通性以检测结果为准。" };
   };
 
-  const shown = rows.filter(
-    (row) =>
-      (filter === "all" || (filter === "enabled" ? listState(row).enabled : !listState(row).enabled)) &&
-      `${label(row)} ${row.name ?? ""} ${nodeName(row.entryId)} ${row.relayId ? nodeName(row.relayId) : ""} ${poolName(row.relayPoolId)} ${poolName(row.pendingRelayPoolId)} ${landingIds(row).map(nodeName).join(" ")} ${accountName(row.accountId)}`
-        .toLocaleLowerCase()
-        .includes(query.toLocaleLowerCase()),
-  );
+  const matchesSearch = (row: Route, q: string) =>
+    `${label(row)} ${row.name ?? ""} ${row.id} ${nodeName(row.entryId)} ${row.relayId ? nodeName(row.relayId) : ""} ${poolName(row.relayPoolId)} ${poolName(row.pendingRelayPoolId)} ${landingIds(row).map(nodeName).join(" ")} ${accountName(row.accountId)}`
+      .toLocaleLowerCase()
+      .includes(q.toLocaleLowerCase());
+  const matchesFilter = (row: Route, f: string) =>
+    f === "all" || (f === "enabled" ? listState(row).enabled : !listState(row).enabled);
+
+  const shown = rows.filter((row) => matchesFilter(row, filter) && matchesSearch(row, query));
   const groups = new Map<string, Route[]>();
   for (const row of shown) groups.set(row.entryId, [...(groups.get(row.entryId) ?? []), row]);
   const itemKey = (row: Route, landingId: string) => `server/${row.id}/${landingId}`;
   const current = shown.find((row) => landingIds(row).some((landingId) => itemKey(row, landingId) === selected));
   const currentPooled = current ? pooledSummary(current) : undefined;
+  const currentDeliveryStage = current ? evaluateLiveRouteStage(inventory, current, latency.now) : undefined;
+
+  useEffect(() => {
+    if (!visible || !focusRouteRequest || focusRouteRequest.seq === lastHandledFocusSeq.current) return;
+    lastHandledFocusSeq.current = focusRouteRequest.seq;
+    setDeleteKey("");
+    const target = inventory.routes.find(
+      (row) =>
+        row.id === focusRouteRequest.routeId &&
+        (!focusRouteRequest.accountId || row.accountId === focusRouteRequest.accountId),
+    );
+    if (target) {
+      // Clear conflicting filter or search query so the targeted route by exact ID is always visible and selected
+      if (!matchesFilter(target, filter)) setFilter("all");
+      if (query && !matchesSearch(target, query)) setQuery("");
+      setSelected(itemKey(target, target.egressId));
+      setPendingFocus(null);
+      onFocusRouteResolved?.(focusRouteRequest.seq);
+    } else {
+      // Clear stale selection immediately so an old route inspector never covers the missing-route refresh notice
+      setSelected("");
+      setPendingFocus(focusRouteRequest);
+    }
+  }, [filter, focusRouteRequest, inventory.routes, onFocusRouteResolved, query, visible]);
+
+  useEffect(() => {
+    if (!visible || !pendingFocus) return;
+    const target = inventory.routes.find(
+      (row) =>
+        row.id === pendingFocus.routeId &&
+        (!pendingFocus.accountId || row.accountId === pendingFocus.accountId),
+    );
+    if (!target) return;
+    // Clear conflicting filter or search query so the targeted route by exact ID is always visible and selected
+    if (!matchesFilter(target, filter)) setFilter("all");
+    if (query && !matchesSearch(target, query)) setQuery("");
+    setSelected(itemKey(target, target.egressId));
+    const resolvedSeq = pendingFocus.seq;
+    setPendingFocus(null);
+    onFocusRouteResolved?.(resolvedSeq);
+  }, [filter, inventory.routes, onFocusRouteResolved, pendingFocus, query, visible]);
+
+  const selectRoute = (key: string) => {
+    if (pendingFocus) {
+      const dismissedSeq = pendingFocus.seq;
+      setPendingFocus(null);
+      onFocusRouteResolved?.(dismissedSeq);
+    }
+    setDeleteKey("");
+    setSelected(key);
+  };
 
   const reason = (row: Route, landingId: string) => {
     if (!row.enabled) return "该线路已停用。";
@@ -204,6 +273,32 @@ export function RouteWorkspace({
             ))}
           </div>
         </div>
+        {pendingFocus ? (
+          <div className="gl-delivery-missing-bar" role="status">
+            <span>
+              目标线路（{pendingFocus.label || pendingFocus.routeId}）暂未出现在当前本地清单中；如刚完成保存，可点击刷新状态同步（不会重复写入）。
+            </span>
+            <div className="gl-delivery-missing-actions">
+              {onRefreshInventory ? (
+                <Button type="button" variant="outline" disabled={disabled} onClick={onRefreshInventory}>
+                  <RefreshCw />
+                  刷新状态
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  const dismissedSeq = pendingFocus.seq;
+                  setPendingFocus(null);
+                  onFocusRouteResolved?.(dismissedSeq);
+                }}
+              >
+                收起提示
+              </Button>
+            </div>
+          </div>
+        ) : null}
         {latency.error ? (
           <p role="status" className="gl-inline-error">
             {latency.error}
@@ -258,14 +353,14 @@ export function RouteWorkspace({
                       .filter(Boolean)
                       .join(" · ");
                     return (
-                      <tr key={itemKey(row, landingId)} data-selected={selected === itemKey(row, landingId)} onClick={() => setSelected(itemKey(row, landingId))}>
+                      <tr key={itemKey(row, landingId)} data-route-id={row.id} data-selected={selected === itemKey(row, landingId)} onClick={() => selectRoute(itemKey(row, landingId))}>
                         <td>
                           <div className="gl-route-heading">
                             <span className="gl-status" data-tone={status.tone ?? (status.enabled ? "good" : "muted")} title={status.detail}>
                               {status.label ?? (status.enabled ? "启用" : "停用")}
                             </span>
                             <div className="gl-route-label">
-                              <button className="gl-route-name" title={name} aria-label={name} onClick={() => setSelected(itemKey(row, landingId))}>
+                              <button className="gl-route-name" title={name} aria-label={name} onClick={() => selectRoute(itemKey(row, landingId))}>
                                 {name}
                               </button>
                               {meta ? (
@@ -296,7 +391,7 @@ export function RouteWorkspace({
                           <button
                             className="gl-icon-button"
                             aria-label={`查看 ${label(row)}${index > 0 ? ` · IPv4 ${nodeName(landingId)}` : ""} 线路详情`}
-                            onClick={() => setSelected(itemKey(row, landingId))}
+                            onClick={() => selectRoute(itemKey(row, landingId))}
                           >
                             <MoreHorizontal />
                           </button>
@@ -311,21 +406,74 @@ export function RouteWorkspace({
           {!shown.length ? (
             <div className="gl-empty">
               <Search />
-              <h3>没有匹配的线路</h3>
-              <p>切换筛选条件，或新增一条已授权的组合。</p>
+              <h3>
+                {rows.length === 0
+                  ? inventory.accounts.length === 0
+                    ? "还没有账户"
+                    : "还没有配置线路"
+                  : "没有匹配的线路"}
+              </h3>
+              <p>
+                {rows.length === 0
+                  ? inventory.accounts.length === 0
+                    ? "请先在「账户与订阅」创建账户，再新增线路。"
+                    : "点击上方「新增线路」为已有账户创建第一条线路。"
+                  : "切换搜索或状态筛选条件后查看。"}
+              </p>
+              {rows.length === 0 ? (
+                inventory.accounts.length === 0 && onCreateAccount ? (
+                  <Button type="button" variant="outline" onClick={onCreateAccount}>
+                    前往账户与订阅
+                  </Button>
+                ) : inventory.accounts.length > 0 && onCreateRoute ? (
+                  <Button type="button" disabled={disabled} onClick={onCreateRoute}>
+                    新增线路
+                  </Button>
+                ) : null
+              ) : query || filter !== "all" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setQuery("");
+                    setFilter("all");
+                  }}
+                >
+                  清除筛选
+                </Button>
+              ) : null}
             </div>
           ) : null}
         </div>
       </div>
 
-      {current ? (
-        <aside className="gl-inspector" data-mobile-open="true" aria-label="线路详情">
+      {visible && current ? (
+        <aside className="gl-inspector" data-mobile-open="true" data-route-id={current.id} aria-label="线路详情">
           <header>
             <h2>线路详情</h2>
             <button className="gl-icon-button" aria-label="关闭线路详情" onClick={() => setSelected("")}>
               <X />
             </button>
           </header>
+          {currentDeliveryStage ? (
+            <div className="gl-delivery-stage-card" role="note" data-delivery-stage={currentDeliveryStage.kind}>
+              <span className="gl-status" data-tone={currentDeliveryStage.tone}>
+                {currentDeliveryStage.label}
+              </span>
+              <p className="gl-context-copy">{currentDeliveryStage.detail}</p>
+              {onOpenAccountSubscription ? (
+                <Button
+                  type="button"
+                  className="gl-wide"
+                  variant="outline"
+                  onClick={() => onOpenAccountSubscription(current.accountId, [current.id])}
+                >
+                  <Link2 />
+                  {currentDeliveryStage.kind === "verified" ? "查看该账户订阅" : "前往该账户页（核对订阅状态）"}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           <div className="gl-route-definitions">
             {[
               ["入口", nodeName(current.entryId)],
@@ -397,6 +545,7 @@ export function RouteWorkspace({
           <details className="gl-context-details gl-route-verification">
             <summary>查看验证信息</summary>
             <p>{state(current)}</p>
+            <p className="gl-secondary">线路 ID：{current.id}</p>
           </details>
 
           {currentPooled ? (

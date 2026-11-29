@@ -142,7 +142,7 @@ export function CreateRoute({ inventory, names, disabled, save, latencies, now, 
     {mode === "pooled" ? <>
       <Field>
         <FieldLabel htmlFor={`${formID}-pool`}>中转池</FieldLabel>
-        <SelectControl id={`${formID}-pool`} aria-label="中转池" required disabled={disabled || pools.length === 0} value={relayPoolID} onValueChange={setRelayPoolID} placeholder={pools.length ? "请选择中转池" : "请先在「中转池与拓扑」创建中转池"} options={pools.map(pool => ({ value: pool.id, label: `${pool.name}（${pool.members.filter(m => !m.drained && !m.nodeSuspended && m.runtimeReady).length}/${pool.members.length} 就绪 · expected=${pool.strategy.expected}）` }))} />
+        <SelectControl id={`${formID}-pool`} aria-label="中转池" required disabled={disabled || pools.length === 0} value={relayPoolID} onValueChange={setRelayPoolID} placeholder={pools.length ? "请选择中转池" : "请先在「线路 → 高级管理」创建中转池"} options={pools.map(pool => ({ value: pool.id, label: `${pool.name}（${pool.members.filter(m => !m.drained && !m.nodeSuspended && m.runtimeReady).length}/${pool.members.length} 就绪 · expected=${pool.strategy.expected}）` }))} />
       </Field>
       <Field>
         <FieldLabel htmlFor={`${formID}-pooled-landing`}>固定出口落地</FieldLabel>

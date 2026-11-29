@@ -30,6 +30,12 @@ it("mounts the managed panel, accepts host updates and opens no host business st
     expect(element.querySelector("h1")?.textContent).toBe("节点");
     expect(element.querySelector(".glivela-comparison-table")?.textContent).toContain("Entry Example");
     expect(element.querySelector(".glivela-comparison-table")?.textContent).not.toContain("Glivela");
+    const routesNav = [...element.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent === "线路");
+    expect(routesNav).toBeDefined();
+    await act(async () => { routesNav!.click(); });
+    const routesList = [...element.querySelectorAll<HTMLButtonElement>('[aria-label="线路视图"] button')].find(button => button.textContent === "线路列表");
+    expect(routesList).toBeDefined();
+    await act(async () => { routesList!.click(); });
     expect(element.querySelector(".gl-routes")?.textContent).toContain("入口 · Entry Example");
     expect(element.querySelector(".gl-routes")?.textContent).toContain("Landing Example");
     await act(async () => { (element.querySelector(".gl-route-name") as HTMLButtonElement).click(); });

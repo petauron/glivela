@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Plus } from "lucide-react";
+import { Plus, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
@@ -13,56 +13,292 @@ import type { Inventory } from "./control-types";
 import { PanelShell, type PanelPage } from "./PanelShell";
 import { NodeWorkspace } from "./NodeWorkspace";
 import { AccountWorkspace } from "./AccountWorkspace";
-import { RouteWorkspace } from "./RouteWorkspace";
-import { RelayPoolWorkspace } from "./RelayPoolWorkspace";
+import { RouteCanvas } from "./RouteCanvas";
+import { RelayPoolWorkspace, type RouteWorkspaceView } from "./RelayPoolWorkspace";
 import { AvailabilityEditor, CreateAccount, CreateRoute } from "./ControlForms";
 import { IPQuality, useIPQuality } from "./IPQuality";
+import {
+  accountDisplayLabel,
+  deliveredRouteDisplayLabel,
+  evaluateRouteDeliveryStage,
+  type RecentRouteDelivery,
+} from "./route-delivery";
 import "./Panel.css";
 
-export function GlivelaControl({standalone=false, agents=[]}: {standalone?:boolean; agents?: {id: string; name: string}[]}) {
+type ManageResult = {
+  state?: string;
+  subscriptionToken?: string;
+  subscriptionUrl?: string;
+  deleted?: boolean;
+  revocation?: { pendingEntries?: string[]; pendingLandings?: string[]; complete?: boolean };
+  phase?: string;
+  completed?: boolean;
+  rolledBack?: boolean;
+};
+
+export function GlivelaControl({
+  standalone = false,
+  agents = [],
+  initialPage = "nodes",
+  initialRoutesView = "overview",
+  readOnly = false,
+}: {
+  standalone?: boolean;
+  agents?: { id: string; name: string }[];
+  initialPage?: PanelPage;
+  initialRoutesView?: RouteWorkspaceView;
+  readOnly?: boolean;
+}) {
   const manage = useControlRequest();
   const loadSpeeds = useCallback((body: SpeedBody, signal?: AbortSignal) => manage<SpeedList>("link-speeds", body, signal), [manage]);
-  const loadRouteLatencies = useCallback((body: { refresh: boolean; force: boolean }, signal: AbortSignal) => manage<{ latencies: RouteLatency[] }>("route-latencies", body, signal), [manage]);
+  const loadRouteLatencies = useCallback(
+    (body: { refresh: boolean; force: boolean }, signal: AbortSignal) =>
+      manage<{ latencies: RouteLatency[] }>("route-latencies", body, signal),
+    [manage],
+  );
   const [inventory, setInventory] = useState<Inventory>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [refreshWarning, setRefreshWarning] = useState("");
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [readingSubscription, setReadingSubscription] = useState(false);
   const [token, setToken] = useState("");
-  const [tokenAccountId,setTokenAccountId]=useState("");
+  const [tokenAccountId, setTokenAccountId] = useState("");
+  const [page, setPage] = useState<PanelPage>(initialPage);
+  const [routesView, setRoutesView] = useState<RouteWorkspaceView>(initialRoutesView);
+
+  const mountedRef = useRef(true);
+  const pageRef = useRef<PanelPage>(initialPage);
+  pageRef.current = page;
   const pending = useRef(false);
   const nextSeq = useRef(0);
   const appliedSeq = useRef(0);
   const minAcceptSeq = useRef(0);
+  const feedbackEpoch = useRef(0);
+  const tokenRequestSeq = useRef(0);
+  const deliverySeq = useRef(0);
+  const focusSeq = useRef(0);
   const pollController = useRef<AbortController | null>(null);
-  const refresh = useCallback(async (signal?: AbortSignal) => {
-    const seq = ++nextSeq.current;
-    const next = await manage<Inventory>("business", {}, signal);
-    if (!signal?.aborted && seq >= minAcceptSeq.current && seq > appliedSeq.current) {
-      appliedSeq.current = seq;
-      setInventory(next);
+  const lastWriteRefreshError = useRef("");
+
+  const [recentDelivery, setRecentDelivery] = useState<RecentRouteDelivery | null>(null);
+  const [focusRouteRequest, setFocusRouteRequest] = useState<{
+    seq: number;
+    routeId: string;
+    accountId?: string;
+    label?: string;
+  } | null>(null);
+  const [focusAccountRequest, setFocusAccountRequest] = useState<{
+    seq: number;
+    accountId: string;
+    routeIds?: string[];
+    focusSection?: "subscription";
+  } | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pollController.current?.abort();
+      pollController.current = null;
+    };
+  }, []);
+
+  const refresh = useCallback(
+    async (signal?: AbortSignal) => {
+      const seq = ++nextSeq.current;
+      const next = await manage<Inventory>("business", {}, signal);
+      if (mountedRef.current && !signal?.aborted && seq >= minAcceptSeq.current && seq > appliedSeq.current) {
+        appliedSeq.current = seq;
+        setInventory(next);
+        setRefreshWarning("");
+        setRecentDelivery((prev) =>
+          prev?.refreshPending ? { ...prev, refreshPending: false, refreshError: undefined } : prev,
+        );
+      }
+      return next;
+    },
+    [manage],
+  );
+
+  // Explicit read-only inventory refresh (never re-submits writes, never sends duplicate business requests)
+  const manualRefresh = useCallback(async () => {
+    if (pending.current || refreshing) return false;
+    const epoch = ++feedbackEpoch.current;
+    pollController.current?.abort();
+    pollController.current = null;
+    setRefreshing(true);
+    setError("");
+    try {
+      await refresh();
+      if (mountedRef.current && feedbackEpoch.current === epoch) {
+        setNotice("状态已刷新");
+      }
+      return true;
+    } catch (failure) {
+      if (mountedRef.current && feedbackEpoch.current === epoch) {
+        setError(failure instanceof Error ? failure.message : "读取最新状态失败");
+      }
+      return false;
+    } finally {
+      if (mountedRef.current) setRefreshing(false);
     }
-  }, [manage]);
+  }, [refresh, refreshing]);
+
+  const runManagedBatch = useCallback(
+    async (
+      runner: (ops: {
+        executeOp: <T>(operation: string, body: unknown) => Promise<T>;
+        reloadInventory: () => Promise<Inventory>;
+      }) => Promise<void>,
+    ) => {
+      if (pending.current) return;
+      pending.current = true;
+      ++feedbackEpoch.current;
+      ++tokenRequestSeq.current;
+      minAcceptSeq.current = ++nextSeq.current;
+      pollController.current?.abort();
+      pollController.current = null;
+      setBusy(true);
+      setReadingSubscription(false);
+      setError("");
+      setNotice("");
+      setRefreshWarning("");
+      setToken("");
+      setTokenAccountId("");
+      try {
+        await runner({
+          executeOp: <T,>(operation: string, body: unknown) => manage<T>(operation, body),
+          reloadInventory: async () => {
+            const seq = ++nextSeq.current;
+            const next = await manage<Inventory>("business", {});
+            if (mountedRef.current && seq >= minAcceptSeq.current && seq > appliedSeq.current) {
+              appliedSeq.current = seq;
+              setInventory(next);
+              setRefreshWarning("");
+            }
+            return next;
+          },
+        });
+      } finally {
+        pending.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+    },
+    [manage],
+  );
+
   useEffect(() => {
     const controller = new AbortController();
-    void refresh(controller.signal).catch((failure: unknown) => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "读取失败"); });
+    void refresh(controller.signal).catch((failure: unknown) => {
+      if (mountedRef.current && !controller.signal.aborted) {
+        setError(failure instanceof Error ? failure.message : "读取失败");
+      }
+    });
     return () => controller.abort();
   }, [refresh]);
-  const change = async (operation: string, body: unknown) => {
-    if (pending.current) return false;
+
+  const change = async (operation: string, body: unknown): Promise<boolean> => {
+    // Read-only business refresh: single read, never duplicates business requests or clears delivery context
+    if (operation === "business") {
+      return manualRefresh();
+    }
+
+    // Read-only explicit account subscription lookup:
+    // - Does NOT run post-write inventory refresh
+    // - Guards against stale responses after page switch or newer request
+    // - Never races an active mutating write
+    if (operation === "account-subscription") {
+      if (pending.current) return false;
+      const reqSeq = ++tokenRequestSeq.current;
+      const epoch = ++feedbackEpoch.current;
+      const startPage = pageRef.current;
+      setReadingSubscription(true);
+      setError("");
+      setNotice("");
+      setToken("");
+      setTokenAccountId("");
+      try {
+        const result = await manage<ManageResult>(operation, body);
+        if (!mountedRef.current || tokenRequestSeq.current !== reqSeq || pageRef.current !== startPage) {
+          return false;
+        }
+        const subject = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+        const subjectAccountId =
+          typeof subject.accountId === "string"
+            ? subject.accountId
+            : typeof subject.id === "string"
+              ? subject.id
+              : "";
+        if (result.subscriptionUrl || result.subscriptionToken) {
+          setToken(result.subscriptionUrl ?? result.subscriptionToken ?? "");
+          setTokenAccountId(subjectAccountId);
+        }
+        if (feedbackEpoch.current === epoch) {
+          setNotice("已读取订阅链接；请私下保存，不代表线路验证通过。");
+        }
+        return true;
+      } catch (failure) {
+        if (mountedRef.current && tokenRequestSeq.current === reqSeq && feedbackEpoch.current === epoch) {
+          setError(failure instanceof Error ? failure.message : "订阅链接读取失败");
+        }
+        return false;
+      } finally {
+        if (mountedRef.current && tokenRequestSeq.current === reqSeq) {
+          setReadingSubscription(false);
+        }
+      }
+    }
+
+    // Mutating write path:
+    // Step 1: Authoritative write (API rejection / unconfirmed -> returns false, preserves drafts & error semantics).
+    // Step 2: Once server confirms write, post-write refresh is isolated; refresh failure still returns true
+    //         and surfaces a read-only "已保存，状态暂未更新 / 刷新状态" warning without re-writing.
+    if (readOnly || pending.current) return false;
     pending.current = true;
+    const actionEpoch = ++feedbackEpoch.current;
+    ++tokenRequestSeq.current;
     minAcceptSeq.current = ++nextSeq.current;
     pollController.current?.abort();
     pollController.current = null;
-    setBusy(true); setError(""); setNotice(""); setToken(""); setTokenAccountId("");
+    lastWriteRefreshError.current = "";
+    setBusy(true);
+    setReadingSubscription(false);
+    setError("");
+    setNotice("");
+    setRefreshWarning("");
+    setToken("");
+    setTokenAccountId("");
     try {
-      const result = await manage<{ state?: string; subscriptionToken?: string; subscriptionUrl?: string; deleted?: boolean; revocation?: { pendingEntries?: string[]; pendingLandings?: string[]; complete?: boolean }; phase?: string; completed?: boolean; rolledBack?: boolean }>(operation, body);
-      if (result.subscriptionUrl || result.subscriptionToken) { setToken(result.subscriptionUrl ?? result.subscriptionToken ?? ""); const subject=body&&typeof body==="object"?body as Record<string,unknown>:{};setTokenAccountId(typeof subject.accountId==="string"?subject.accountId:typeof subject.id==="string"?subject.id:""); }
+      let result: ManageResult;
+      try {
+        result = await manage<ManageResult>(operation, body);
+      } catch (failure) {
+        if (mountedRef.current && feedbackEpoch.current === actionEpoch) {
+          setError(failure instanceof Error ? failure.message : "操作未确认");
+        }
+        return false;
+      }
+
+      if (mountedRef.current && (result.subscriptionUrl || result.subscriptionToken)) {
+        const subject = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+        setToken(result.subscriptionUrl ?? result.subscriptionToken ?? "");
+        setTokenAccountId(
+          typeof subject.accountId === "string"
+            ? subject.accountId
+            : typeof subject.id === "string"
+              ? subject.id
+              : "",
+        );
+      }
+
       const relayPoolNotice = (() => {
         if (result.deleted) return "中转池已删除。";
         const rev = result.revocation;
         if (rev && !rev.complete) {
-          const pending = (rev.pendingEntries?.length ?? 0) + (rev.pendingLandings?.length ?? 0);
-          return `中转池配置已提交；仍有 ${pending} 个受影响节点待上报应用回执（离线已摘除中转不阻塞撤销完成）。`;
+          const pendingNodes = (rev.pendingEntries?.length ?? 0) + (rev.pendingLandings?.length ?? 0);
+          return `中转池配置已提交；仍有 ${pendingNodes} 个受影响节点待上报应用回执（离线已摘除中转不阻塞撤销完成）。`;
         }
         return "中转池配置已保存；节点应用回执与探活采样将分别同步。";
       })();
@@ -71,81 +307,632 @@ export function GlivelaControl({standalone=false, agents=[]}: {standalone?:boole
         : result.rolledBack
           ? "端口 24000 切窗回滚已提交；请等待相关节点应用回执。"
           : "切窗 / 旧三跳切换操作已提交；请等待相关节点应用回执。";
-      setNotice(operation === "business" ? "状态已刷新" : operation === "subscription-order" ? "订阅顺序已保存，OpenClash 刷新订阅后生效。" : operation === "account-subscription" ? "已读取订阅链接；请私下保存，不代表线路验证通过。" : operation === "retire-landing" ? "落地身份已撤销，专属线路和诊断已清理；未登录或卸载退租主机。" : operation === "retire-returned-entry" ? "入口身份已撤销，专属线路与密钥已清理；历史归档和备份尚需另行确认。" : operation === "retire-entry" ? "入口已从控制端退役；离线主机的停止与清理尚未验证。" : operation === "relay-pools" ? relayPoolNotice : operation === "entry-observatory" ? "入口探测与源地址配置已保存；节点生效以入口应用回执为准。" : operation === "socket-cutover" ? cutoverNotice : operation === "routes" && body && typeof body === "object" && "delete" in body && body.delete === true ? "线路已删除，请刷新客户端订阅。" : "配置已保存；节点应用和真实线路验证仍须分别通过。");
-      await refresh();
+      const baseNotice =
+        operation === "subscription-order"
+          ? "订阅顺序已保存，OpenClash 刷新订阅后生效。"
+          : operation === "retire-landing"
+            ? "落地身份已撤销，专属线路和诊断已清理；未登录或卸载退租主机。"
+            : operation === "retire-returned-entry"
+              ? "入口身份已撤销，专属线路与密钥已清理；历史归档和备份尚需另行确认。"
+              : operation === "retire-entry"
+                ? "入口已从控制端退役；离线主机的停止与清理尚未验证。"
+                : operation === "relay-pools"
+                  ? relayPoolNotice
+                  : operation === "entry-observatory"
+                    ? "入口探测与源地址配置已保存；节点生效以入口应用回执为准。"
+                    : operation === "socket-cutover"
+                      ? cutoverNotice
+                      : operation === "routes" && body && typeof body === "object" && "delete" in body && body.delete === true
+                        ? "线路已删除，请刷新客户端订阅。"
+                        : "配置已保存；节点应用和真实线路验证仍须分别通过。";
+
+      let refreshErrMsg = "";
+      try {
+        await refresh();
+      } catch (refreshFailure) {
+        refreshErrMsg = refreshFailure instanceof Error ? refreshFailure.message : "读取最新状态失败";
+      }
+      lastWriteRefreshError.current = refreshErrMsg;
+
+      if (mountedRef.current && feedbackEpoch.current === actionEpoch) {
+        if (refreshErrMsg) {
+          setNotice(baseNotice);
+          setRefreshWarning(`配置已由控制端确认保存，但列表状态暂未更新（${refreshErrMsg}）。请点击「刷新状态」同步，不会重复写入。`);
+        } else {
+          setNotice(baseNotice);
+          setRefreshWarning("");
+        }
+      }
       return true;
-    } catch (failure) { setError(failure instanceof Error ? failure.message : "操作未确认"); return false; }
-    finally { pending.current = false; setBusy(false); }
+    } finally {
+      pending.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   };
-  const names = useMemo(()=>inventory ? hostNames(inventory, agents) : new Map<string,string>(),[inventory, agents]);
+
+  const names = useMemo(() => (inventory ? hostNames(inventory, agents) : new Map<string, string>()), [inventory, agents]);
   const owned = inventory?.state === "owned";
   const latency = useRouteLatencies(owned, loadRouteLatencies);
   const network = useNetworkOptimization(!!inventory);
   const [networkNode, setNetworkNode] = useState("");
 
- const [page,setPage]=useState<PanelPage>("nodes");
- const liveInventory = owned && (page === "routes" || page === "pools");
- useEffect(() => {
-   if (!liveInventory) return;
-   let mounted = true;
-   const poll = async () => {
-     if (!mounted || document.hidden || pending.current || pollController.current) return;
-     const controller = new AbortController();
-     pollController.current = controller;
-     const seq = ++nextSeq.current;
-     try {
-       const next = await manage<Inventory>("business", {}, controller.signal);
-       if (mounted && !controller.signal.aborted && !pending.current && seq >= minAcceptSeq.current && seq > appliedSeq.current) {
-         appliedSeq.current = seq;
-         setInventory(next);
-       }
-     } catch {
-       // Read-only background telemetry refresh never replaces operator action errors.
-     } finally {
-       if (pollController.current === controller) pollController.current = null;
-     }
-   };
-   const onVisibility = () => {
-     if (document.hidden) {
-       pollController.current?.abort();
-       pollController.current = null;
-     } else {
-       void poll();
-     }
-   };
-   const timer = window.setInterval(() => { void poll(); }, 15_000);
-   document.addEventListener("visibilitychange", onVisibility);
-   return () => {
-     mounted = false;
-     window.clearInterval(timer);
-     document.removeEventListener("visibilitychange", onVisibility);
-     pollController.current?.abort();
-     pollController.current = null;
-   };
- }, [liveInventory, manage]);
- const quality=useIPQuality(!!inventory&&(page==="nodes"||page==="quality"));
- const [dialog,setDialog]=useState<"account"|"route"|"availability"|null>(null);
- const [pauseNode,setPauseNode]=useState("");
- const [createdAccountId,setCreatedAccountId]=useState("");
- const saveDialog=async(operation:string,body:unknown)=>{const ok=await change(operation,body);if(ok){setDialog(null);if(operation==="accounts"){setPage("accounts");setCreatedAccountId((body as {id:string}).id);}else if(operation==="routes")setPage("routes");}return ok;};
- const disabled=busy||!owned;
- const applied=inventory?.runtimes.filter(n=>n.runtimeReady).length??0;
- const subtitles={nodes:inventory?`${new Set(inventory.runtimes.map(node=>node.hostId||node.id)).size} 个节点 · ${applied} 个角色已应用 · ${inventory.runtimes.length-applied} 个角色待核验`:"读取节点运行状态",accounts:"管理账户额度与订阅访问",routes:"管理入口与落地之间的订阅授权",pools:"管理动态中转池、入口探测与三列交互拓扑",quality:"查看实际出口评分、解锁状态与检测时间",diagnostics:"检查线路与节点状态",settings:"管理 REALITY 目标与连接配置"};
- return <PanelShell page={page} onNavigate={next=>{setPage(next);setNotice("");setToken("");setTokenAccountId("");}} subtitle={subtitles[page]} busy={busy} onRefresh={()=>void change("business",{})} standalone={standalone} actions={inventory&&page==="accounts"?<Button disabled={disabled} onClick={()=>setDialog("account")}><Plus/>新增账户</Button>:inventory&&page==="routes"?<Button disabled={disabled} onClick={()=>setDialog("route")}><Plus/>新增线路</Button>:undefined}>
-  {error?<Alert variant="destructive" className="gl-message"><AlertDescription>{error}</AlertDescription></Alert>:null}
-  {notice?<p role="status" className="gl-message gl-notice">{notice}</p>:null}
-  {!inventory?<div className="gl-empty" role="status"><p>{error?"未能读取面板数据，请点击刷新状态重试。":"正在读取…"}</p></div>:<>
-   {!owned?<Alert className="gl-message"><AlertDescription>当前状态：{inventory.state}。需要完成离线数据接管，管理操作尚不可用；不会初始化或覆盖已有数据。</AlertDescription></Alert>:null}
-   <div className="gl-tab-body" hidden={page!=="nodes"}><NodeWorkspace now={latency.now} onEgressSaved={() => refresh()} inventory={inventory} names={names} agents={agents} onBind={(nodeId,expectedAgentId,agentId)=>change("host-binding",{nodeId,expectedAgentId,agentId})} quality={quality} network={network} disabled={disabled} onNetwork={setNetworkNode} onPause={id=>{setPauseNode(id);setDialog("availability");}} onRetireReturnedEntry={(id,confirmation,confirmHostReturned)=>{const node=inventory.runtimes.find(n=>n.id===id);const availability=inventory.availability;return node?.certificateId&&availability?change("retire-returned-entry",{id,certificateId:node.certificateId,expectedRevision:node.revision,expectedAvailabilityRevision:availability.revision,confirmation,confirmHostReturned}):Promise.resolve(false);}} onRetireLanding={(id,confirmation,confirmHostReturned)=>{const node=inventory.runtimes.find(n=>n.id===id);const availability=inventory.availability;return node?.certificateId&&availability?change("retire-landing",{id,certificateId:node.certificateId,expectedRevision:node.revision,expectedAvailabilityRevision:availability.revision,confirmation,confirmHostReturned}):Promise.resolve(false);}} onRetire={id=>{const node=inventory.runtimes.find(n=>n.id===id);const availability=inventory.availability;if(node&&availability)void change("retire-entry",{id,expectedRevision:node.revision,expectedAvailabilityRevision:availability.revision});}}/></div>
-   <div className="gl-tab-body" hidden={page!=="accounts"}><AccountWorkspace inventory={inventory} active={page==="accounts"} disabled={disabled} save={change} token={token} tokenAccountId={tokenAccountId} createdAccountId={createdAccountId} onCreate={()=>setDialog("account")}/></div>
-   <div className="gl-tab-body" hidden={page!=="routes"}><RouteWorkspace inventory={inventory} names={names} disabled={disabled} save={change} latency={latency} loadSpeeds={loadSpeeds} active={page==="routes"}/></div>
-   <div className="gl-tab-body gl-pools-body" hidden={page!=="pools"}><RelayPoolWorkspace inventory={inventory} names={names} disabled={disabled} standalone={standalone} save={change} latency={latency}/></div>
-   <div className="gl-tab-body gl-settings-body" hidden={page!=="quality"}><IPQuality control={quality} names={names}/></div>
-   <div className="gl-tab-body gl-settings-body" hidden={page!=="diagnostics"}><div className="gl-settings-section"><AvailabilityEditor inventory={inventory} names={names} disabled={disabled} save={change}/></div></div>
-   <div className="gl-tab-body gl-settings-body" hidden={page!=="settings"}><RealityTarget endpoints={inventory.endpoints} names={names} disabled={disabled}/><details className="gl-maintenance"><summary>维护与卸载</summary><p>先停止线路或落地的 Glivela 节点端，使用持久配置执行本地 retire-node -config，确认 Xray 已停止且所属防火墙规则已清理，再由 Vastora 保留数据卸载。退役未确认时不要删除应用。</p></details></div>
-   {dialog?<Sheet open onOpenChange={open=>{if(!open)setDialog(null);}}><SheetContent className="gl-panel-sheet overflow-y-auto" data-standalone={standalone||undefined}><SheetHeader><SheetTitle>{dialog==="account"?"新增账户":dialog==="route"?"新增线路":"临时停用与恢复验证"}</SheetTitle><SheetDescription>{dialog==="account"?"选择此账户可使用的入口。":dialog==="route"?"只选择已登记并授权的传输关系。":"保留配置、身份、授权和账本。"}</SheetDescription></SheetHeader><div className="gl-dialog-body">{dialog==="account"?<CreateAccount inventory={inventory} names={names} disabled={disabled} save={saveDialog}/>:dialog==="route"?<CreateRoute inventory={inventory} names={names} disabled={disabled} save={saveDialog} latencies={latency.values} now={latency.now} latencyFailed={!!latency.error}/>:<AvailabilityEditor key={pauseNode} inventory={inventory} names={names} disabled={disabled} save={saveDialog} initialNodeID={pauseNode} expanded/>}</div></SheetContent></Sheet>:null}
-   {network.error&&page==="nodes"?<p role="status" className="gl-message gl-secondary">{network.error}</p>:null}
-   {networkNode?<NetworkPanel nodeId={networkNode} name={names.get(networkNode)??networkNode} control={network} onClose={()=>setNetworkNode("")}/>:null}
-  </>}
- </PanelShell>;
+  const liveInventory = owned && page === "routes";
+  useEffect(() => {
+    if (!liveInventory) return;
+    let mounted = true;
+    const poll = async () => {
+      if (!mounted || document.hidden || pending.current || pollController.current) return;
+      const controller = new AbortController();
+      pollController.current = controller;
+      const seq = ++nextSeq.current;
+      try {
+        const next = await manage<Inventory>("business", {}, controller.signal);
+        if (mounted && !controller.signal.aborted && !pending.current && seq >= minAcceptSeq.current && seq > appliedSeq.current) {
+          appliedSeq.current = seq;
+          setInventory(next);
+          setRefreshWarning("");
+          setRecentDelivery((prev) =>
+            prev?.refreshPending ? { ...prev, refreshPending: false, refreshError: undefined } : prev,
+          );
+        }
+      } catch {
+        // Read-only background telemetry refresh never replaces operator action errors.
+      } finally {
+        if (pollController.current === controller) pollController.current = null;
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        pollController.current?.abort();
+        pollController.current = null;
+      } else {
+        void poll();
+      }
+    };
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 15_000);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      mounted = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      pollController.current?.abort();
+      pollController.current = null;
+    };
+  }, [liveInventory, manage]);
+
+  const quality = useIPQuality(!!inventory && (page === "nodes" || page === "quality"));
+  const [dialog, setDialog] = useState<"account" | "route" | "availability" | null>(null);
+  const [routeDialogMode, setRouteDialogMode] = useState<"canvas" | "classic">("canvas");
+  const [routeCanvasLocked, setRouteCanvasLocked] = useState(false);
+  const [pauseNode, setPauseNode] = useState("");
+  const [createdAccountId, setCreatedAccountId] = useState("");
+
+  const navigateTo = useCallback((next: PanelPage) => {
+    ++feedbackEpoch.current;
+    ++tokenRequestSeq.current;
+    setReadingSubscription(false);
+    setPage(next);
+    if (next === "routes") {
+      // Ordinary sidebar entry into「线路」always defaults to「线路概览」
+      setRoutesView("overview");
+      setFocusRouteRequest(null);
+    }
+    setNotice("");
+    setError("");
+    setToken("");
+    setTokenAccountId("");
+  }, []);
+
+  const handleRoutesViewChange = useCallback((next: RouteWorkspaceView) => {
+    setRoutesView(next);
+    if (next !== "list") {
+      setFocusRouteRequest(null);
+    }
+  }, []);
+
+  const recordDelivery = useCallback((delivery: Omit<RecentRouteDelivery, "seq">) => {
+    const seq = ++deliverySeq.current;
+    const next: RecentRouteDelivery = { ...delivery, seq };
+    setRecentDelivery(next);
+    if (delivery.refreshPending && delivery.refreshError) {
+      setRefreshWarning(
+        `配置已由控制端确认保存，但列表状态暂未更新（${delivery.refreshError}）。请点击「刷新状态」同步，不会重复写入。`,
+      );
+    }
+    return next;
+  }, []);
+
+  const focusSavedRoute = useCallback(
+    (routeId: string, label?: string, accountId?: string) => {
+      const seq = ++focusSeq.current;
+      navigateTo("routes");
+      setRoutesView("list");
+      setFocusRouteRequest({ seq, routeId, accountId, label });
+    },
+    [navigateTo],
+  );
+
+  const focusAccountSubscription = useCallback(
+    (accountId: string, routeIds?: string[]) => {
+      const seq = ++focusSeq.current;
+      navigateTo("accounts");
+      setFocusAccountRequest({
+        seq,
+        accountId,
+        routeIds: routeIds && routeIds.length > 0 ? routeIds : undefined,
+        focusSection: "subscription",
+      });
+    },
+    [navigateTo],
+  );
+
+  const saveDialog = async (operation: string, body: unknown) => {
+    const ok = await change(operation, body);
+    if (ok) {
+      const refreshErr = lastWriteRefreshError.current;
+      setDialog(null);
+      if (operation === "accounts") {
+        setPage("accounts");
+        setCreatedAccountId((body as { id: string }).id);
+      } else if (operation === "routes" && body && typeof body === "object") {
+        const payload = body as Record<string, unknown>;
+        const routeId = typeof payload.id === "string" ? payload.id : "";
+        const accountId = typeof payload.accountId === "string" ? payload.accountId : "";
+        const entryId = typeof payload.entryId === "string" ? payload.entryId : "";
+        const egressId = typeof payload.egressId === "string" ? payload.egressId : "";
+        const relayPoolId = typeof payload.relayPoolId === "string" ? payload.relayPoolId : undefined;
+        const routeLabel = entryId && egressId ? `${names.get(entryId) ?? entryId} → ${names.get(egressId) ?? egressId}` : undefined;
+        setPage("routes");
+        setRoutesView("list");
+        if (routeId && accountId) {
+          recordDelivery({
+            source: "classic",
+            accountId,
+            routes: [{ routeId, accountId, entryId, egressId, relayPoolId, label: routeLabel }],
+            refreshPending: Boolean(refreshErr),
+            refreshError: refreshErr || undefined,
+          });
+          setFocusRouteRequest({ seq: ++focusSeq.current, routeId, accountId, label: routeLabel });
+        }
+      }
+    }
+    return ok;
+  };
+
+  const disabled = busy || !owned || readOnly;
+  const applied = inventory?.runtimes.filter((n) => n.runtimeReady).length ?? 0;
+  const routesSubtitles: Record<RouteWorkspaceView, string> = {
+    overview: "查看当前线路、已配置中转池与运行状态",
+    list: "按入口搜索、筛选、测速并管理每条线路详情",
+    topology: "在交互拓扑图中查看入口、中转池与固定出口关系",
+    manage: "管理中转池成员、入口探测与端口 24000 切窗迁移",
+  };
+  const subtitles: Record<PanelPage, string> = {
+    nodes: inventory
+      ? `${new Set(inventory.runtimes.map((node) => node.hostId || node.id)).size} 个节点 · ${applied} 个角色已应用 · ${inventory.runtimes.length - applied} 个角色待核验`
+      : "读取节点运行状态",
+    accounts: "管理账户额度与订阅访问",
+    routes: routesSubtitles[routesView],
+    quality: "查看实际出口评分、解锁状态与检测时间",
+    diagnostics: "检查线路与节点状态",
+    settings: "管理 REALITY 目标与连接配置",
+  };
+
+  const deliveryPrimaryStage = useMemo(() => {
+    if (!inventory || !recentDelivery || recentDelivery.routes.length === 0) return null;
+    if (recentDelivery.routes.length === 1) {
+      return evaluateRouteDeliveryStage(inventory, recentDelivery.routes[0], latency.now, recentDelivery.refreshPending);
+    }
+    const stages = recentDelivery.routes.map((r) =>
+      evaluateRouteDeliveryStage(inventory, r, latency.now, recentDelivery.refreshPending),
+    );
+    const verifiedCount = stages.filter((s) => s.kind === "verified").length;
+    const missingCount = stages.filter((s) => s.kind === "missing").length;
+    const blockedCount = stages.filter((s) => s.kind === "blocked").length;
+    if (missingCount > 0) {
+      return {
+        kind: "missing" as const,
+        label: `已保存 ${recentDelivery.routes.length} 条，其中 ${missingCount} 条暂未落入本地清单`,
+        tone: "warning" as const,
+        detail: "请点击「刷新状态」同步最新控制端列表（只读，不会重复写入）。",
+      };
+    }
+    if (blockedCount > 0) {
+      return {
+        kind: "blocked" as const,
+        label: `已保存 ${recentDelivery.routes.length} 条（${blockedCount} 条存在阻断或受限，${verifiedCount} 条已核验）`,
+        tone: "warning" as const,
+        detail: "可逐条点击下方线路查看具体原因，或前往该账户页核对可发布订阅清单。",
+      };
+    }
+    if (verifiedCount === recentDelivery.routes.length) {
+      return {
+        kind: "verified" as const,
+        label: `已保存并核验 ${verifiedCount} 条线路`,
+        tone: "good" as const,
+        detail: "可前往该账户订阅确认已进入可发布清单，再在客户端导入验证连通性。",
+      };
+    }
+    return {
+      kind: "waiting" as const,
+      label: `已保存 ${recentDelivery.routes.length} 条（${verifiedCount} 条已核验，其余等待节点同步）`,
+      tone: "warning" as const,
+      detail: "控制端已保存配置；尚未核验的线路不会提前进入订阅，可稍后刷新或前往该账户页核对。",
+    };
+  }, [inventory, latency.now, recentDelivery]);
+
+  return (
+    <PanelShell
+      page={page}
+      onNavigate={navigateTo}
+      subtitle={subtitles[page]}
+      busy={busy || refreshing || readingSubscription}
+      onRefresh={() => void manualRefresh()}
+      standalone={standalone}
+      actions={
+        inventory && page === "accounts" ? (
+          <Button disabled={disabled} onClick={() => setDialog("account")}>
+            <Plus />
+            新增账户
+          </Button>
+        ) : inventory && page === "routes" && routesView !== "manage" ? (
+          <Button
+            disabled={disabled}
+            onClick={() => {
+              setRouteDialogMode("canvas");
+              setDialog("route");
+            }}
+          >
+            <Plus />
+            新增线路
+          </Button>
+        ) : undefined
+      }
+    >
+      {error ? (
+        <Alert variant="destructive" className="gl-message">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+      {notice ? (
+        <p role="status" className="gl-message gl-notice">
+          {notice}
+        </p>
+      ) : null}
+      {refreshWarning ? (
+        <div className="gl-message gl-refresh-warning" role="status">
+          <span>{refreshWarning}</span>
+          <Button type="button" variant="outline" disabled={busy || refreshing} onClick={() => void manualRefresh()}>
+            <RefreshCw />
+            刷新状态
+          </Button>
+        </div>
+      ) : null}
+
+      {inventory && recentDelivery && recentDelivery.routes.length > 0 && deliveryPrimaryStage ? (
+        <section className="gl-message gl-delivery-banner" aria-label="刚保存的线路交付状态">
+          <div className="gl-delivery-banner-head">
+            <div className="gl-delivery-banner-title">
+              <strong>
+                {recentDelivery.partial
+                  ? `已部分保存 ${recentDelivery.routes.length}/${recentDelivery.totalPlannedCount ?? recentDelivery.routes.length} 条线路`
+                  : recentDelivery.routes.length > 1
+                    ? `已保存 ${recentDelivery.routes.length} 条线路`
+                    : `配置已保存：${deliveredRouteDisplayLabel(recentDelivery.routes[0], names)}`}
+              </strong>
+              <small>所属账户：{accountDisplayLabel(inventory.accounts, recentDelivery.accountId)}</small>
+            </div>
+            <button
+              type="button"
+              className="gl-icon-button"
+              aria-label="关闭刚保存线路提示"
+              onClick={() => setRecentDelivery(null)}
+            >
+              <X />
+            </button>
+          </div>
+          <div className="gl-delivery-banner-stage">
+            <span className="gl-status" data-tone={deliveryPrimaryStage.tone}>
+              {deliveryPrimaryStage.label}
+            </span>
+            <p className="gl-context-copy">{deliveryPrimaryStage.detail}</p>
+          </div>
+          <div className="gl-delivery-banner-actions">
+            {recentDelivery.routes.length === 1 ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  const r = recentDelivery.routes[0];
+                  focusSavedRoute(r.routeId, deliveredRouteDisplayLabel(r, names), r.accountId);
+                }}
+              >
+                查看这条线路
+              </Button>
+            ) : (
+              recentDelivery.routes.map((r) => (
+                <Button
+                  key={r.routeId}
+                  type="button"
+                  variant="outline"
+                  onClick={() => focusSavedRoute(r.routeId, deliveredRouteDisplayLabel(r, names), r.accountId)}
+                >
+                  查看：{deliveredRouteDisplayLabel(r, names)}（{r.routeId.slice(0, 6)}）
+                </Button>
+              ))
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() =>
+                focusAccountSubscription(
+                  recentDelivery.accountId,
+                  recentDelivery.routes.map((r) => r.routeId),
+                )
+              }
+            >
+              {deliveryPrimaryStage.kind === "verified" ? "查看该账户订阅" : "前往该账户页（查看订阅状态）"}
+            </Button>
+            {recentDelivery.refreshPending || deliveryPrimaryStage.kind === "missing" ? (
+              <Button type="button" variant="outline" disabled={busy || refreshing} onClick={() => void manualRefresh()}>
+                <RefreshCw />
+                刷新状态
+              </Button>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
+      {!inventory ? (
+        <div className="gl-empty" role="status">
+          <p>{error ? "未能读取面板数据，请点击刷新状态重试。" : "正在读取…"}</p>
+        </div>
+      ) : (
+        <>
+          {!owned ? (
+            <Alert className="gl-message">
+              <AlertDescription>
+                当前状态：{inventory.state}。需要完成离线数据接管，管理操作尚不可用；不会初始化或覆盖已有数据。
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          <div className="gl-tab-body" hidden={page !== "nodes"}>
+            <NodeWorkspace
+              now={latency.now}
+              onEgressSaved={async () => { await refresh(); }}
+              inventory={inventory}
+              names={names}
+              agents={agents}
+              onBind={(nodeId, expectedAgentId, agentId) => change("host-binding", { nodeId, expectedAgentId, agentId })}
+              quality={quality}
+              network={network}
+              disabled={disabled}
+              onNetwork={setNetworkNode}
+              onPause={(id) => {
+                setPauseNode(id);
+                setDialog("availability");
+              }}
+              onRetireReturnedEntry={(id, confirmation, confirmHostReturned) => {
+                const node = inventory.runtimes.find((n) => n.id === id);
+                const availability = inventory.availability;
+                return node?.certificateId && availability
+                  ? change("retire-returned-entry", {
+                      id,
+                      certificateId: node.certificateId,
+                      expectedRevision: node.revision,
+                      expectedAvailabilityRevision: availability.revision,
+                      confirmation,
+                      confirmHostReturned,
+                    })
+                  : Promise.resolve(false);
+              }}
+              onRetireLanding={(id, confirmation, confirmHostReturned) => {
+                const node = inventory.runtimes.find((n) => n.id === id);
+                const availability = inventory.availability;
+                return node?.certificateId && availability
+                  ? change("retire-landing", {
+                      id,
+                      certificateId: node.certificateId,
+                      expectedRevision: node.revision,
+                      expectedAvailabilityRevision: availability.revision,
+                      confirmation,
+                      confirmHostReturned,
+                    })
+                  : Promise.resolve(false);
+              }}
+              onRetire={(id) => {
+                const node = inventory.runtimes.find((n) => n.id === id);
+                const availability = inventory.availability;
+                if (node && availability)
+                  void change("retire-entry", {
+                    id,
+                    expectedRevision: node.revision,
+                    expectedAvailabilityRevision: availability.revision,
+                  });
+              }}
+            />
+          </div>
+          <div className="gl-tab-body" hidden={page !== "accounts"}>
+            <AccountWorkspace
+              inventory={inventory}
+              active={page === "accounts"}
+              disabled={disabled}
+              save={change}
+              token={token}
+              tokenAccountId={tokenAccountId}
+              createdAccountId={createdAccountId}
+              focusAccountRequest={focusAccountRequest}
+              recentDelivery={recentDelivery}
+              names={names}
+              now={latency.now}
+              onRefreshInventory={() => void manualRefresh()}
+              onViewRoute={(routeId, accountId) => {
+                const matched = recentDelivery?.routes.find((r) => r.routeId === routeId);
+                const live = inventory.routes.find((r) => r.id === routeId);
+                const resolvedAccountId = accountId ?? matched?.accountId ?? live?.accountId;
+                const resolvedLabel = matched
+                  ? deliveredRouteDisplayLabel(matched, names)
+                  : live
+                    ? `${names.get(live.entryId) ?? live.entryId} → ${names.get(live.egressId) ?? live.egressId}`
+                    : undefined;
+                focusSavedRoute(routeId, resolvedLabel, resolvedAccountId);
+              }}
+              onCreate={() => setDialog("account")}
+            />
+          </div>
+          <div className="gl-tab-body gl-pools-body" hidden={page !== "routes"}>
+            <RelayPoolWorkspace
+              inventory={inventory}
+              names={names}
+              disabled={disabled}
+              standalone={standalone}
+              active={page === "routes"}
+              view={routesView}
+              onViewChange={handleRoutesViewChange}
+              save={change}
+              latency={latency}
+              loadSpeeds={loadSpeeds}
+              focusRouteRequest={focusRouteRequest}
+              onFocusRouteResolved={(seq) =>
+                setFocusRouteRequest((prev) => (prev?.seq === seq ? null : prev))
+              }
+              onRefreshInventory={() => void manualRefresh()}
+              onOpenAccountSubscription={(accountId, routeIds) => focusAccountSubscription(accountId, routeIds)}
+              onCreateRoute={() => {
+                setRouteDialogMode("canvas");
+                setDialog("route");
+              }}
+              onCreateAccount={() => navigateTo("accounts")}
+            />
+          </div>
+          <div className="gl-tab-body gl-settings-body" hidden={page !== "quality"}>
+            <IPQuality control={quality} names={names} />
+          </div>
+          <div className="gl-tab-body gl-settings-body" hidden={page !== "diagnostics"}>
+            <div className="gl-settings-section">
+              <AvailabilityEditor inventory={inventory} names={names} disabled={disabled} save={change} />
+            </div>
+          </div>
+          <div className="gl-tab-body gl-settings-body" hidden={page !== "settings"}>
+            <RealityTarget endpoints={inventory.endpoints} names={names} disabled={disabled} />
+            <details className="gl-maintenance">
+              <summary>维护与卸载</summary>
+              <p>
+                先停止线路或落地的 Glivela 节点端，使用持久配置执行本地 retire-node -config，确认 Xray 已停止且所属防火墙规则已清理，再由 Vastora
+                保留数据卸载。退役未确认时不要删除应用。
+              </p>
+            </details>
+          </div>
+          {dialog ? (
+            <Sheet
+              open
+              onOpenChange={(open) => {
+                if (!open && !(dialog === "route" && routeCanvasLocked)) {
+                  setDialog(null);
+                  setRouteCanvasLocked(false);
+                }
+              }}
+            >
+              <SheetContent
+                className={`gl-panel-sheet overflow-y-auto${dialog === "route" && routeDialogMode === "canvas" ? " gl-route-canvas-sheet" : ""}`}
+                data-standalone={standalone || undefined}
+              >
+                <SheetHeader>
+                  <SheetTitle>
+                    {dialog === "account"
+                      ? "新增账户"
+                      : dialog === "route"
+                        ? routeDialogMode === "canvas"
+                          ? "新建线路画布"
+                          : "新增线路（经典表单）"
+                        : "临时停用与恢复验证"}
+                  </SheetTitle>
+                  <SheetDescription>
+                    {dialog === "account"
+                      ? "选择此账户可使用的入口。"
+                      : dialog === "route"
+                        ? routeDialogMode === "canvas"
+                          ? "从空白画布按步骤组合入口组、可选中转与固定出口，确认后顺序保存。"
+                          : "只选择已登记并授权的传输关系。"
+                        : "保留配置、身份、授权和账本。"}
+                  </SheetDescription>
+                </SheetHeader>
+                <div className="gl-dialog-body">
+                  {dialog === "account" ? (
+                    <CreateAccount inventory={inventory} names={names} disabled={disabled} save={saveDialog} />
+                  ) : dialog === "route" ? (
+                    routeDialogMode === "canvas" ? (
+                      <RouteCanvas
+                        inventory={inventory}
+                        names={names}
+                        now={latency.now}
+                        busy={busy}
+                        onLockChange={setRouteCanvasLocked}
+                        executeBatch={runManagedBatch}
+                        onRefreshInventory={() => refresh()}
+                        onDeliveryRecorded={(delivery) => {
+                          recordDelivery(delivery);
+                        }}
+                        onViewSavedRoute={(routeId, delivery) => {
+                          const saved = recordDelivery(delivery);
+                          const item = saved.routes.find((r) => r.routeId === routeId);
+                          setDialog(null);
+                          setRouteCanvasLocked(false);
+                          focusSavedRoute(routeId, item ? deliveredRouteDisplayLabel(item, names) : undefined, saved.accountId);
+                        }}
+                        onViewAccountSubscription={(accountId, delivery) => {
+                          const saved = recordDelivery(delivery);
+                          setDialog(null);
+                          setRouteCanvasLocked(false);
+                          focusAccountSubscription(
+                            accountId,
+                            saved.routes.map((r) => r.routeId),
+                          );
+                        }}
+                        onClose={() => {
+                          setDialog(null);
+                          setRouteCanvasLocked(false);
+                          setPage("routes");
+                        }}
+                        onSwitchToClassicForm={() => setRouteDialogMode("classic")}
+                      />
+                    ) : (
+                      <div className="gl-rc-classic-wrap">
+                        <div className="gl-rc-classic-switch">
+                          <Button type="button" variant="outline" onClick={() => setRouteDialogMode("canvas")}>
+                            返回引导式画布
+                          </Button>
+                        </div>
+                        <CreateRoute
+                          inventory={inventory}
+                          names={names}
+                          disabled={disabled}
+                          save={saveDialog}
+                          latencies={latency.values}
+                          now={latency.now}
+                          latencyFailed={!!latency.error}
+                        />
+                      </div>
+                    )
+                  ) : (
+                    <AvailabilityEditor key={pauseNode} inventory={inventory} names={names} disabled={disabled} save={saveDialog} initialNodeID={pauseNode} expanded />
+                  )}
+                </div>
+              </SheetContent>
+            </Sheet>
+          ) : null}
+          {network.error && page === "nodes" ? (
+            <p role="status" className="gl-message gl-secondary">
+              {network.error}
+            </p>
+          ) : null}
+          {networkNode ? (
+            <NetworkPanel nodeId={networkNode} name={names.get(networkNode) ?? networkNode} control={network} onClose={() => setNetworkNode("")} />
+          ) : null}
+        </>
+      )}
+    </PanelShell>
+  );
 }
