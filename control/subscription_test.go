@@ -21,6 +21,7 @@ import (
 	"time"
 
 	glivela "github.com/petauron/glivela"
+	"gopkg.in/yaml.v3"
 )
 
 // A real encrypted handover and controller load, with synthetic runtime
@@ -308,6 +309,7 @@ func TestOwnedSubscriptionSeparatesHealthFromAuthorization(t *testing.T) {
 			reportRuntime(t, s, cert, d)
 			path := "/sub/example-token"
 			want := http.StatusServiceUnavailable
+			wantPlaceholder := false
 			switch fault {
 			case "unknown-token":
 				path = "/sub/not-the-token"
@@ -326,6 +328,8 @@ func TestOwnedSubscriptionSeparatesHealthFromAuthorization(t *testing.T) {
 				want = 404
 			case "inactive-credential":
 				s.business.material.Plan.Accounts[0].Usage[0].Active = false
+				want = http.StatusOK
+				wantPlaceholder = true
 			case "stale-runtime":
 				node := s.nodes[cert]
 				node.ReportedAt = time.Now().Add(-2 * time.Minute)
@@ -336,8 +340,12 @@ func TestOwnedSubscriptionSeparatesHealthFromAuthorization(t *testing.T) {
 			case "endpoint-limit":
 				s.business.material.Endpoints[0].TotalBytes = 100
 				s.business.material.Endpoints[0].UsedBytes = 100
+				want = http.StatusOK
+				wantPlaceholder = true
 			case "retired":
 				s.business.material.Endpoints[0].Retired = true
+				want = http.StatusOK
+				wantPlaceholder = true
 			case "credential-missing":
 				node := s.nodes[cert]
 				node.Desired = node.Desired.clone()
@@ -351,6 +359,16 @@ func TestOwnedSubscriptionSeparatesHealthFromAuthorization(t *testing.T) {
 			if want == http.StatusOK {
 				if w.Header().Get("Subscription-Userinfo") == "" {
 					t.Fatal("health warning removed subscription accounting metadata")
+				}
+				if wantPlaceholder {
+					plain, err := base64.StdEncoding.DecodeString(w.Body.String())
+					wantPlain, _ := glivela.RenderLinksPlaceholder(false)
+					if err != nil || string(plain) != string(wantPlain) {
+						t.Fatalf("expected empty placeholder for %s: got %q err=%v", fault, string(plain), err)
+					}
+					if bytes.Contains(plain, []byte(d.Entry.Credentials[0].ProtocolID)) || bytes.Contains(plain, []byte(d.Entry.RealityEndpoints[0].AdvertiseHost)) {
+						t.Fatal("placeholder response disclosed real credential or host", fault)
+					}
 				}
 				return
 			}
@@ -507,5 +525,111 @@ func TestSubscriptionTokensIsolateAccountsOnSharedEntry(t *testing.T) {
 		if w.Code != 200 || err != nil || !bytes.Contains(plain, []byte(item.secret)) || bytes.Contains(plain, []byte(item.other)) || !strings.HasPrefix(w.Header().Get("Subscription-Userinfo"), item.header) {
 			t.Fatal("shared-entry subscription mixed accounts")
 		}
+	}
+}
+
+func TestSubscriptionEmptyPlaceholderFormatsAndOrderIsolation(t *testing.T) {
+	s, d, cert, _ := subscriptionFixture(t, false)
+	reportRuntime(t, s, cert, d)
+	if err := s.SetAvailability("entry-example", "maintenance", time.Time{}, s.availability.Revision); err != nil {
+		t.Fatal(err)
+	}
+	wantPlain, err := glivela.RenderLinksPlaceholder(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := d.Entry.Credentials[0].ProtocolID
+	host := d.Entry.RealityEndpoints[0].AdvertiseHost
+
+	// Base64 URI links format.
+	linksResp := getSubscription(t, s, "/sub/example-token", "")
+	if linksResp.Code != http.StatusOK || linksResp.Header().Get("Subscription-Userinfo") == "" {
+		t.Fatalf("links placeholder status=%d userinfo=%q", linksResp.Code, linksResp.Header().Get("Subscription-Userinfo"))
+	}
+	decoded, err := base64.StdEncoding.DecodeString(linksResp.Body.String())
+	if err != nil || string(decoded) != string(wantPlain) || bytes.Contains(decoded, []byte(secret)) || bytes.Contains(decoded, []byte(host)) {
+		t.Fatalf("unexpected links placeholder: %q err=%v", string(decoded), err)
+	}
+
+	// Mihomo nodes-only format.
+	mihomoResp := getSubscription(t, s, "/sub/example-token?format=mihomo", "")
+	if mihomoResp.Code != http.StatusOK || !strings.Contains(mihomoResp.Header().Get("Content-Type"), "yaml") || mihomoResp.Header().Get("Subscription-Userinfo") == "" {
+		t.Fatalf("mihomo placeholder status=%d ct=%q", mihomoResp.Code, mihomoResp.Header().Get("Content-Type"))
+	}
+	var doc struct {
+		Proxies []struct {
+			Name   string `yaml:"name"`
+			Type   string `yaml:"type"`
+			Server string `yaml:"server"`
+			Port   int    `yaml:"port"`
+		} `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal(mihomoResp.Body.Bytes(), &doc); err != nil || len(doc.Proxies) != 1 || doc.Proxies[0].Name != glivela.EmptySubscriptionPlaceholderName || doc.Proxies[0].Server != "127.0.0.1" || doc.Proxies[0].Port != 1 {
+		t.Fatalf("unexpected mihomo placeholder: %+v err=%v", doc.Proxies, err)
+	}
+	if strings.Contains(mihomoResp.Body.String(), secret) || strings.Contains(mihomoResp.Body.String(), host) {
+		t.Fatal("mihomo placeholder leaked real credential or host")
+	}
+
+	// Mihomo Aethersailor full profile.
+	aetherResp := getSubscription(t, s, "/sub/example-token?format=mihomo&profile=aethersailor", "")
+	if aetherResp.Code != http.StatusOK || !strings.Contains(aetherResp.Body.String(), glivela.EmptySubscriptionPlaceholderName) || strings.Contains(aetherResp.Body.String(), secret) {
+		t.Fatalf("aethersailor placeholder status=%d", aetherResp.Code)
+	}
+
+	// Shadowrocket plain node list.
+	srNodesResp := getSubscription(t, s, "/sub/example-token?format=shadowrocket", "")
+	if srNodesResp.Code != http.StatusOK || srNodesResp.Body.String() != string(wantPlain) || strings.Contains(srNodesResp.Body.String(), secret) {
+		t.Fatalf("shadowrocket nodes placeholder status=%d body=%q", srNodesResp.Code, srNodesResp.Body.String())
+	}
+
+	// Shadowrocket Aethersailor .conf profile.
+	srConfResp := getSubscription(t, s, "/sub/example-token?format=shadowrocket&profile=aethersailor", "")
+	if srConfResp.Code != http.StatusOK || !strings.Contains(srConfResp.Body.String(), "[Proxy Group]") || !strings.Contains(srConfResp.Body.String(), glivela.EmptySubscriptionPlaceholderName) || strings.Contains(srConfResp.Body.String(), secret) {
+		t.Fatalf("shadowrocket profile placeholder status=%d", srConfResp.Code)
+	}
+
+	// HEAD preserves metadata with empty body.
+	head := httptest.NewRecorder()
+	SubscriptionHandler(s).ServeHTTP(head, httptest.NewRequest(http.MethodHead, "/sub/example-token?format=mihomo", nil))
+	if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") == "0" || head.Header().Get("Subscription-Userinfo") == "" {
+		t.Fatalf("HEAD placeholder metadata invalid: code=%d len=%d cl=%q", head.Code, head.Body.Len(), head.Header().Get("Content-Length"))
+	}
+
+	// Admin subscription order must stay isolated from the placeholder.
+	orderView, err := s.ChangeSubscriptionOrder(context.Background(), SubscriptionOrderChange{AccountID: "account-example"})
+	if err != nil || orderView.Available || len(orderView.Items) != 0 {
+		t.Fatalf("placeholder leaked into subscription order view: %+v err=%v", orderView, err)
+	}
+	rev := orderView.Revision
+	fakeIDs := []string{"placeholder/empty"}
+	if _, err := s.ChangeSubscriptionOrder(context.Background(), SubscriptionOrderChange{AccountID: "account-example", ExpectedRevision: &rev, Inventory: orderView.Inventory, IDs: &fakeIDs}); err == nil {
+		t.Fatal("subscription order allowed saving placeholder item")
+	}
+
+	// Hidden-native route with suspended landing must emit placeholder and never expose the direct credential.
+	rs, rd, rEntryCert, rLandingCert := subscriptionFixture(t, true)
+	reportRuntime(t, rs, rEntryCert, rd)
+	reportRuntime(t, rs, rLandingCert, artifact(1))
+	rs.business.material.Plan.Accounts[0].Grants[0].HideNative = true
+	node := rs.nodes[rEntryCert]
+	plan := *node.Desired.clone().Entry
+	plan.Grants[0].HideNative = true
+	updated, err := NewEntryDesired(plan, *node.Desired.EntryNetwork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.Desired = updated
+	rs.nodes[rEntryCert] = node
+	if err := rs.SetAvailability("landing-example", "maintenance", time.Time{}, rs.availability.Revision); err != nil {
+		t.Fatal(err)
+	}
+	hiddenResp := getSubscription(t, rs, "/sub/example-token", "")
+	if hiddenResp.Code != http.StatusOK {
+		t.Fatalf("hidden-native suspended landing status=%d", hiddenResp.Code)
+	}
+	hiddenPlain, err := base64.StdEncoding.DecodeString(hiddenResp.Body.String())
+	if err != nil || string(hiddenPlain) != string(wantPlain) || bytes.Contains(hiddenPlain, []byte(rd.Entry.Credentials[0].ProtocolID)) || bytes.Contains(hiddenPlain, []byte(rd.Entry.Credentials[1].ProtocolID)) {
+		t.Fatalf("hidden-native fallback leaked real credential or missed placeholder: %q err=%v", string(hiddenPlain), err)
 	}
 }

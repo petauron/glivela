@@ -13,6 +13,18 @@ import (
 
 const maxSubscriptionBytes = 4 << 20
 
+// EmptySubscriptionPlaceholderName is the display name of the non-routable
+// placeholder node published to an active, within-quota account when zero
+// real nodes are currently publishable.
+const EmptySubscriptionPlaceholderName = "⚠️ 当前无可用节点"
+
+const (
+	emptyPlaceholderServer   = "127.0.0.1"
+	emptyPlaceholderPort     = 1
+	emptyPlaceholderCipher   = "aes-128-gcm"
+	emptyPlaceholderPassword = "placeholder"
+)
+
 type PublishedRoute struct {
 	UDP                    bool         `json:"udp,omitempty"`
 	Name                   string       `json:"name,omitempty"`
@@ -156,6 +168,42 @@ func RenderMihomo(entries []NativeEntry, accountID string, mode PublishingMode, 
 		return nil, nil, errors.New("glivela: cannot encode Mihomo subscription")
 	}
 	return output, items, nil
+}
+
+// RenderLinksPlaceholder returns a single non-routable Shadowsocks URI for an
+// active, within-quota account that temporarily has zero publishable nodes.
+// It discloses no real credentials, endpoints, or route state.
+func RenderLinksPlaceholder(encoded bool) ([]byte, error) {
+	userinfo := base64.StdEncoding.EncodeToString([]byte(emptyPlaceholderCipher + ":" + emptyPlaceholderPassword))
+	result := []byte("ss://" + userinfo + "@" + emptyPlaceholderServer + ":" + strconv.Itoa(emptyPlaceholderPort) + "#" + escapeLinkFragment(EmptySubscriptionPlaceholderName) + "\n")
+	if encoded {
+		result = []byte(base64.StdEncoding.EncodeToString(result))
+	}
+	return result, nil
+}
+
+// RenderMihomoPlaceholder returns a minimal Mihomo/OpenClash configuration with
+// a single non-routable placeholder node so clients can refresh cleanly when an
+// active account temporarily has zero publishable nodes.
+func RenderMihomoPlaceholder() ([]byte, []SubscriptionItem, error) {
+	proxy := map[string]any{
+		"name":     EmptySubscriptionPlaceholderName,
+		"type":     "ss",
+		"server":   emptyPlaceholderServer,
+		"port":     emptyPlaceholderPort,
+		"cipher":   emptyPlaceholderCipher,
+		"password": emptyPlaceholderPassword,
+		"udp":      false,
+	}
+	output, err := yaml.Marshal(map[string]any{
+		"proxies":      []any{proxy},
+		"proxy-groups": []any{map[string]any{"name": "节点选择", "type": "select", "proxies": []any{EmptySubscriptionPlaceholderName, "DIRECT"}}},
+		"rules":        []any{"MATCH,节点选择"},
+	})
+	if err != nil {
+		return nil, nil, errors.New("glivela: cannot encode placeholder Mihomo subscription")
+	}
+	return output, []SubscriptionItem{{ID: "placeholder/empty", Kind: "placeholder", Name: EmptySubscriptionPlaceholderName}}, nil
 }
 
 func nativeSubscriptionLines(entries []NativeEntry, accountID string) ([]byte, error) {

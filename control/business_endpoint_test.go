@@ -220,8 +220,9 @@ func TestMaintenanceRealityChangeKeepsSubscriptionPaused(t *testing.T) {
 			t.Fatal("target change reset traffic")
 		}
 	}
-	if response := getSubscription(t, s, "/sub/example-token?format=mihomo", ""); response.Code != 503 {
-		t.Fatalf("paused entrance was published: %d", response.Code)
+	response := getSubscription(t, s, "/sub/example-token?format=mihomo", "")
+	if response.Code != 200 || !strings.Contains(response.Body.String(), glivela.EmptySubscriptionPlaceholderName) || strings.Contains(response.Body.String(), endpoint.Reality.AdvertiseHost) || strings.Contains(response.Body.String(), d.Entry.Credentials[0].ProtocolID) {
+		t.Fatalf("paused entrance was published instead of placeholder: %d %s", response.Code, response.Body.String())
 	}
 	if view.State != "accepted" {
 		t.Fatalf("change not accepted: %s", view.State)
