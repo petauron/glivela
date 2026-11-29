@@ -12,6 +12,8 @@ import { Pause, Play, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SelectControl } from "@/components/SelectControl";
 import type { RouteLatency } from "./RouteLatency";
+import { NodeLabel } from "./NodeLabel";
+import { formatNodeWithFlag } from "./control-format";
 import type { Inventory, RelayPoolView, Runtime } from "./control-types";
 import { accountDisplayLabel } from "./route-delivery";
 import {
@@ -271,6 +273,7 @@ function parseCubicFallbackPoint(d: string, phase: number): StaticSamplePoint {
 export function RelayTopology({
   inventory,
   names,
+  regions,
   latencies,
   now,
   latencyFailed,
@@ -283,6 +286,7 @@ export function RelayTopology({
 }: {
   inventory: Inventory;
   names: Map<string, string>;
+  regions?: Map<string, string>;
   latencies: Map<string, RouteLatency>;
   now: number;
   latencyFailed: boolean;
@@ -384,6 +388,10 @@ export function RelayTopology({
 
   const { summary, corridors, nativeOnlyEntries, standbyLandings, topologyModel } = layout;
   const nodeName = useCallback((id: string) => names.get(id) ?? id, [names]);
+  const nodeTitle = useCallback(
+    (id: string, fallbackName?: string) => formatNodeWithFlag(fallbackName ?? nodeName(id), regions?.get(id)),
+    [nodeName, regions],
+  );
   const accountName = useCallback(
     (id: string) => accountDisplayLabel(inventory.accounts, id),
     [inventory.accounts],
@@ -865,7 +873,7 @@ export function RelayTopology({
       const relayOut = topologyModel.legacyEdges.filter((e) => e.entryId === selection.id);
       const pooledOut = inventory.routes.filter((r) => r.entryId === selection.id && !!r.relayPoolId);
       if (!rt && directOut.length === 0 && relayOut.length === 0 && pooledOut.length === 0) return null;
-      const name = nodeName(selection.id);
+      const name = nodeTitle(selection.id);
       const partnerLanding = dualLandingByEntry.get(selection.id);
       return {
         heading: `入口：${name}`,
@@ -873,7 +881,7 @@ export function RelayTopology({
         badgeTone: (partnerLanding ? "dual" : rt?.runtimeReady ? "good" : "muted") as "good" | "warning" | "bad" | "muted" | "dual",
         summary:
           directOut.length + relayOut.length + pooledOut.length === 0
-            ? `${name} 当前未配置转发线路，作为纯入口节点供客户端直连。${partnerLanding ? `同一台物理主机同时担任固定出口「${nodeName(partnerLanding)}」。` : ""}`
+            ? `${name} 当前未配置转发线路，作为纯入口节点供客户端直连。${partnerLanding ? `同一台物理主机同时担任固定出口「${nodeTitle(partnerLanding)}」。` : ""}`
             : `从 ${name} 进入，共配置 ${new Set([...directOut.map((e) => e.route.id), ...relayOut.map((e) => e.route.id), ...pooledOut.map((r) => r.id)]).size} 条转发线路（直连 ${directOut.length} · 固定中转 ${relayOut.length} · 池化 ${pooledOut.length}）。`,
         directRoutes: directOut,
         relayRoutes: relayOut,
@@ -890,7 +898,7 @@ export function RelayTopology({
       const relayThrough = topologyModel.legacyEdges.filter((e) => e.relayNodeId === selection.id);
       const pooledIn = topologyModel.allFullPaths.filter((p) => p.egressId === selection.id);
       if (!rt && directIn.length === 0 && relayIn.length === 0 && relayThrough.length === 0 && pooledIn.length === 0) return null;
-      const name = nodeName(selection.id);
+      const name = nodeTitle(selection.id);
       const partnerEntry = dualEntryByLanding.get(selection.id);
       const totalIn = directIn.length + relayIn.length + new Set(pooledIn.map((p) => p.route.id)).size;
       return {
@@ -900,7 +908,7 @@ export function RelayTopology({
         summary:
           totalIn === 0 && relayThrough.length === 0
             ? `${name} 当前为未绑线备选落地节点，运行状态：${formatRevisionReceipt(rt?.revision, rt?.appliedRevision, Boolean(rt?.runtimeReady))}。`
-            : `${name} 作为最终出口接收 ${directIn.length} 条直连转发、${relayIn.length} 条固定中转到达、${new Set(pooledIn.map((p) => p.route.id)).size} 条池化线路。${relayThrough.length > 0 ? `该主机同时担任固定中转（转发 ${relayThrough.length} 条至其他出口，点选中间中转枢纽可查看完整中转路径）。` : ""}${partnerEntry ? `同一台物理主机同时运行着入口角色「${nodeName(partnerEntry)}」。` : ""}`,
+            : `${name} 作为最终出口接收 ${directIn.length} 条直连转发、${relayIn.length} 条固定中转到达、${new Set(pooledIn.map((p) => p.route.id)).size} 条池化线路。${relayThrough.length > 0 ? `该主机同时担任固定中转（转发 ${relayThrough.length} 条至其他出口，点选中间中转枢纽可查看完整中转路径）。` : ""}${partnerEntry ? `同一台物理主机同时运行着入口角色「${nodeTitle(partnerEntry)}」。` : ""}`,
         directRoutes: directIn,
         relayRoutes: relayIn,
         pooledPaths: pooledIn,
@@ -915,7 +923,7 @@ export function RelayTopology({
       const relayThrough = topologyModel.legacyEdges.filter((e) => e.relayNodeId === rawRelayId);
       const directSelf = topologyModel.twoHopEdges.filter((e) => e.landingId === rawRelayId);
       if (!rt && relayThrough.length === 0 && directSelf.length === 0) return null;
-      const name = nodeName(rawRelayId);
+      const name = nodeTitle(rawRelayId);
       const destCount = new Set(relayThrough.map((e) => e.landingId)).size;
       return {
         heading: `固定中转枢纽：${name}`,
@@ -986,7 +994,7 @@ export function RelayTopology({
       const memberPaths = topologyModel.allFullPaths.filter(
         (p) => p.poolId === selection.poolId && p.relayNodeId === selection.nodeId,
       );
-      const name = nodeName(selection.nodeId);
+      const name = nodeTitle(selection.nodeId);
       return {
         heading: `池成员：${name}（属于 ${pool.name}）`,
         badge: member.drained ? "已排空" : member.nodeSuspended ? "节点暂停" : member.runtimeReady ? "成员就绪" : "成员未就绪",
@@ -1006,7 +1014,7 @@ export function RelayTopology({
       };
     }
     return null;
-  }, [allInventoryPools, dualEntryByLanding, dualLandingByEntry, inventory.routes, inventory.runtimes, nodeName, selection, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges]);
+  }, [allInventoryPools, dualEntryByLanding, dualLandingByEntry, inventory.routes, inventory.runtimes, nodeTitle, selection, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges]);
 
   // Execute Overview -> Topology focus transfer, falling back to topology <h2> if target is missing
   useEffect(() => {
@@ -1024,14 +1032,14 @@ export function RelayTopology({
     if (focusContent) return focusContent.summary;
     if (hovered?.kind === "entry") {
       const partner = dualLandingByEntry.get(hovered.id);
-      return `入口 ${nodeName(hovered.id)}${partner ? `（同主机双角色，兼作出口 ${nodeName(partner)}）` : ""}：点击可固定查看完整转发路线与状态。`;
+      return `入口 ${nodeTitle(hovered.id)}${partner ? `（同主机双角色，兼作出口 ${nodeTitle(partner)}）` : ""}：点击可固定查看完整转发路线与状态。`;
     }
     if (hovered?.kind === "landing") {
       const partner = dualEntryByLanding.get(hovered.id);
-      return `固定出口 ${nodeName(hovered.id)}${partner ? `（同主机双角色，兼作入口 ${nodeName(partner)}）` : ""}：点击可固定查看所有来源入口与状态。`;
+      return `固定出口 ${nodeTitle(hovered.id)}${partner ? `（同主机双角色，兼作入口 ${nodeTitle(partner)}）` : ""}：点击可固定查看所有来源入口与状态。`;
     }
     if (hovered?.kind === "legacy-relay") {
-      return `固定中转枢纽 ${nodeName(normalizeLegacyRelayId(hovered.id))}：点击可查看本机直出与经此中转的完整路径。`;
+      return `固定中转枢纽 ${nodeTitle(normalizeLegacyRelayId(hovered.id))}：点击可查看本机直出与经此中转的完整路径。`;
     }
     if (hovered?.kind === "pool") {
       const pool = allInventoryPools.find((p) => p.id === hovered.id);
@@ -1047,7 +1055,7 @@ export function RelayTopology({
       return `当前高亮 ${summary.directRouteCount} 条直连转发线路（不经三跳中转）。`;
     }
     if (filter === "dual") {
-      return `当前高亮同主机双角色节点：${summary.dualRoleHosts.map((h) => h.name).join("、")}（同一台物理主机同时承担入口与落地角色）。`;
+      return `当前高亮同主机双角色节点：${summary.dualRoleHosts.map((h) => nodeTitle(h.landingId, h.name)).join("、")}（同一台物理主机同时承担入口与落地角色）。`;
     }
     if (summary.totalRouteCount === 0) {
       return "当前尚未配置转发线路；已有节点列于下方，点击顶部「新增线路」即可创建第一条线路。";
@@ -1057,11 +1065,11 @@ export function RelayTopology({
     if (summary.fixedRelayRouteCount > 0) parts.push(`${summary.fixedRelayRouteCount} 条固定中转`);
     if (summary.pooledRouteCount > 0) parts.push(`${summary.pooledRouteCount} 条动态池化`);
     return `点击或悬停任意节点即可高亮其完整走向（从哪进 → 经过哪里 → 到哪出）。当前${parts.join("，")}。`;
-  }, [allInventoryPools, dualEntryByLanding, dualLandingByEntry, filter, focusContent, hovered, nodeName, summary]);
+  }, [allInventoryPools, dualEntryByLanding, dualLandingByEntry, filter, focusContent, hovered, nodeTitle, summary]);
 
   const dualHostsSubtitle =
     summary.dualRoleHosts.length > 0
-      ? ` · ${summary.dualRoleHosts.length} 台双角色（${summary.dualRoleHosts.map((h) => h.name).join("、")}）`
+      ? ` · ${summary.dualRoleHosts.length} 台双角色（${summary.dualRoleHosts.map((h) => nodeTitle(h.landingId, h.name)).join("、")}）`
       : "";
 
   const transitTotal = summary.fixedRelayRouteCount + summary.pooledRouteCount;
@@ -1217,7 +1225,7 @@ export function RelayTopology({
                   setSelection(null);
                 }}
               >
-                查看双角色主机（{summary.dualRoleHosts.map((h) => h.name).join("、")}）
+                查看双角色主机（{summary.dualRoleHosts.map((h) => nodeTitle(h.landingId, h.name)).join("、")}）
               </button>
             ) : null}
           </div>
@@ -1554,7 +1562,7 @@ export function RelayTopology({
                         }}
                         onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection({ kind: "entry", id: entry.entryId }))}
                       >
-                        <title>{entry.name}</title>
+                        <title>{nodeTitle(entry.entryId, entry.name)}</title>
                         <rect
                           x={entry.x}
                           y={entry.y}
@@ -1576,7 +1584,7 @@ export function RelayTopology({
                           clipPath={`url(#${clipId})`}
                           className="gl-corridor-node-title gl-topo-card-title"
                         >
-                          {truncateSvgText(entry.name, entry.width - (entry.rightLabel ? 106 : 38), 12.5)}
+                          {truncateSvgText(nodeTitle(entry.entryId, entry.name), entry.width - (entry.rightLabel ? 106 : 38), 12.5)}
                         </text>
                         {entry.sublabel ? (
                           <text x={entry.x + 26} y={entry.y + 33} className="gl-corridor-node-sub">
@@ -1642,9 +1650,10 @@ export function RelayTopology({
                     const isDraggingHub = !isPool && activeDrag?.sourceKind === "legacy-relay" && activeDrag.nodeId === hub.id;
                     const hubHandleX = hub.x + hub.width - 30;
                     const hubHandleY = hub.y + 14;
+                    const hubDisplayName = isPool ? hub.name : nodeTitle(hub.id, hub.name);
                     const hubInnerBody = (
                       <>
-                        <title>{hub.name}</title>
+                        <title>{hubDisplayName}</title>
                         <rect
                           x={hub.x}
                           y={hub.y}
@@ -1703,7 +1712,7 @@ export function RelayTopology({
                           clipPath={`url(#${clipId})`}
                           className="gl-corridor-hub-title gl-topo-card-title"
                         >
-                          {truncateSvgText(hub.name, hub.width - (hubDraggable ? 54 : 28), 15)}
+                          {truncateSvgText(hubDisplayName, hub.width - (hubDraggable ? 54 : 28), 15)}
                         </text>
                         <text x={hub.x + 14} y={hub.y + 82} className="gl-corridor-node-sub">
                           {truncateSvgText(hub.subtitle, hub.width - 28, 11.5)}
@@ -1861,6 +1870,7 @@ export function RelayTopology({
                             selection?.kind === "member" &&
                             selection.poolId === m.poolId &&
                             selection.nodeId === m.nodeId;
+                          const memberDisplayName = nodeTitle(m.nodeId, m.name);
                           return (
                             <g
                               key={`${m.poolId}:${m.nodeId}`}
@@ -1881,11 +1891,11 @@ export function RelayTopology({
                                 )
                               }
                             >
-                              <title>{`#${m.order} ${m.name} · ${m.statusLabel}`}</title>
+                              <title>{`#${m.order} ${memberDisplayName} · ${m.statusLabel}`}</title>
                               <rect x={m.x} y={m.y} width={m.width} height={m.height} rx={7} className="gl-corridor-member-box" />
                               <circle cx={m.x + 12} cy={m.y + m.height / 2} r={3.5} className="gl-corridor-status-dot" data-tone={m.tone} />
                               <text x={m.x + 22} y={m.y + 17} className="gl-corridor-member-name">
-                                #{m.order} {truncateSvgText(m.name, m.width - 104, 11.5)}
+                                #{m.order} {truncateSvgText(memberDisplayName, m.width - 104, 11.5)}
                               </text>
                               <text x={m.x + m.width - 10} y={m.y + 17} textAnchor="end" className="gl-corridor-member-status" data-tone={m.tone}>
                                 {m.statusLabel}
@@ -1913,6 +1923,7 @@ export function RelayTopology({
                       exitDraggable && activeDrag?.sourceKind === "landing" && activeDrag.nodeId === ex.landingId;
                     const exitHandleX = ex.x + ex.width - 28;
                     const exitHandleY = ex.y + 8;
+                    const exitDisplayName = ex.sameHostDirectOut ? ex.name : nodeTitle(ex.landingId, ex.name);
                     return (
                       <g
                         key={ex.key}
@@ -1938,7 +1949,7 @@ export function RelayTopology({
                         }}
                         onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection({ kind: "landing", id: ex.landingId }))}
                       >
-                        <title>{ex.sameHostDirectOut ? `${nodeName(ex.landingId)}（本机直出）` : ex.name}</title>
+                        <title>{ex.sameHostDirectOut ? `${nodeTitle(ex.landingId)}（本机直出）` : exitDisplayName}</title>
                         <rect
                           x={ex.x}
                           y={ex.y}
@@ -1982,7 +1993,7 @@ export function RelayTopology({
                           clipPath={`url(#${clipId})`}
                           className="gl-corridor-exit-title gl-topo-card-title"
                         >
-                          {truncateSvgText(ex.name, ex.width - (exitDraggable ? 48 : 24), 14)}
+                          {truncateSvgText(exitDisplayName, ex.width - (exitDraggable ? 48 : 24), 14)}
                         </text>
                         <text x={ex.x + 12} y={ex.y + 69} className="gl-corridor-node-sub">
                           {truncateSvgText(ex.subtitle, ex.width - 24, 11)}
@@ -2099,7 +2110,7 @@ export function RelayTopology({
                         onClick={() => toggleSelection({ kind: "entry", id: entry.id })}
                       >
                         <span className="gl-corridor-dot" data-tone={entry.suspended ? "warning" : entry.ready ? "good" : "muted"} />
-                        <span>{entry.name}</span>
+                        <span><NodeLabel name={entry.name} regionCode={regions?.get(entry.id)} /></span>
                         <span className="gl-corridor-dock-tag">
                           {entry.dualLandingId ? "同主机双角色 ↗ 出口" : entry.ready ? "入口就绪" : "未就绪"}
                         </span>
@@ -2138,7 +2149,7 @@ export function RelayTopology({
                         onClick={() => toggleSelection({ kind: "landing", id: landing.id })}
                       >
                         <span className="gl-corridor-dot" data-tone={landing.suspended ? "warning" : landing.ready ? "good" : "muted"} />
-                        <span>{landing.name}</span>
+                        <span><NodeLabel name={landing.name} regionCode={regions?.get(landing.id)} /></span>
                         <span className="gl-corridor-dock-tag">
                           {landing.dualEntryId ? "同主机双角色" : landing.ready ? "备选就绪" : "未就绪"}
                         </span>
@@ -2235,7 +2246,8 @@ export function RelayTopology({
                   return (
                     <li key={edge.id}>
                       <span>
-                        <strong>{nodeName(edge.entryId)}</strong> → <strong>{nodeName(edge.landingId)}</strong>
+                        <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={regions?.get(edge.entryId)} /></strong> →{" "}
+                        <strong><NodeLabel name={nodeName(edge.landingId)} regionCode={regions?.get(edge.landingId)} /></strong>
                         {edge.isIpv4Split ? "（IPv4 分流）" : ""}
                         {inventory.accounts.length > 1 ? ` · ${accountName(edge.route.accountId)} · #${edge.route.id}` : ""}
                       </span>
@@ -2276,8 +2288,9 @@ export function RelayTopology({
                   return (
                     <li key={edge.id}>
                       <span>
-                        <strong>{nodeName(edge.entryId)}</strong> → {nodeName(edge.relayNodeId)} →{" "}
-                        <strong>{nodeName(edge.landingId)}</strong>
+                        <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={regions?.get(edge.entryId)} /></strong> →{" "}
+                        <NodeLabel name={nodeName(edge.relayNodeId)} regionCode={regions?.get(edge.relayNodeId)} /> →{" "}
+                        <strong><NodeLabel name={nodeName(edge.landingId)} regionCode={regions?.get(edge.landingId)} /></strong>
                         {inventory.accounts.length > 1 ? ` · ${accountName(edge.route.accountId)} · #${edge.route.id}` : ""}
                       </span>
                       <span className="gl-status" data-tone={tone}>
@@ -2299,8 +2312,9 @@ export function RelayTopology({
                   return (
                     <li key={path.id}>
                       <span>
-                        <strong>{nodeName(path.entryId)}</strong> → #{path.memberOrder} {nodeName(path.relayNodeId)} →{" "}
-                        <strong>{nodeName(path.egressId)}</strong>
+                        <strong><NodeLabel name={nodeName(path.entryId)} regionCode={regions?.get(path.entryId)} /></strong> → #{path.memberOrder}{" "}
+                        <NodeLabel name={nodeName(path.relayNodeId)} regionCode={regions?.get(path.relayNodeId)} /> →{" "}
+                        <strong><NodeLabel name={nodeName(path.egressId)} regionCode={regions?.get(path.egressId)} /></strong>
                       </span>
                       <span className="gl-status" data-tone={st.tone}>
                         {st.text}

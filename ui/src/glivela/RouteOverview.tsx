@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { ArrowRight, ChevronDown, ChevronUp, List, Network, Plus, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { RouteLatency } from "./RouteLatency";
+import { NodeLabel } from "./NodeLabel";
+import { formatNodeWithFlag } from "./control-format";
 import type { Inventory } from "./control-types";
 import { accountDisplayLabel } from "./route-delivery";
 import {
@@ -167,18 +169,23 @@ function configuredPoolMemberBadge(
 
 const MAX_COLLAPSED_DESTINATIONS = 3;
 
-function formatBoundedDestinationList(items: ReadonlyArray<{ name: string; count: number }>): string {
+function formatBoundedDestinationList(
+  items: ReadonlyArray<{ landingId?: string; name: string; count: number }>,
+  regions?: Map<string, string>,
+): string {
   if (items.length === 0) return "";
-  const shown = items.slice(0, MAX_COLLAPSED_DESTINATIONS).map((d) => `${d.name} ${d.count} 条`);
+  const shown = items
+    .slice(0, MAX_COLLAPSED_DESTINATIONS)
+    .map((d) => `${formatNodeWithFlag(d.name, d.landingId ? regions?.get(d.landingId) : undefined)} ${d.count} 条`);
   if (items.length > MAX_COLLAPSED_DESTINATIONS) {
     return `${shown.join("、")} 等 ${items.length} 个出口`;
   }
   return shown.join("、");
 }
 
-function configuredPoolPathLine(pool: RouteOverviewConfiguredPool): string | null {
+function configuredPoolPathLine(pool: RouteOverviewConfiguredPool, regions?: Map<string, string>): string | null {
   if (pool.switchedRouteCount > 0 && pool.activeGroup) {
-    const destText = formatBoundedDestinationList(pool.destinations);
+    const destText = formatBoundedDestinationList(pool.destinations, regions);
     const hasCandidates = pool.admittedRelayNames.length > 0;
     const prefix = hasCandidates ? "已接入路径" : "已绑定路径";
     const relayText = hasCandidates ? "本池可选中转" : "本池（暂无可用中转）";
@@ -187,7 +194,8 @@ function configuredPoolPathLine(pool: RouteOverviewConfiguredPool): string | nul
   if (pool.pendingCutoverCount > 0) {
     const pendingEntryCount = new Set(pool.pendingCutoverEdges.map((edge) => edge.entryId)).size;
     const destText = formatBoundedDestinationList(
-      pool.pendingDestinations.map((dest) => ({ name: dest.name, count: dest.edges.length })),
+      pool.pendingDestinations.map((dest) => ({ landingId: dest.landingId, name: dest.name, count: dest.edges.length })),
+      regions,
     );
     return `待切换线路（尚未接入此池）：${pendingEntryCount} 个入口 → 原固定中转 → ${destText}`;
   }
@@ -507,6 +515,7 @@ function legacyGroupHeadline(group: RouteOverviewLegacyGroup): { text: string; t
 export function RouteOverview({
   inventory,
   names,
+  regions,
   latencies,
   now,
   latencyFailed,
@@ -519,6 +528,7 @@ export function RouteOverview({
 }: {
   inventory: Inventory;
   names: Map<string, string>;
+  regions?: Map<string, string>;
   latencies: Map<string, RouteLatency>;
   now: number;
   latencyFailed: boolean;
@@ -533,6 +543,7 @@ export function RouteOverview({
   const [onlyAttention, setOnlyAttention] = useState(false);
 
   const nodeName = (id: string) => names.get(id) ?? id;
+  const nodeLabelText = (id: string, fallbackName?: string) => formatNodeWithFlag(fallbackName ?? nodeName(id), regions?.get(id));
   const accountName = (id: string) => accountDisplayLabel(inventory.accounts, id);
 
   const model = useMemo(
@@ -624,7 +635,7 @@ export function RouteOverview({
             {overview.configuredPools.map((pool) => {
               const expanded = expandedId === pool.id;
               const summary = configuredPoolSummary(pool);
-              const pathLine = configuredPoolPathLine(pool);
+              const pathLine = configuredPoolPathLine(pool, regions);
               const nextStep = configuredPoolNextStep(pool);
               const factReasons = summary.showFactBox ? configuredPoolFactReasons(pool) : [];
               const rawPool = pool.poolNode.pool;
@@ -696,18 +707,28 @@ export function RouteOverview({
                             {pool.activeGroup.routes.map((item) => {
                               const st = pooledRouteStatus(item);
                               const qualifier = routeQualifier(item.route);
+                              const admittedRelayLabels = (() => {
+                                const seen = new Set<string>();
+                                const out: string[] = [];
+                                for (const path of item.admittedPaths) {
+                                  if (seen.has(path.relayNodeId)) continue;
+                                  seen.add(path.relayNodeId);
+                                  out.push(nodeLabelText(path.relayNodeId));
+                                }
+                                return out.length > 0 ? out : item.admittedRelayNames;
+                              })();
                               return (
                                 <li key={item.route.id} className="gl-overview-route-row">
                                   <div className="gl-overview-route-name">
-                                    <strong>{item.entryName}</strong>
+                                    <strong><NodeLabel name={item.entryName} regionCode={regions?.get(item.entryId)} /></strong>
                                     <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
                                     <span>
-                                      {item.admittedRelayNames.length > 0
-                                        ? `候选：${item.admittedRelayNames.join(" / ")}`
+                                      {admittedRelayLabels.length > 0
+                                        ? `候选：${admittedRelayLabels.join(" / ")}`
                                         : "无可用中转候选"}
                                     </span>
                                     <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                                    <span>{item.landingName}</span>
+                                    <span><NodeLabel name={item.landingName} regionCode={regions?.get(item.landingId)} /></span>
                                     {qualifier ? <small>{qualifier}</small> : null}
                                   </div>
                                   <div className="gl-overview-route-metric">
@@ -732,7 +753,7 @@ export function RouteOverview({
                             {pool.pendingDestinations.map((dest) => (
                               <div key={dest.landingId} className="gl-overview-legacy-bucket">
                                 <h5>
-                                  去往 {dest.name}（{dest.edges.length} 条）
+                                  去往 <NodeLabel name={dest.name} regionCode={regions?.get(dest.landingId)} />（{dest.edges.length} 条）
                                 </h5>
                                 <ul className="gl-overview-route-list">
                                   {dest.edges.map((edge) => {
@@ -741,11 +762,11 @@ export function RouteOverview({
                                     return (
                                       <li key={edge.id} className="gl-overview-route-row">
                                         <div className="gl-overview-route-name">
-                                          <strong>{nodeName(edge.entryId)}</strong>
+                                          <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={regions?.get(edge.entryId)} /></strong>
                                           <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                                          <span>原中转 {nodeName(edge.relayNodeId)}</span>
+                                          <span>原中转 <NodeLabel name={nodeName(edge.relayNodeId)} regionCode={regions?.get(edge.relayNodeId)} /></span>
                                           <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                                          <span>{dest.name}</span>
+                                          <span><NodeLabel name={dest.name} regionCode={regions?.get(dest.landingId)} /></span>
                                           <small>未接入此池</small>
                                           {qualifier ? <small>{qualifier}</small> : null}
                                         </div>
@@ -781,7 +802,7 @@ export function RouteOverview({
                                 <li key={item.slot.nodeId} className="gl-overview-member-row">
                                   <div className="gl-overview-route-name">
                                     <strong>
-                                      #{item.slot.order} {item.slot.name}
+                                      #{item.slot.order} <NodeLabel name={item.slot.name} regionCode={regions?.get(item.slot.nodeId)} />
                                     </strong>
                                   </div>
                                   <span className="gl-status" data-tone={badge.tone}>
@@ -833,7 +854,7 @@ export function RouteOverview({
                                   .join(", ");
                                 return (
                                   <li key={item.slot.nodeId}>
-                                    #{item.slot.order} {item.slot.name}：入站 {ingress} · 出站 {egress}
+                                    #{item.slot.order} {nodeLabelText(item.slot.nodeId, item.slot.name)}：入站 {ingress} · 出站 {egress}
                                     {rawFlags ? `（${rawFlags}）` : ""}
                                   </li>
                                 );
@@ -980,13 +1001,14 @@ export function RouteOverview({
                 : hasSplit
                   ? `${group.edges.length} 条路径`
                   : `${group.edges.length} 条`;
+              const landingDisplay = nodeLabelText(group.landingId, group.landingName);
               const pathCopy = allSplit
                 ? group.entryCount === 1
-                  ? `${nodeName(group.edges[0].entryId)} IPv4 分流至 ${group.landingName}`
-                  : `${group.entryCount} 个入口 IPv4 分流至 ${group.landingName}`
+                  ? `${nodeLabelText(group.edges[0].entryId)} IPv4 分流至 ${landingDisplay}`
+                  : `${group.entryCount} 个入口 IPv4 分流至 ${landingDisplay}`
                 : group.entryCount === 1
-                  ? `${nodeName(group.edges[0].entryId)} 直达 ${group.landingName}${hasSplit ? `（含 ${group.splitEdgeCount} 条 IPv4 分流）` : ""}`
-                  : `${group.entryCount} 个入口直达 ${group.landingName}${hasSplit ? `（含 ${group.splitEdgeCount} 条 IPv4 分流）` : ""}`;
+                  ? `${nodeLabelText(group.edges[0].entryId)} 直达 ${landingDisplay}${hasSplit ? `（含 ${group.splitEdgeCount} 条 IPv4 分流）` : ""}`
+                  : `${group.entryCount} 个入口直达 ${landingDisplay}${hasSplit ? `（含 ${group.splitEdgeCount} 条 IPv4 分流）` : ""}`;
               return (
                 <article
                   key={group.id}
@@ -1002,7 +1024,7 @@ export function RouteOverview({
                   >
                     <div className="gl-overview-card-top">
                       <div className="gl-overview-card-title-row">
-                        <h3>{group.landingName}</h3>
+                        <h3><NodeLabel name={group.landingName} regionCode={regions?.get(group.landingId)} /></h3>
                         <span className="gl-overview-kind-badge" data-kind="direct">
                           {allSplit ? "IPv4 分流出口" : "直连出口"}
                         </span>
@@ -1034,9 +1056,9 @@ export function RouteOverview({
                           return (
                             <li key={edge.id} className="gl-overview-route-row">
                               <div className="gl-overview-route-name">
-                                <strong>{nodeName(edge.entryId)}</strong>
+                                <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={regions?.get(edge.entryId)} /></strong>
                                 <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                                <span>{group.landingName}</span>
+                                <span><NodeLabel name={group.landingName} regionCode={regions?.get(group.landingId)} /></span>
                                 {qualifier ? <small>{qualifier}</small> : null}
                               </div>
                               <div className="gl-overview-route-metric">
@@ -1086,7 +1108,7 @@ export function RouteOverview({
                 >
                   <div className="gl-overview-card-top">
                     <div className="gl-overview-card-title-row">
-                      <h3>经 {group.relayName} 中转</h3>
+                      <h3>经 <NodeLabel name={group.relayName} regionCode={regions?.get(group.relayNodeId)} /> 中转</h3>
                       <span className="gl-overview-kind-badge" data-kind="legacy">
                         固定中转
                       </span>
@@ -1098,13 +1120,13 @@ export function RouteOverview({
                   </div>
 
                   <p className="gl-overview-card-path">
-                    {group.entryCount} 个入口经 {group.relayName} 转发至以下固定出口：
+                    {group.entryCount} 个入口经 <NodeLabel name={group.relayName} regionCode={regions?.get(group.relayNodeId)} /> 转发至以下固定出口：
                   </p>
 
                   <div className="gl-overview-dest-chips" aria-label="去往固定出口分布">
                     {group.destinations.map((dest) => (
                       <span key={dest.landingId} className="gl-overview-dest-chip">
-                        {dest.name} <strong>{dest.edges.length} 条</strong>
+                        <NodeLabel name={dest.name} regionCode={regions?.get(dest.landingId)} /> <strong>{dest.edges.length} 条</strong>
                       </span>
                     ))}
                   </div>
@@ -1142,7 +1164,7 @@ export function RouteOverview({
                       {group.destinations.map((dest) => (
                         <div key={dest.landingId} className="gl-overview-legacy-bucket">
                           <h4>
-                            去往 {dest.name}（{dest.edges.length} 条）
+                            去往 <NodeLabel name={dest.name} regionCode={regions?.get(dest.landingId)} />（{dest.edges.length} 条）
                           </h4>
                           <ul className="gl-overview-route-list">
                             {dest.edges.map((edge) => {
@@ -1151,11 +1173,11 @@ export function RouteOverview({
                               return (
                                 <li key={edge.id} className="gl-overview-route-row">
                                   <div className="gl-overview-route-name">
-                                    <strong>{nodeName(edge.entryId)}</strong>
+                                    <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={regions?.get(edge.entryId)} /></strong>
                                     <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                                    <span>原中转 {group.relayName}</span>
+                                    <span>原中转 <NodeLabel name={group.relayName} regionCode={regions?.get(group.relayNodeId)} /></span>
                                     <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                                    <span>{dest.name}</span>
+                                    <span><NodeLabel name={dest.name} regionCode={regions?.get(dest.landingId)} /></span>
                                     {qualifier ? <small>{qualifier}</small> : null}
                                   </div>
                                   <div className="gl-overview-route-metric">

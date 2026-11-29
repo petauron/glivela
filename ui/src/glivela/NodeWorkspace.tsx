@@ -4,16 +4,18 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectControl } from "@/components/SelectControl";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { siteRegionCode } from "@/lib/regions";
 import { AssessmentBadge } from "@/views/IPAssessment";
 import { NetworkCell, type NetworkControl } from "./NetworkOptimization";
 import { NodeEgress } from "./NodeEgress";
-import { isSuspensionActive, reported } from "./control-format";
+import { NodeLabel } from "./NodeLabel";
+import { formatNodeWithFlag, isSuspensionActive, nodeRegionSearchText, reported } from "./control-format";
 import { QualityRecordDetails, UnlockSummary, type QualityControl } from "./IPQuality";
 import { qualityHistory, qualityStates, serviceResult, unlockSummary, type QualityRecord } from "./quality-model";
 import type { Inventory, Runtime } from "./control-types";
 
 const columns = 5;
-type Props = { now?: number; onEgressSaved: () => Promise<void>; inventory: Inventory; names: Map<string, string>; agents?: {id:string; name:string}[]; onBind?: (nodeId:string, expectedAgentId:string, agentId:string)=>Promise<boolean>; quality: QualityControl; network: NetworkControl; disabled: boolean; onNetwork: (id: string) => void; onPause: (id: string) => void; onRetire: (id: string) => void; onRetireReturnedEntry?: (id: string, confirmation: string, confirmHostReturned: boolean) => Promise<boolean>; onRetireLanding?: (id: string, confirmation: string, confirmHostReturned: boolean) => Promise<boolean> };
+type Props = { now?: number; onEgressSaved: () => Promise<void>; inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; agents?: {id:string; name:string; siteId?:string}[]; sites?: {id:string; name:string}[]; onBind?: (nodeId:string, expectedAgentId:string, agentId:string)=>Promise<boolean>; quality: QualityControl; network: NetworkControl; disabled: boolean; onNetwork: (id: string) => void; onPause: (id: string) => void; onRetire: (id: string) => void; onRetireReturnedEntry?: (id: string, confirmation: string, confirmHostReturned: boolean) => Promise<boolean>; onRetireLanding?: (id: string, confirmation: string, confirmHostReturned: boolean) => Promise<boolean> };
 type OverviewNode = { id: string; runtimes: Runtime[]; records: QualityRecord[] };
 const rolesLabel = (nodes: Runtime[]) => nodes.length > 1 ? "线路＋落地" : nodes[0]?.role === "entry" ? "线路机" : "落地机";
 const range = (values: number[]) => Math.min(...values) === Math.max(...values) ? String(Math.min(...values)) : `${Math.min(...values)}–${Math.max(...values)}`;
@@ -45,10 +47,11 @@ export function NodeWorkspace(props: Props) {
     return { id, runtimes, records: records.sort((a, b) => Number(a.address.includes(":")) - Number(b.address.includes(":")) || a.address.localeCompare(b.address)) };
   });
   const nameFor = (node: OverviewNode) => names.get(node.id) ?? names.get(node.runtimes[0].id) ?? node.id;
+  const regionFor = (node: OverviewNode) => props.regions?.get(node.id) ?? props.regions?.get(node.runtimes[0].id);
   const ready = (node: Runtime) => node.runtimeReady && !isSuspensionActive(inventory.availability?.nodes[node.id], now);
   const matching = rows.filter(node => {
     if (role !== "all" && !node.runtimes.some(runtime => runtime.role === role)) return false;
-    if (search && !`${nameFor(node)} ${node.records.map(record => record.address).join(" ")}`.toLocaleLowerCase().includes(search)) return false;
+    if (search && !`${nameFor(node)} ${nodeRegionSearchText(regionFor(node))} ${node.records.map(record => record.address).join(" ")}`.toLocaleLowerCase().includes(search)) return false;
     if (purpose === "all") return true;
     return node.records.some(record => {
       if (!record.target || !node.runtimes.some(runtime => runtime.id === record.target?.runtimeId && ready(runtime)) || !record.check?.report || qualityHistory(record)) return false;
@@ -83,18 +86,19 @@ export function NodeWorkspace(props: Props) {
       <TableBody>{["entry", "landing"].map(group => {
         const groupRows = matching.filter(node => (role === "landing" || !node.runtimes.some(runtime => runtime.role === "entry") ? "landing" : "entry") === group);
         if (!groupRows.length) return null;
-        return <Fragment key={group}><TableRow className="glivela-node-group"><TableCell colSpan={columns}>{group === "entry" ? "线路机" : "落地机"} · {groupRows.length} 个节点</TableCell></TableRow>{groupRows.map(node => <NodeRow key={node.id} {...props} now={now} node={node} name={nameFor(node)}/>)}</Fragment>;
+        return <Fragment key={group}><TableRow className="glivela-node-group"><TableCell colSpan={columns}>{group === "entry" ? "线路机" : "落地机"} · {groupRows.length} 个节点</TableCell></TableRow>{groupRows.map(node => <NodeRow key={node.id} {...props} now={now} node={node} name={nameFor(node)} regionCode={regionFor(node)}/>)}</Fragment>;
       })}{!matching.length ? <TableRow><TableCell colSpan={columns} className="gl-overview-empty">没有匹配的节点<Button variant="ghost" onClick={reset}>清除筛选</Button></TableCell></TableRow> : null}</TableBody>
     </Table></div>
     <footer className="gl-list-footer">共 {rows.length} 个节点 · {inventory.runtimes.length} 个角色实例 · 当前显示 {matching.length} 个节点{!quality.results ? quality.error ? " · 质量记录读取失败" : " · 质量记录读取中…" : ""}</footer>
   </div>;
 }
 
-function NodeRow({ node, name, inventory, quality, agents = [], onBind, now = Date.now(), ...props }: Props & { node: OverviewNode; name: string }) {
+function NodeRow({ node, name, regionCode, inventory, quality, agents = [], sites = [], onBind, now = Date.now(), ...props }: Props & { node: OverviewNode; name: string; regionCode?: string }) {
   const [open, setOpen] = useState(false);
   const binding = inventory.nodes.find(item => item.id === node.id);
   const [selectedAgent, setSelectedAgent] = useState(binding?.centerAgentId ?? "");
   const detailId = useId();
+  const siteRegions = new Map(sites.map(site => [site.id, siteRegionCode(site)]));
   const summary = qualitySummary(node.records);
   const unlocks = summary.reports.map(record => unlockSummary(record.check?.report));
   const allUnlocked = unlocks.length > 0 && unlocks.every(result => result.count === result.total);
@@ -106,15 +110,15 @@ function NodeRow({ node, name, inventory, quality, agents = [], onBind, now = Da
   const toggle = () => setOpen(value => !value);
   return <>
     <TableRow data-node-id={node.id} data-state={open ? "selected" : undefined}>
-      <TableCell><button type="button" className="gl-node-name" aria-label={`查看 ${name} 详情`} aria-expanded={open} aria-controls={detailId} onClick={toggle}><span><strong>{name}</strong><small>{rolesLabel(node.runtimes)} · {summary.total ? `${summary.total} 个当前出口` : "暂无当前出口记录"}</small></span></button></TableCell>
+      <TableCell><button type="button" className="gl-node-name" aria-label={`查看 ${name} 详情`} aria-expanded={open} aria-controls={detailId} onClick={toggle}><span><strong><NodeLabel name={name} regionCode={regionCode}/></strong><small>{rolesLabel(node.runtimes)} · {summary.total ? `${summary.total} 个当前出口` : "暂无当前出口记录"}</small></span></button></TableCell>
       <TableCell><button type="button" className="gl-overview-score" aria-label={`${name} · 查看 IP 评分说明`} aria-expanded={open} aria-controls={detailId} onClick={toggle}><span className="glivela-quality-score">{!quality.results ? <span className="gl-secondary">{quality.error ? "读取失败" : "读取中…"}</span> : summary.reports.length === 1 ? <AssessmentBadge language="zh-CN" assessment={summary.reports[0].check?.assessment}/> : <strong className="gl-overview-score-range">{summary.scores.length ? range(summary.scores) : "待检测"}</strong>}</span><span className="glivela-quality-meta gl-secondary">{summary.history ? `历史 · ${summary.reports.length} 份报告` : summary.total ? `${summary.scores.length}/${summary.total} 个出口已评分` : "暂无当前评分"}</span></button></TableCell>
       <TableCell><button type="button" className="gl-overview-score" aria-label={`${name} · 查看解锁详情`} aria-expanded={open} aria-controls={detailId} onClick={toggle}><span className="gl-unlock-summary" data-tone={!summary.history && summary.current.length === summary.total && allUnlocked ? "good" : "muted"}><Icon aria-hidden="true"/>{summary.history ? "历史 · " : ""}{unlocks.length ? `${range(unlocks.map(result => result.count))}/${unlocks[0].total} 已解锁` : "暂无确认结果"}</span><span className="glivela-quality-meta gl-secondary">{summary.history ? "当前结果待确认" : summary.total ? `${summary.current.length}/${summary.total} 个当前出口有报告` : "暂无当前报告"}</span></button></TableCell>
       <TableCell><span className="gl-status" data-tone={tone}>{state}</span>{node.runtimes.length > 1 ? <small className="gl-overview-reported gl-secondary">{node.runtimes.length} 个角色分别核验</small> : <small className="gl-overview-reported gl-secondary"><time dateTime={node.runtimes[0].reportedAt} title={node.runtimes[0].reportedAt}>{reported(node.runtimes[0].reportedAt)}</time></small>}</TableCell>
       <TableCell><button type="button" className="gl-icon-button" aria-label={`${open ? "收起" : "展开"} ${name} 详情`} aria-expanded={open} aria-controls={detailId} onClick={toggle}>{open ? <ChevronDown/> : <ChevronRight/>}</button></TableCell>
     </TableRow>
     {open ? <TableRow className="gl-overview-expanded"><TableCell colSpan={columns}><div id={detailId} className="gl-overview-detail" role="region" aria-label={`${name} 详情`}>
-      <header><div><h2>{name}</h2><p className="gl-secondary">{rolesLabel(node.runtimes)}{node.runtimes.length > 1 ? " · 同机入口与落地分别显示应用状态" : ""}</p></div><Button variant="ghost" onClick={() => setOpen(false)}>收起详情</Button></header>
-      {binding && agents.length > 0 && onBind ? <section className="gl-overview-runtime"><h3>关联 Vastora 主机</h3><p className="gl-secondary">选择实际对应的主机；关联后使用主机当前名称，仅影响面板显示。</p>{binding.centerAgentId && !agents.some(agent=>agent.id===binding.centerAgentId) ? <p role="status">已关联的主机不存在或不可见，请核对后重新选择。</p> : null}<SelectControl aria-label={`${name} 关联的 Vastora 主机`} value={selectedAgent || "unbound"} onValueChange={value => setSelectedAgent(value === "unbound" ? "" : value)} options={[{value:"unbound",label:"未关联"},...(selectedAgent && !agents.some(agent=>agent.id===selectedAgent)?[{value:selectedAgent,label:"已关联主机不可见",disabled:true}]:[]),...agents.map(agent=>({value:agent.id,label:agent.name}))]}/><Button variant="outline" disabled={props.disabled || selectedAgent === (binding.centerAgentId ?? "")} onClick={()=>void onBind(node.id,binding.centerAgentId ?? "",selectedAgent)}>保存关联</Button></section> : null}
+      <header><div><h2><NodeLabel name={name} regionCode={regionCode}/></h2><p className="gl-secondary">{rolesLabel(node.runtimes)}{node.runtimes.length > 1 ? " · 同机入口与落地分别显示应用状态" : ""}</p></div><Button variant="ghost" onClick={() => setOpen(false)}>收起详情</Button></header>
+      {binding && agents.length > 0 && onBind ? <section className="gl-overview-runtime"><h3>关联 Vastora 主机</h3><p className="gl-secondary">选择实际对应的主机；关联后使用主机当前名称，仅影响面板显示。</p>{binding.centerAgentId && !agents.some(agent=>agent.id===binding.centerAgentId) ? <p role="status">已关联的主机不存在或不可见，请核对后重新选择。</p> : null}<SelectControl aria-label={`${name} 关联的 Vastora 主机`} value={selectedAgent || "unbound"} onValueChange={value => setSelectedAgent(value === "unbound" ? "" : value)} options={[{value:"unbound",label:"未关联"},...(selectedAgent && !agents.some(agent=>agent.id===selectedAgent)?[{value:selectedAgent,label:"已关联主机不可见",disabled:true}]:[]),...agents.map(agent=>({value:agent.id,label:formatNodeWithFlag(agent.name, agent.siteId ? siteRegions.get(agent.siteId) : undefined)}))]}/><Button variant="outline" disabled={props.disabled || selectedAgent === (binding.centerAgentId ?? "")} onClick={()=>void onBind(node.id,binding.centerAgentId ?? "",selectedAgent)}>保存关联</Button></section> : null}
       <section className="gl-overview-exits"><h3>出口质量与解锁</h3>{node.records.length ? node.records.map(record => <details key={`${record.nodeId}/${record.address}`} className="gl-overview-exit"><summary><span className="gl-quality-identity"><strong>{record.address.includes(":") ? "IPv6" : "IPv4"} · {record.address}</strong><span className="gl-secondary">{record.check ? qualityStates[record.check.state] ?? "待确认" : "尚未检测"}{record.check?.checkedAt ? ` · ${new Date(record.check.checkedAt).toLocaleString("zh-CN")}` : ""}</span></span><AssessmentBadge language="zh-CN" assessment={record.check?.assessment}/><UnlockSummary record={record}/></summary><QualityRecordDetails record={record} control={quality}/></details>) : <p className="gl-secondary">当前节点暂无可匹配的出口检测记录，不推测评分和解锁状态。</p>}</section>
       {node.runtimes.map(runtime => <RuntimeDetails key={runtime.id} node={runtime} inventory={inventory} {...props} now={now}/>)}
     </div></TableCell></TableRow> : null}

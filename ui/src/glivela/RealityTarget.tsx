@@ -4,12 +4,13 @@ import { Input } from "@/components/ui/input";
 import { SelectControl } from "@/components/SelectControl";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { useControlRequest } from "./ControlAccess";
+import { formatNodeWithFlag } from "./control-format";
 
 type Endpoint = { entryId: string; name: string; retired: boolean };
 type Change = { initialRepair?: { evidenceSha256: string; verifiedAt: string }; target: string; targetIp: string; serverName: string; state: string; changedAt: string; revertedAt?: string; reason?: string };
 type View = { repairInitial: boolean; certificateId: string; configSha256: string; previewLink?: string; previewMihomo?: string; entryId: string; revision: string; target: string; serverNames: string[]; state: string; runtimeReady: boolean; history: Change[] };
 
-export function RealityTarget({ endpoints, names, disabled }: { endpoints: Endpoint[]; names: Map<string, string>; disabled: boolean }) {
+export function RealityTarget({ endpoints, names, regions, disabled }: { endpoints: Endpoint[]; names: Map<string, string>; regions?: Map<string, string>; disabled: boolean }) {
  const fieldID=useId();
  const manage=useControlRequest();
  const [entry,setEntry]=useState("");
@@ -42,7 +43,7 @@ export function RealityTarget({ endpoints, names, disabled }: { endpoints: Endpo
  };
  return <details open className="gl-settings-section"><summary className="cursor-pointer">REALITY 目标与 SNI</summary>
   <p className="my-3 text-sm text-muted-foreground">修改会让该入口短暂重连。保留账户、订阅身份、密钥和流量计数；待验收期间，该入口及其组合暂不进入新订阅，已缓存订阅请及时刷新。</p>
-  <FieldGroup><Field><FieldLabel htmlFor={fieldID}>入口</FieldLabel><SelectControl id={fieldID} aria-label="入口" disabled={disabled||busy} value={entry} onValueChange={value=>{setEntry(value);setView(undefined);setChecked(false);setError("");}} placeholder="请选择" options={endpoints.filter(e=>!e.retired).map(e=>({value:e.entryId,label:names.get(e.entryId) ?? e.entryId}))}/></Field>
+  <FieldGroup><Field><FieldLabel htmlFor={fieldID}>入口</FieldLabel><SelectControl id={fieldID} aria-label="入口" disabled={disabled||busy} value={entry} onValueChange={value=>{setEntry(value);setView(undefined);setChecked(false);setError("");}} placeholder="请选择" options={endpoints.filter(e=>!e.retired).map(e=>({value:e.entryId,label:formatNodeWithFlag(names.get(e.entryId) ?? e.entryId, regions?.get(e.entryId))}))}/></Field>
   <Button type="button" variant="outline" disabled={disabled||busy||!entry} onClick={()=>void request("inspect")}>{busy?"正在处理…":"读取 / 刷新目标状态"}</Button>
   {error?<p role="alert" className="text-sm text-destructive">{error}</p>:null}
   {view?<><p role="status" className="text-sm">当前目标：{view.target} · SNI：{view.serverNames.join(" / ")} · {view.runtimeReady?"节点当前修订验证通过":"等待当前修订的真实节点验证"} · {view.state}</p>

@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { PlanEditor } from "./ControlForms";
 import { SubscriptionAccess } from "./SubscriptionAccess";
 import { SubscriptionOrderEditor } from "./SubscriptionOrder";
-import { amount, used } from "./control-format";
+import { amount, formatNodeWithFlag, used } from "./control-format";
 import type { Inventory } from "./control-types";
 import {
   accountDisplayLabel,
@@ -29,6 +29,7 @@ export function AccountWorkspace({
   focusAccountRequest,
   recentDelivery,
   names,
+  regions,
   now,
   onRefreshInventory,
   onViewRoute,
@@ -49,6 +50,7 @@ export function AccountWorkspace({
   } | null;
   recentDelivery?: RecentRouteDelivery | null;
   names?: Map<string, string>;
+  regions?: Map<string, string>;
   now?: number;
   onRefreshInventory?: () => void;
   onViewRoute?: (routeId: string, accountId?: string) => void;
@@ -205,7 +207,7 @@ export function AccountWorkspace({
             entryId: live.entryId,
             egressId: live.egressId,
             relayPoolId: live.relayPoolId,
-            label: `${resolvedNames.get(live.entryId) ?? live.entryId} → ${resolvedNames.get(live.egressId) ?? live.egressId}`,
+            label: `${formatNodeWithFlag(resolvedNames.get(live.entryId) ?? live.entryId, regions?.get(live.entryId))} → ${formatNodeWithFlag(resolvedNames.get(live.egressId) ?? live.egressId, regions?.get(live.egressId))}`,
           };
         }
         const fromRecent = recentDelivery?.routes.find(
@@ -225,7 +227,7 @@ export function AccountWorkspace({
       return recentDelivery.routes;
     }
     return [];
-  }, [current, focusedRouteContext, inventory.routes, recentDelivery, resolvedNames]);
+  }, [current, focusedRouteContext, inventory.routes, recentDelivery, regions, resolvedNames]);
 
   const trackedPublishChecks = useMemo(
     () =>
@@ -487,7 +489,7 @@ export function AccountWorkspace({
                       data-publish-status={check.status}
                     >
                       <div className="gl-sub-tracked-head">
-                        <strong>{deliveredRouteDisplayLabel(check.routeRef, resolvedNames)}</strong>
+                        <strong>{deliveredRouteDisplayLabel(check.routeRef, resolvedNames, regions)}</strong>
                         {onViewRoute ? (
                           <Button
                             type="button"

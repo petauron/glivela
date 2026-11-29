@@ -3,7 +3,8 @@ import { Search, X, MoreHorizontal, RefreshCw, Link2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LatencyCell, latencyKey, type RouteLatency } from "./RouteLatency";
 import { LinkSpeed, RouteSpeedSummary, speedKey, useLinkSpeed, type SpeedBody, type SpeedList } from "./LinkSpeed";
-import { isSuspensionActive, routeLabels } from "./control-format";
+import { formatNodeWithFlag, isSuspensionActive, nodeRegionSearchText, routeLabels } from "./control-format";
+import { NodeLabel } from "./NodeLabel";
 import type { Inventory, Route } from "./control-types";
 import { PathMTU } from "./PathMTU";
 import { accountDisplayLabel, evaluateLiveRouteStage } from "./route-delivery";
@@ -55,6 +56,7 @@ function PooledLatencyCell({ summary }: { summary: PooledRouteSummary }) {
 export function RouteWorkspace({
   inventory,
   names,
+  regions,
   disabled,
   save,
   latency,
@@ -70,6 +72,7 @@ export function RouteWorkspace({
 }: {
   inventory: Inventory;
   names: Map<string, string>;
+  regions?: Map<string, string>;
   disabled: boolean;
   save: (operation: string, body: unknown) => Promise<boolean>;
   latency: { values: Map<string, RouteLatency>; now: number; busy: boolean; error: string; refresh: (force?: boolean) => Promise<void> };
@@ -93,6 +96,7 @@ export function RouteWorkspace({
   const rows = inventory.routes;
   const poolsById = new Map((inventory.relayPools ?? []).map((p) => [p.id, p]));
   const nodeName = (id: string) => names.get(id) ?? id;
+  const nodeLabelText = (id: string) => formatNodeWithFlag(nodeName(id), regions?.get(id));
   const poolName = (id?: string) => (id ? poolsById.get(id)?.name ?? id : "");
   const label = (row: Route) => `${nodeName(row.entryId)} → ${nodeName(row.egressId)}`;
   const accountName = (id: string) => accountDisplayLabel(inventory.accounts, id);
@@ -141,7 +145,7 @@ export function RouteWorkspace({
   };
 
   const matchesSearch = (row: Route, q: string) =>
-    `${label(row)} ${row.name ?? ""} ${row.id} ${nodeName(row.entryId)} ${row.relayId ? nodeName(row.relayId) : ""} ${poolName(row.relayPoolId)} ${poolName(row.pendingRelayPoolId)} ${landingIds(row).map(nodeName).join(" ")} ${accountName(row.accountId)}`
+    `${label(row)} ${row.name ?? ""} ${row.id} ${nodeName(row.entryId)} ${nodeRegionSearchText(regions?.get(row.entryId))} ${row.relayId ? `${nodeName(row.relayId)} ${nodeRegionSearchText(regions?.get(row.relayId))}` : ""} ${poolName(row.relayPoolId)} ${poolName(row.pendingRelayPoolId)} ${landingIds(row).map((id) => `${nodeName(id)} ${nodeRegionSearchText(regions?.get(id))}`).join(" ")} ${accountName(row.accountId)}`
       .toLocaleLowerCase()
       .includes(q.toLocaleLowerCase());
   const matchesFilter = (row: Route, f: string) =>
@@ -330,7 +334,7 @@ export function RouteWorkspace({
               <tbody key={entryId}>
                 <tr className="gl-route-group">
                   <th colSpan={4} scope="rowgroup">
-                    入口 · {nodeName(entryId)} <span>{group.length} 组</span>
+                    入口 · <NodeLabel name={nodeName(entryId)} regionCode={regions?.get(entryId)} /> <span className="gl-route-group-count">{group.length} 组</span>
                   </th>
                 </tr>
                 {group.flatMap((row) =>
@@ -342,7 +346,7 @@ export function RouteWorkspace({
                       row.relayPoolId
                         ? `经池 ${poolName(row.relayPoolId)} (${summary?.admittedCount ?? 0}/${summary?.totalMembers ?? 0})`
                         : row.relayId
-                          ? `经 ${nodeName(row.relayId)}`
+                          ? `经 ${nodeLabelText(row.relayId)}`
                           : "",
                       row.pendingLegacyCutover ? `待切池 ${poolName(row.pendingRelayPoolId)}` : "",
                       row.retiringLegacyTransport ? "旧三跳退场中" : "",
@@ -361,7 +365,7 @@ export function RouteWorkspace({
                             </span>
                             <div className="gl-route-label">
                               <button className="gl-route-name" title={name} aria-label={name} onClick={() => selectRoute(itemKey(row, landingId))}>
-                                {name}
+                                <NodeLabel name={name} regionCode={regions?.get(landingId)} />
                               </button>
                               {meta ? (
                                 <small className="gl-route-meta" title={meta}>
@@ -475,39 +479,41 @@ export function RouteWorkspace({
             </div>
           ) : null}
           <div className="gl-route-definitions">
-            {[
-              ["入口", nodeName(current.entryId)],
-              ...(current.relayPoolId
-                ? [
-                    ["中转池", poolName(current.relayPoolId)],
-                    ["已准入候选", `${currentPooled?.admittedCount ?? 0} / ${currentPooled?.totalMembers ?? 0}`],
-                  ]
-                : current.relayId
-                  ? [["中转", nodeName(current.relayId)]]
-                  : []),
-              ["落地", nodeName(current.egressId)],
-              ...(current.ipv4EgressId ? [["IPv4 落地", nodeName(current.ipv4EgressId)]] : []),
-              ...(current.landingAddress ? [["落地地址", `${current.landingAddress}:${current.port || 24000}`]] : []),
-              ...(current.egressIp ? [["指定出口", current.egressIp]] : []),
-              ...(current.ingressFamily ? [["入中转地址族", current.ingressFamily.toUpperCase()]] : []),
-              ["账户", accountName(current.accountId)],
+            {(
               [
-                "入口直连",
-                current.hideNative
-                  ? current.enabled
-                    ? "已隐藏"
+                { title: "入口", value: nodeName(current.entryId), nodeId: current.entryId },
+                ...(current.relayPoolId
+                  ? [
+                      { title: "中转池", value: poolName(current.relayPoolId) },
+                      { title: "已准入候选", value: `${currentPooled?.admittedCount ?? 0} / ${currentPooled?.totalMembers ?? 0}` },
+                    ]
+                  : current.relayId
+                    ? [{ title: "中转", value: nodeName(current.relayId), nodeId: current.relayId }]
+                    : []),
+                { title: "落地", value: nodeName(current.egressId), nodeId: current.egressId },
+                ...(current.ipv4EgressId ? [{ title: "IPv4 落地", value: nodeName(current.ipv4EgressId), nodeId: current.ipv4EgressId }] : []),
+                ...(current.landingAddress ? [{ title: "落地地址", value: `${current.landingAddress}:${current.port || 24000}` }] : []),
+                ...(current.egressIp ? [{ title: "指定出口", value: current.egressIp }] : []),
+                ...(current.ingressFamily ? [{ title: "入中转地址族", value: current.ingressFamily.toUpperCase() }] : []),
+                { title: "账户", value: accountName(current.accountId) },
+                {
+                  title: "入口直连",
+                  value: current.hideNative
+                    ? current.enabled
+                      ? "已隐藏"
+                      : hiddenBySibling(current)
+                        ? "由他线隐藏"
+                        : "已设隐藏"
                     : hiddenBySibling(current)
                       ? "由他线隐藏"
-                      : "已设隐藏"
-                  : hiddenBySibling(current)
-                    ? "由他线隐藏"
-                    : "已保留",
-              ],
-              ["状态", listState(current).label ?? (listState(current).enabled ? "启用" : "停用")],
-            ].map(([title, value]) => (
+                      : "已保留",
+                },
+                { title: "状态", value: listState(current).label ?? (listState(current).enabled ? "启用" : "停用") },
+              ] as Array<{ title: string; value: string; nodeId?: string }>
+            ).map(({ title, value, nodeId }) => (
               <div key={title}>
                 <h3>{title}</h3>
-                <p title={value}>{value}</p>
+                <p title={value}>{nodeId ? <NodeLabel name={value} regionCode={regions?.get(nodeId)} /> : value}</p>
               </div>
             ))}
           </div>
@@ -562,7 +568,7 @@ export function RouteWorkspace({
                     <li key={path.id} className="gl-route-pool-path-item">
                       <div>
                         <strong>
-                          #{path.memberOrder} {nodeName(path.relayNodeId)}
+                          #{path.memberOrder} <NodeLabel name={nodeName(path.relayNodeId)} regionCode={regions?.get(path.relayNodeId)} />
                         </strong>
                         <small className="gl-route-meta">
                           回执：{path.admitted ? "已准入" : path.memberDrained ? "已排空" : path.nodeSuspended ? "节点停用" : "未准入"}
@@ -602,7 +608,7 @@ export function RouteWorkspace({
                 <h3>TCP 连接记录</h3>
                 {landingIds(current).map((landingId) => (
                   <div className="gl-route-latency-detail" key={landingId}>
-                    <p>{nodeName(landingId)}</p>
+                    <p><NodeLabel name={nodeName(landingId)} regionCode={regions?.get(landingId)} /></p>
                     <LatencyCell value={routeLatency(current, landingId)} now={latency.now} failed={!!latency.error} />
                   </div>
                 ))}
@@ -614,6 +620,7 @@ export function RouteWorkspace({
                   mode="server"
                   landingId={landingId}
                   landingName={nodeName(landingId)}
+                  landingRegionCode={regions?.get(landingId)}
                   disabled={disabled}
                 />
               ))}
@@ -622,8 +629,10 @@ export function RouteWorkspace({
                   key={`${current.id}/${landingId}`}
                   entryId={current.entryId}
                   entryName={nodeName(current.entryId)}
+                  entryRegionCode={regions?.get(current.entryId)}
                   landingId={landingId}
                   landingName={nodeName(landingId)}
+                  landingRegionCode={regions?.get(landingId)}
                   reason={reason(current, landingId)}
                   disabled={disabled}
                   control={speed}

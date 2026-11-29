@@ -6,6 +6,8 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import type { RouteLatency } from "./RouteLatency";
 import type { SpeedBody, SpeedList } from "./LinkSpeed";
 import { useControlRequest } from "./ControlAccess";
+import { NodeLabel } from "./NodeLabel";
+import { formatNodeWithFlag } from "./control-format";
 import type {
   Inventory,
   RelayPoolMemberView,
@@ -56,6 +58,7 @@ const emptyLoadSpeeds = async (body: SpeedBody, signal?: AbortSignal): Promise<S
 export function RelayPoolWorkspace({
   inventory,
   names,
+  regions,
   disabled,
   standalone = false,
   active = true,
@@ -74,6 +77,7 @@ export function RelayPoolWorkspace({
 }: {
   inventory: Inventory;
   names: Map<string, string>;
+  regions?: Map<string, string>;
   disabled: boolean;
   standalone?: boolean;
   active?: boolean;
@@ -196,6 +200,7 @@ export function RelayPoolWorkspace({
   );
   const runtimesById = useMemo(() => new Map(inventory.runtimes.map((rt) => [rt.id, rt])), [inventory.runtimes]);
   const nodeName = (id: string) => names.get(id) ?? id;
+  const nodeLabelText = (id: string) => formatNodeWithFlag(nodeName(id), regions?.get(id));
 
   const submitPoolMutation = async (pool: RelayPoolView, nextMembers: RelayPoolMemberView[]) => {
     await save(
@@ -439,6 +444,7 @@ export function RelayPoolWorkspace({
         <RouteOverview
           inventory={inventory}
           names={names}
+          regions={regions}
           latencies={latency.values}
           now={latency.now}
           latencyFailed={!!latency.error}
@@ -456,6 +462,7 @@ export function RelayPoolWorkspace({
           <RouteWorkspace
             inventory={inventory}
             names={names}
+            regions={regions}
             disabled={effectiveDisabled || view !== "list"}
             save={save}
             latency={routeLatency}
@@ -476,6 +483,7 @@ export function RelayPoolWorkspace({
         <RelayTopology
           inventory={inventory}
           names={names}
+          regions={regions}
           latencies={latency.values}
           now={latency.now}
           latencyFailed={!!latency.error}
@@ -593,9 +601,9 @@ export function RelayPoolWorkspace({
                       </span>
                       {!revocationComplete ? (
                         <small>
-                          {pendingEntries.length > 0 ? `待回执入口：${pendingEntries.map(nodeName).join("、")}` : ""}
+                          {pendingEntries.length > 0 ? `待回执入口：${pendingEntries.map(nodeLabelText).join("、")}` : ""}
                           {pendingEntries.length > 0 && pendingLandings.length > 0 ? "；" : ""}
-                          {pendingLandings.length > 0 ? `待回执落地：${pendingLandings.map(nodeName).join("、")}` : ""}
+                          {pendingLandings.length > 0 ? `待回执落地：${pendingLandings.map(nodeLabelText).join("、")}` : ""}
                           （离线已摘除中转不阻塞撤销完成）
                         </small>
                       ) : null}
@@ -616,7 +624,7 @@ export function RelayPoolWorkspace({
                               <div className="gl-pool-member-main">
                                 <span className="gl-pool-order-badge">#{index + 1}</span>
                                 <div className="gl-pool-member-info">
-                                  <strong>{nodeName(member.nodeId)}</strong>
+                                  <strong><NodeLabel name={nodeName(member.nodeId)} regionCode={regions?.get(member.nodeId)} /></strong>
                                   <small>
                                     入站 {[member.ingressIpv4, member.ingressIpv6].filter(Boolean).join(" / ") || "—"} · 出站{" "}
                                     {[member.egressIpv4, member.egressIpv6].filter(Boolean).join(" / ") || "—"}
@@ -801,7 +809,7 @@ export function RelayPoolWorkspace({
                   return (
                     <tr key={entry.id}>
                       <td>
-                        <strong>{nodeName(entry.id)}</strong>
+                        <strong><NodeLabel name={nodeName(entry.id)} regionCode={regions?.get(entry.id)} /></strong>
                         <small className="gl-route-meta">{entry.id}</small>
                       </td>
                       <td>
@@ -866,12 +874,13 @@ export function RelayPoolWorkspace({
                         <tr key={route.id}>
                           <td>
                             <strong>
-                              {nodeName(route.entryId)} → {nodeName(route.egressId)}
+                              <NodeLabel name={nodeName(route.entryId)} regionCode={regions?.get(route.entryId)} /> →{" "}
+                              <NodeLabel name={nodeName(route.egressId)} regionCode={regions?.get(route.egressId)} />
                             </strong>
                             <small className="gl-route-meta">{route.id}</small>
                           </td>
                           <td>
-                            {route.relayId ? nodeName(route.relayId) : "—"} → {poolName || "—"}
+                            {route.relayId ? <NodeLabel name={nodeName(route.relayId)} regionCode={regions?.get(route.relayId)} /> : "—"} → {poolName || "—"}
                           </td>
                           <td>
                             <span className="gl-status" data-tone="warning">
@@ -912,15 +921,15 @@ export function RelayPoolWorkspace({
                     <header className="gl-pool-card-header">
                       <div>
                         <h3>
-                          {nodeName(cutover.targetNodeId)} · {cutover.address}:{cutover.port}
+                          <NodeLabel name={nodeName(cutover.targetNodeId)} regionCode={regions?.get(cutover.targetNodeId)} /> · {cutover.address}:{cutover.port}
                         </h3>
                         <p className="gl-context-copy">
                           阶段：{cutoverPhaseLabel(cutover.phase)} · 目标监听修订 R{cutover.listenerRevision}（
                           {cutover.listenerApplied ? "监听回执已确认" : "等待监听回执"}）
                         </p>
                         <p className="gl-context-copy">
-                          关联入口：{cutover.consumerEntryIds.map(nodeName).join("、") || "无"}
-                          {cutover.pendingEntries.length > 0 ? ` · 待回执入口：${cutover.pendingEntries.map(nodeName).join("、")}` : ""}
+                          关联入口：{cutover.consumerEntryIds.map(nodeLabelText).join("、") || "无"}
+                          {cutover.pendingEntries.length > 0 ? ` · 待回执入口：${cutover.pendingEntries.map(nodeLabelText).join("、")}` : ""}
                         </p>
                       </div>
                       <div className="gl-pool-card-actions">
@@ -966,7 +975,7 @@ export function RelayPoolWorkspace({
                         <header className="gl-pool-card-header">
                           <div>
                             <h3>
-                              {nodeName(rt.id)} · {address}:24000
+                              <NodeLabel name={nodeName(rt.id)} regionCode={regions?.get(rt.id)} /> · {address}:24000
                             </h3>
                             <p className="gl-context-copy">
                               {formatRevisionReceipt(rt.revision, rt.appliedRevision, rt.runtimeReady)} · 单用户端口 24000
@@ -1014,14 +1023,14 @@ export function RelayPoolWorkspace({
                               检查基准：目标修订 R{inspected.inspectedRevision} · 单用户占用：{plan.occupied ? "是" : "否"} · 可迁移消费方{" "}
                               {gate.migratableCount} 项（总关联 {plan.consumers.length} 项）
                               {plan.blockingConsumers.length > 0
-                                ? ` · 阻塞节点：${plan.blockingConsumers.map(nodeName).join("、")}`
+                                ? ` · 阻塞节点：${plan.blockingConsumers.map(nodeLabelText).join("、")}`
                                 : " · 无阻塞项"}
                             </p>
                             {plan.consumers.length > 0 ? (
                               <ul className="gl-cutover-consumers">
                                 {plan.consumers.map((c, idx) => (
                                   <li key={`${c.kind}:${c.entryId}:${c.peerKey ?? c.grantId ?? idx}`}>
-                                    <strong>{nodeName(c.entryId)}</strong> · {cutoverConsumerKindLabel(c.kind)}
+                                    <strong><NodeLabel name={nodeName(c.entryId)} regionCode={regions?.get(c.entryId)} /></strong> · {cutoverConsumerKindLabel(c.kind)}
                                     {isCutoverConsumerMigratable(c.kind) ? "（随切窗迁移）" : ""}
                                     {c.source ? ` · 源 ${c.source}` : ""}
                                     {c.egressIp ? ` · 出口 ${c.egressIp}` : ""}
@@ -1069,7 +1078,7 @@ export function RelayPoolWorkspace({
               </SheetTitle>
               <SheetDescription>
                 {poolEditorTarget?.mode === "edit" && poolEditorTarget.appendNodeId
-                  ? `已将「${nodeName(poolEditorTarget.appendNodeId)}」加入成员草稿末尾；仅在点击保存后按当前修订提交，不会从其他池移除或改变线路绑定。`
+                  ? `已将「${nodeLabelText(poolEditorTarget.appendNodeId)}」加入成员草稿末尾；仅在点击保存后按当前修订提交，不会从其他池移除或改变线路绑定。`
                   : "配置有序中转成员与 leastLoad 选路参数；保存仅写入期望配置，各节点生效以实际回执为准。"}
               </SheetDescription>
             </SheetHeader>
@@ -1082,6 +1091,7 @@ export function RelayPoolWorkspace({
                 }
                 inventory={inventory}
                 names={names}
+                regions={regions}
                 initial={poolEditorTarget?.mode === "edit" ? editingPool ?? undefined : undefined}
                 initialAppendNodeId={poolEditorTarget?.mode === "edit" ? poolEditorTarget.appendNodeId : undefined}
                 disabled={effectiveDisabled}
@@ -1100,7 +1110,7 @@ export function RelayPoolWorkspace({
         <Sheet open onOpenChange={(open) => { if (!open) setEditingEntryId(null); }}>
           <SheetContent className="gl-panel-sheet overflow-y-auto" data-standalone={standalone || undefined}>
             <SheetHeader>
-              <SheetTitle>入口探测与源地址 · {nodeName(editingEntry.id)}</SheetTitle>
+              <SheetTitle>入口探测与源地址 · {nodeLabelText(editingEntry.id)}</SheetTitle>
               <SheetDescription>配置入口公网中转源地址及单进程 burstObservatory 探测参数（最小间隔 10 秒）。</SheetDescription>
             </SheetHeader>
             <div className="gl-dialog-body">
@@ -1108,6 +1118,7 @@ export function RelayPoolWorkspace({
                 key={editingEntry.id}
                 entry={editingEntry}
                 name={nodeName(editingEntry.id)}
+                regionCode={regions?.get(editingEntry.id)}
                 initialConfig={inventory.entryRelayConfigs?.[editingEntry.id]}
                 disabled={effectiveDisabled}
                 save={async (op, body) => {

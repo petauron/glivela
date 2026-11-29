@@ -4,17 +4,19 @@ import { Input } from "@/components/ui/input";
 import { SelectControl } from "@/components/SelectControl";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { LatencyCell, latencyKey, type RouteLatency } from "./RouteLatency";
+import { NodeLabel } from "./NodeLabel";
+import { formatNodeWithFlag } from "./control-format";
 import type { Inventory, Plan } from "./control-types";
 const unlimited: Plan = { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true };
-export function AvailabilityEditor({ inventory, names, disabled, save, initialNodeID = "", expanded = false }: { expanded?: boolean; initialNodeID?: string; inventory: Inventory; names: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean> }) {
+export function AvailabilityEditor({ inventory, names, regions, disabled, save, initialNodeID = "", expanded = false }: { expanded?: boolean; initialNodeID?: string; inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean> }) {
   const formID = useId();
   const [id, setID] = useState(initialNodeID);
   const [reason, setReason] = useState("traffic-exhausted");
   const [resumeAt, setResumeAt] = useState("");
   const [error, setError] = useState("");
-  const entries = new Map(inventory.endpoints.filter(e => !e.retired).map(e => [e.entryId, names.get(e.entryId) ?? e.entryId]));
-  for (const n of inventory.runtimes) if (!entries.has(n.id)) entries.set(n.id, names.get(n.id) ?? n.id);
-  if (inventory.state === "empty") for (const n of inventory.nodes) if (!entries.has(n.id)) entries.set(n.id, names.get(n.id) ?? n.name);
+  const entries = new Map(inventory.endpoints.filter(e => !e.retired).map(e => [e.entryId, formatNodeWithFlag(names.get(e.entryId) ?? e.entryId, regions?.get(e.entryId))]));
+  for (const n of inventory.runtimes) if (!entries.has(n.id)) entries.set(n.id, formatNodeWithFlag(names.get(n.id) ?? n.id, regions?.get(n.id)));
+  if (inventory.state === "empty") for (const n of inventory.nodes) if (!entries.has(n.id)) entries.set(n.id, formatNodeWithFlag(names.get(n.id) ?? n.name, regions?.get(n.id)));
   const state = inventory.availability;
   const pause = state?.nodes[id];
   const reset = inventory.endpoints.find(e => e.entryId === id)?.nextResetAt;
@@ -50,7 +52,7 @@ export function PlanEditor({ initial, disabled, onSave, onDirtyChange }: { initi
  </FieldGroup></form>;
 }
 
-export function CreateAccount({ inventory, names, disabled, save }: { inventory: Inventory; names: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean> }) {
+export function CreateAccount({ inventory, names, regions, disabled, save }: { inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean> }) {
   const id = useRef(crypto.randomUUID());
   const [name, setName] = useState("");
   const [entries, setEntries] = useState<string[]>([]);
@@ -61,10 +63,10 @@ export function CreateAccount({ inventory, names, disabled, save }: { inventory:
       setEntries([]);
     }
   }, [inventory.accounts]);
-  return <details open className="gl-form-disclosure"><summary className="cursor-pointer">新增账户</summary><form className="mt-3" onSubmit={event => { event.preventDefault(); if (entries.length && name.trim()) void save("accounts", { id: id.current, name: name.trim(), entryIds: entries, plan: unlimited }); }}><FieldGroup><Field><FieldLabel>名称<Input required value={name} disabled={disabled} onChange={event => setName(event.target.value)} /></FieldLabel></Field>{inventory.endpoints.filter(e => !e.retired).map(endpoint => <Field key={endpoint.id}><FieldLabel><input type="checkbox" disabled={disabled} checked={entries.includes(endpoint.entryId)} onChange={event => setEntries(event.target.checked ? [...entries, endpoint.entryId] : entries.filter(id => id !== endpoint.entryId))} />{names.get(endpoint.entryId) ?? endpoint.entryId}</FieldLabel></Field>)}<Button type="submit" disabled={disabled || entries.length === 0}>创建（默认不限额，随后编辑）</Button></FieldGroup></form></details>;
+  return <details open className="gl-form-disclosure"><summary className="cursor-pointer">新增账户</summary><form className="mt-3" onSubmit={event => { event.preventDefault(); if (entries.length && name.trim()) void save("accounts", { id: id.current, name: name.trim(), entryIds: entries, plan: unlimited }); }}><FieldGroup><Field><FieldLabel>名称<Input required value={name} disabled={disabled} onChange={event => setName(event.target.value)} /></FieldLabel></Field>{inventory.endpoints.filter(e => !e.retired).map(endpoint => <Field key={endpoint.id}><FieldLabel><input type="checkbox" disabled={disabled} checked={entries.includes(endpoint.entryId)} onChange={event => setEntries(event.target.checked ? [...entries, endpoint.entryId] : entries.filter(id => id !== endpoint.entryId))} /><NodeLabel name={names.get(endpoint.entryId) ?? endpoint.entryId} regionCode={regions?.get(endpoint.entryId)} /></FieldLabel></Field>)}<Button type="submit" disabled={disabled || entries.length === 0}>创建（默认不限额，随后编辑）</Button></FieldGroup></form></details>;
 }
 
-export function CreateRoute({ inventory, names, disabled, save, latencies, now, latencyFailed }: { inventory: Inventory; names: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean>; latencies: Map<string, RouteLatency>; now: number; latencyFailed: boolean }) {
+export function CreateRoute({ inventory, names, regions, disabled, save, latencies, now, latencyFailed }: { inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean>; latencies: Map<string, RouteLatency>; now: number; latencyFailed: boolean }) {
   const formID = useId();
   const id = useRef(crypto.randomUUID());
   const [mode, setMode] = useState<"two-hop" | "pooled">("two-hop");
@@ -138,7 +140,7 @@ export function CreateRoute({ inventory, names, disabled, save, latencies, now, 
       <button type="button" aria-pressed={mode === "pooled"} onClick={() => { setMode("pooled"); setEgressID(""); }}>三跳中转池</button>
     </div>
     <Field><FieldLabel htmlFor={`${formID}-account`}>账户</FieldLabel><SelectControl id={`${formID}-account`} aria-label="账户" required disabled={disabled} value={accountID} onValueChange={setAccountID} placeholder="请选择" options={inventory.accounts.map(a => ({ value: a.account.id, label: a.account.displayName }))} /></Field>
-    <Field><FieldLabel htmlFor={`${formID}-entry`}>入口</FieldLabel><SelectControl id={`${formID}-entry`} aria-label="入口" required disabled={disabled} value={entryID} onValueChange={value => { setEntryID(value); setEgressID(""); }} placeholder="请选择" options={inventory.runtimes.filter(n => n.role === "entry").map(n => ({ value: n.id, label: `${names.get(n.id) ?? n.id}${mode === "pooled" && !n.relayPoolCapable ? "（尚未上报中转池能力）" : ""}` }))} /></Field>
+    <Field><FieldLabel htmlFor={`${formID}-entry`}>入口</FieldLabel><SelectControl id={`${formID}-entry`} aria-label="入口" required disabled={disabled} value={entryID} onValueChange={value => { setEntryID(value); setEgressID(""); }} placeholder="请选择" options={inventory.runtimes.filter(n => n.role === "entry").map(n => ({ value: n.id, label: `${formatNodeWithFlag(names.get(n.id) ?? n.id, regions?.get(n.id))}${mode === "pooled" && !n.relayPoolCapable ? "（尚未上报中转池能力）" : ""}` }))} /></Field>
     {mode === "pooled" ? <>
       <Field>
         <FieldLabel htmlFor={`${formID}-pool`}>中转池</FieldLabel>
@@ -152,7 +154,7 @@ export function CreateRoute({ inventory, names, disabled, save, latencies, now, 
           // ChangeRoute applies its authoritative IPv6Only / Transport default.
           setLandingAddress("");
           setExpectedExit("");
-        }} placeholder="请选择已登记落地" options={pooledLandings.map(node => ({ value: node.id, label: `${names.get(node.id) ?? node.id}${node.egressIp ? ` · 出口 ${node.egressIp}` : ""}${node.occupiedPort24000?.length ? " · 24000 待切窗" : ""}` }))} />
+        }} placeholder="请选择已登记落地" options={pooledLandings.map(node => ({ value: node.id, label: `${formatNodeWithFlag(names.get(node.id) ?? node.id, regions?.get(node.id))}${node.egressIp ? ` · 出口 ${node.egressIp}` : ""}${node.occupiedPort24000?.length ? " · 24000 待切窗" : ""}` }))} />
       </Field>
       <Field><FieldLabel htmlFor={`${formID}-route-name`}>线路备注名（可选）<Input id={`${formID}-route-name`} disabled={disabled} placeholder="例如：日本固定出口（池化）" value={routeName} onChange={event => setRouteName(event.target.value)} /></FieldLabel></Field>
       <Field>
@@ -180,7 +182,7 @@ export function CreateRoute({ inventory, names, disabled, save, latencies, now, 
       <Field><FieldLabel htmlFor={`${formID}-ingress-family`}>入口到中转地址族</FieldLabel><SelectControl id={`${formID}-ingress-family`} aria-label="入口到中转地址族" disabled={disabled} value={ingressFamily} onValueChange={setIngressFamily} options={[{ value: "auto", label: "自动（优先兼容的 IPv6 / IPv4）" }, { value: "ipv4", label: "仅 IPv4" }, { value: "ipv6", label: "仅 IPv6" }]} /></Field>
       {entry && !entryCapableForPool ? <p role="alert" className="gl-inline-error">该入口尚未上报中转池渲染能力，暂不可提交三跳池化线路；请先升级入口并确认回执能力。</p> : null}
     </> : <>
-      <Field><FieldLabel htmlFor={`${formID}-landing`}>已授权落地</FieldLabel><SelectControl id={`${formID}-landing`} aria-label="已授权落地" required disabled={disabled} value={egressID} onValueChange={setEgressID} placeholder="请选择" options={twoHopLandings.map(id => ({ value: id, label: `${names.get(id) ?? id}${optionLatency(latencies.get(latencyKey(entryID, id)), now, latencyFailed)}` }))} /></Field>
+      <Field><FieldLabel htmlFor={`${formID}-landing`}>已授权落地</FieldLabel><SelectControl id={`${formID}-landing`} aria-label="已授权落地" required disabled={disabled} value={egressID} onValueChange={setEgressID} placeholder="请选择" options={twoHopLandings.map(id => ({ value: id, label: `${formatNodeWithFlag(names.get(id) ?? id, regions?.get(id))}${optionLatency(latencies.get(latencyKey(entryID, id)), now, latencyFailed)}` }))} /></Field>
       {entryID && egressID ? <div className="text-sm"><span className="text-muted-foreground">落地传输端口 TCP 1080 参考延迟：</span><LatencyCell value={latencies.get(latencyKey(entryID, egressID))} now={now} failed={latencyFailed} /></div> : null}
     </>}
     <Field><FieldLabel className="gl-toggle-label" htmlFor={`${formID}-udp`}>启用 UDP（XUDP）<input id={`${formID}-udp`} className="gl-toggle" type="checkbox" role="switch" disabled={disabled} checked={udp} onChange={event => setUdp(event.target.checked)} /></FieldLabel><FieldDescription>在既有 SS2022 TCP 隧道内承载 XUDP；UDP 443 保持阻断。</FieldDescription></Field>

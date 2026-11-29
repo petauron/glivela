@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { NodeLabel } from "./NodeLabel";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FieldSet, FieldLegend } from "@/components/ui/field";
 import { SelectControl } from "@/components/SelectControl";
@@ -178,8 +179,8 @@ export function RouteSpeedSummary({ test }: { test?: SpeedTest }) {
  </div>;
 }
 
-export function LinkSpeed({ entryId, entryName, landingId, landingName, reason, disabled, control }: {
- entryId: string; entryName: string; landingId: string; landingName: string; reason?: string; disabled: boolean; control: LinkSpeedControl;
+export function LinkSpeed({ entryId, entryName, entryRegionCode, landingId, landingName, landingRegionCode, reason, disabled, control }: {
+ entryId: string; entryName: string; entryRegionCode?: string; landingId: string; landingName: string; landingRegionCode?: string; reason?: string; disabled: boolean; control: LinkSpeedControl;
 }) {
  const [direct, setDirect] = useState(true);
  const [ss2022, setSS2022] = useState(true);
@@ -199,7 +200,7 @@ export function LinkSpeed({ entryId, entryName, landingId, landingName, reason, 
  return <section className="gl-route-speed" aria-label={`${landingName}线路测速`}>
   <h3>线路测速</h3>
   <div className="gl-speed-endpoints" aria-label="测速两端">
-   <div><span>发起端 · 线路机</span><strong>{entryName}</strong></div><span aria-hidden="true">→</span><div><span>接收端 · 落地机</span><strong>{landingName}</strong></div>
+   <div><span>发起端 · 线路机</span><strong><NodeLabel name={entryName} regionCode={entryRegionCode}/></strong></div><span aria-hidden="true">→</span><div><span>接收端 · 落地机</span><strong><NodeLabel name={landingName} regionCode={landingRegionCode}/></strong></div>
   </div>
   <dl className="gl-speed-parameters" aria-label="当前测速参数">
    <div><dt>协议</dt><dd>TCP</dd></div><div><dt>并发流</dt><dd>1</dd></div><div><dt>测量时长</dt><dd>{policy ? `${policy.durationSeconds} 秒` : "待获取"}</dd></div><div><dt>预热</dt><dd>{policy ? `${policy.warmupSeconds} 秒` : "待获取"}</dd></div>

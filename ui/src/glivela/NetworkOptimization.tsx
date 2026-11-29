@@ -18,6 +18,7 @@ type Settings = { revision: string; command?: { id: string; action: string; expi
 type View = { nodeId: string; state: string; settings: Settings; snapshot?: Snapshot; autoBufferBytes?: number };
 type Response = { nodes: View[] };
 type Body = { action: string; nodeId?: string; expectedRevision?: string; expected?: string; bufferBytes?: number; confirm?: boolean };
+import { NodeLabel } from "./NodeLabel";
 import { useControlRequest } from "./ControlAccess";
 export function useNetworkOptimization(enabled: boolean) {
   const request = useControlRequest();
@@ -81,10 +82,10 @@ export function NetworkCell({ nodeId, control, onOpen, summary = false }: { node
 }
 const bytes = (n: number | undefined) => n == null || !Number.isFinite(n) ? "—" : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MiB` : `${(n / 1024).toFixed(0)} KiB`;
 const triple = (values?: number[]) => values?.some(value => value > 0) ? values.map(bytes).join(" / ") : "—";
-export function NetworkPanel({ nodeId, name, control, onClose }: { nodeId: string; name: string; control: NetworkControl; onClose: () => void }) {
+export function NetworkPanel({ nodeId, name, regionCode, control, onClose }: { nodeId: string; name: string; regionCode?: string; control: NetworkControl; onClose: () => void }) {
   return <Sheet open onOpenChange={open => { if (!open) onClose(); }}>
     <SheetContent className="gl-panel-sheet overflow-y-auto">
-      <SheetHeader><SheetTitle>网络优化</SheetTitle><SheetDescription>{name}</SheetDescription></SheetHeader>
+      <SheetHeader><SheetTitle>网络优化</SheetTitle><SheetDescription><NodeLabel name={name} regionCode={regionCode} /></SheetDescription></SheetHeader>
       <NetworkForm key={nodeId} nodeId={nodeId} control={control} />
     </SheetContent>
   </Sheet>;
