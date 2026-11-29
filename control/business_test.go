@@ -356,10 +356,14 @@ func TestBusinessInventoryProjectsVerifiedRouteTrafficSampleWithoutCredentials(t
 		name   string
 		mutate func(*Store, *Node, *glivela.RouteGrant)
 	}{
-		{"stale-sample", func(_ *Store, n *Node, _ *glivela.RouteGrant) { n.Receipt.Traffic.SampledAt = now.Add(-2 * time.Minute) }},
+		{"stale-sample", func(_ *Store, n *Node, _ *glivela.RouteGrant) {
+			n.Receipt.Traffic.SampledAt = now.Add(-2 * time.Minute)
+		}},
 		{"future-sample", func(_ *Store, n *Node, _ *glivela.RouteGrant) { n.Receipt.Traffic.SampledAt = now.Add(2 * time.Minute) }},
 		{"stale-runtime", func(_ *Store, n *Node, _ *glivela.RouteGrant) { n.ReportedAt = now.Add(-2 * time.Minute) }},
-		{"wrong-config-digest", func(_ *Store, n *Node, _ *glivela.RouteGrant) { n.Receipt.AppliedReceipt.ConfigSHA256 = glivela.Identity("other") }},
+		{"wrong-config-digest", func(_ *Store, n *Node, _ *glivela.RouteGrant) {
+			n.Receipt.AppliedReceipt.ConfigSHA256 = glivela.Identity("other")
+		}},
 		{"missing-traffic", func(_ *Store, n *Node, _ *glivela.RouteGrant) { n.Receipt.Traffic = nil }},
 		{"disabled-route", func(_ *Store, _ *Node, g *glivela.RouteGrant) { g.Enabled = false }},
 	}

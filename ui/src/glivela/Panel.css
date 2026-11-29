@@ -960,20 +960,12 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
 .gl-corridor-inline-badge[data-tone="blocked"] text{fill:var(--destructive,#dc5b5b);}
 .gl-corridor-inline-badge[data-tone="warning"] rect{fill:color-mix(in srgb,var(--gl-warning,#d6a34a) 12%,var(--gl-bg));stroke:color-mix(in srgb,var(--gl-warning,#d6a34a) 55%,var(--gl-line));}
 .gl-corridor-inline-badge[data-tone="warning"] text{fill:var(--gl-warning,#d6a34a);}
-.gl-topo-flow-particle{transition:opacity .16s ease;}
+.gl-topo-flow-particle{--gl-flow-color:var(--gl-topo-upload);transition:opacity .16s ease;}
+.gl-topo-flow-particle[data-flow-direction="download"]{--gl-flow-color:var(--gl-topo-download);}
 .gl-topo-flow-particle[data-dimmed="true"]{opacity:.08;}
-.gl-flow-dot-halo{fill:var(--gl-topo-upload);opacity:.22;}
-.gl-flow-dot-tail{fill:var(--gl-topo-upload);opacity:.55;}
-.gl-flow-dot-head{fill:var(--gl-topo-upload);stroke:var(--gl-bg);stroke-width:1.4;}
-.gl-topo-flow-particle[data-tone="relay"][data-flow-direction="upload"] .gl-flow-dot-halo,
-.gl-topo-flow-particle[data-tone="relay"][data-flow-direction="upload"] .gl-flow-dot-tail,
-.gl-topo-flow-particle[data-tone="relay"][data-flow-direction="upload"] .gl-flow-dot-head{fill:var(--gl-topo-relay);}
-.gl-topo-flow-particle[data-tone="pooled"][data-flow-direction="upload"] .gl-flow-dot-halo,
-.gl-topo-flow-particle[data-tone="pooled"][data-flow-direction="upload"] .gl-flow-dot-tail,
-.gl-topo-flow-particle[data-tone="pooled"][data-flow-direction="upload"] .gl-flow-dot-head{fill:var(--gl-topo-pooled);}
-.gl-topo-flow-particle[data-flow-direction="download"] .gl-flow-dot-halo,
-.gl-topo-flow-particle[data-flow-direction="download"] .gl-flow-dot-tail,
-.gl-topo-flow-particle[data-flow-direction="download"] .gl-flow-dot-head{fill:var(--gl-topo-download);}
+.gl-flow-dot-halo{fill:var(--gl-flow-color);opacity:.22;}
+.gl-flow-dot-tail{fill:var(--gl-flow-color);opacity:.55;}
+.gl-flow-dot-head{fill:var(--gl-flow-color);stroke:var(--gl-bg);stroke-width:1.4;}
 .gl-corridor-node{cursor:pointer;transition:opacity .16s ease;}
 .gl-corridor-node[data-dimmed="true"]{opacity:.22;}
 .gl-corridor-node-box{fill:var(--gl-bg);stroke:var(--gl-line);stroke-width:1.25;transition:stroke .14s ease,stroke-width .14s ease;}
