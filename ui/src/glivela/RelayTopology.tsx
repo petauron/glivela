@@ -498,9 +498,13 @@ export function RelayTopology({
   }, [effectiveSimRunning, positionParticles]);
 
   const toggleSelection = (next: Exclude<TopologySelection, null>) => {
-    if (Date.now() - lastDragEndedAtRef.current < 120) return;
     setDragFeedback("");
     setSelection((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? null : next));
+  };
+
+  const togglePointerSelection = (next: Exclude<TopologySelection, null>) => {
+    // Ignore the click a drag release can dispatch without suppressing keyboard activation.
+    if (Date.now() - lastDragEndedAtRef.current >= 120) toggleSelection(next);
   };
 
   // Preserved drag-node-to-pool draft interaction (only active when displayed bound pools exist & write-enabled)
@@ -1546,7 +1550,7 @@ export function RelayTopology({
                         onMouseLeave={() => setHovered((prev) => (prev?.kind === "entry" && prev.id === entry.entryId ? null : prev))}
                         onClick={(ev) => {
                           ev.stopPropagation();
-                          toggleSelection({ kind: "entry", id: entry.entryId });
+                          togglePointerSelection({ kind: "entry", id: entry.entryId });
                         }}
                         onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection({ kind: "entry", id: entry.entryId }))}
                       >
@@ -1757,7 +1761,7 @@ export function RelayTopology({
                           onMouseLeave={() => setHovered((prev) => (JSON.stringify(prev) === JSON.stringify(selPayload) ? null : prev))}
                           onClick={(ev) => {
                             ev.stopPropagation();
-                            toggleSelection(selPayload);
+                            togglePointerSelection(selPayload);
                           }}
                           onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection(selPayload))}
                         >
@@ -1817,7 +1821,7 @@ export function RelayTopology({
                           onMouseLeave={() => setHovered((prev) => (JSON.stringify(prev) === JSON.stringify(selPayload) ? null : prev))}
                           onClick={(ev) => {
                             ev.stopPropagation();
-                            toggleSelection(selPayload);
+                            togglePointerSelection(selPayload);
                           }}
                           onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection(selPayload))}
                         >
@@ -1869,7 +1873,7 @@ export function RelayTopology({
                               aria-label={`中转池 ${hub.name} 成员 #${m.order} ${m.name} · ${m.statusLabel}`}
                               onClick={(ev) => {
                                 ev.stopPropagation();
-                                toggleSelection({ kind: "member", poolId: m.poolId, nodeId: m.nodeId });
+                                togglePointerSelection({ kind: "member", poolId: m.poolId, nodeId: m.nodeId });
                               }}
                               onKeyDown={(ev) =>
                                 handleSvgActivate(ev, () =>
@@ -1930,7 +1934,7 @@ export function RelayTopology({
                         onMouseLeave={() => setHovered((prev) => (prev?.kind === "landing" && prev.id === ex.landingId ? null : prev))}
                         onClick={(ev) => {
                           ev.stopPropagation();
-                          toggleSelection({ kind: "landing", id: ex.landingId });
+                          togglePointerSelection({ kind: "landing", id: ex.landingId });
                         }}
                         onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection({ kind: "landing", id: ex.landingId }))}
                       >

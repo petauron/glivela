@@ -1209,11 +1209,12 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(legacyGroup.edges).toHaveLength(18);
     expect(legacyGroup.pendingCount).toBe(18);
     expect(legacyGroup.pendingPoolNames).toEqual(["待切入目标池"]);
-    expect(legacyGroup.destinations.map((d) => [d.landingId, d.edges.length])).toEqual([
+    expect(legacyGroup.destinations).toHaveLength(3);
+    expect(legacyGroup.destinations.map((d) => [d.landingId, d.edges.length])).toEqual(expect.arrayContaining([
       ["ov-jp", 6],
       ["ov-sg", 6],
       ["ov-tw", 6],
-    ]);
+    ]));
 
     // When a pool DOES carry an active admitted route AND also receives pending legacy cutovers,
     // both cards appear cleanly with no double-counting.

@@ -2169,7 +2169,8 @@ it("drags eligible landings and legacy relays into existing pools as editable dr
     // 6. Keyboard/touch equivalent on legacy fixed-relay opens the exact same draft flow for eligible pool-ap
     const legacyCard = svg.querySelector('[data-node-kind="legacy-relay"][data-node-id="d-hk"]') as SVGGElement;
     await act(async () => {
-      legacyCard.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      legacyCard.focus();
+      legacyCard.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     const joinBtn = [...div.querySelectorAll(".gl-topology-focus-card button")].find((b) =>
       b.textContent?.includes("加入中转池「亚太备用池」"),
