@@ -11,12 +11,13 @@ import { qualityCategories, qualityHistory, qualityRecords, qualityStates, servi
 
 const errors: Record<string, string> = { timeout: "检测超时", docker_unavailable: "节点未准备好已审核的检测镜像或 Docker 不可用", download_failed: "固定版本检测镜像未能下载", invalid_report: "检测未返回匹配此 IP 的有效报告", ip_changed: "实际出口 IP 已变化", detection_failed: "检测或容器清理未确认", target_changed: "节点配置或目标已变化", interrupted: "检测已中断" };
 
-export function useIPQuality(active: boolean) {
+export function useIPQuality(active: boolean, preload = false) {
   const request = useControlRequest();
   const [results, setResults] = useState<QualityResults>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
+  const preloaded = useRef(false);
   const refresh = useCallback(async (signal?: AbortSignal) => {
     setResults(await request<QualityResults>("ip-quality", {}, signal));
     setError("");
@@ -34,6 +35,22 @@ export function useIPQuality(active: boolean) {
     void load();
     return () => { abort.abort(); clearTimeout(timer); };
   }, [active, refresh, checking]);
+  // One-shot silent preload for non-polling tabs when some nodes lack a Vastora site region.
+  useEffect(() => {
+    if (active || !preload || results || preloaded.current) return;
+    const abort = new AbortController();
+    void request<QualityResults>("ip-quality", {}, abort.signal)
+      .then((next) => {
+        if (!abort.signal.aborted) {
+          setResults(next);
+          preloaded.current = true;
+        }
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) preloaded.current = true;
+      });
+    return () => { abort.abort(); };
+  }, [active, preload, results, request]);
   const startCheck = async (target: QualityTarget) => {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError("");

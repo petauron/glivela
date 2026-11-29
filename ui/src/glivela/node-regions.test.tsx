@@ -8,6 +8,7 @@ import { formatNodeWithFlag, hostNames, hostRegions } from "./control-format";
 import type { Inventory } from "./control-types";
 import { GlivelaControl } from "./Control";
 import { NodeWorkspace } from "./NodeWorkspace";
+import { PathMTU } from "./PathMTU";
 import { qualityRecords, type QualityRecord } from "./quality-model";
 import { estimateSvgTextWidth, truncateSvgText } from "./relay-pool-model";
 import { RelayTopology } from "./RelayTopology";
@@ -18,6 +19,7 @@ import { RouteWorkspace } from "./RouteWorkspace";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   document.body.replaceChildren();
@@ -222,11 +224,36 @@ describe("region helpers and hostRegions resolution", () => {
     expect(siteRegionCode({ name: "中国 - 香港" })).toBe("HK");
     expect(siteRegionCode({ name: "中国 - 台湾" })).toBe("TW");
     expect(siteRegionCode({ name: "中国 - 上海" })).toBe("CN");
+    expect(siteRegionCode({ name: "中国 - JP 专线" })).toBe("CN");
+    expect(siteRegionCode({ name: "China - In Beijing" })).toBe("CN");
+    expect(siteRegionCode({ name: "中国 JP 专线" })).toBe("CN");
     expect(siteRegionCode({ name: "中国香港 - 1" })).toBe("HK");
+    expect(siteRegionCode({ name: "China Hong Kong" })).toBe("HK");
+    expect(siteRegionCode({ name: "China - Hong Kong 1" })).toBe("HK");
+    expect(siteRegionCode({ name: "CN - HK" })).toBe("HK");
+    expect(siteRegionCode({ name: "CN - 上海" })).toBe("CN");
+    expect(siteRegionCode({ name: "Hong Kong 1" })).toBe("HK");
     expect(siteRegionCode({ name: "United States - West" })).toBe("US");
+    expect(siteRegionCode({ name: "United States West" })).toBe("US");
+    expect(siteRegionCode({ name: "United Kingdom London" })).toBe("GB");
     expect(siteRegionCode({ name: "美西 · 节点" })).toBe("US");
     expect(siteRegionCode({ name: "SG - Core" })).toBe("SG");
+    expect(siteRegionCode({ name: "US-West" })).toBe("US");
+    expect(siteRegionCode({ name: "JP" })).toBe("JP");
     expect(siteRegionCode({ name: "Production Cluster" })).toBe("");
+    expect(siteRegionCode({ name: "My Cluster" })).toBe("");
+    expect(siteRegionCode({ name: "In-House" })).toBe("");
+    expect(siteRegionCode({ name: "No Region" })).toBe("");
+    expect(siteRegionCode({ name: "At Home" })).toBe("");
+    expect(siteRegionCode({ name: "IT Ops" })).toBe("");
+    expect(siteRegionCode({ name: "IT - Ops" })).toBe("");
+    expect(siteRegionCode({ name: "ID - Test" })).toBe("");
+    expect(siteRegionCode({ name: "BE - Backend" })).toBe("");
+    expect(siteRegionCode({ name: "ES Cluster" })).toBe("");
+    expect(siteRegionCode({ name: "constructor" })).toBe("");
+    expect(siteRegionCode({ name: "toString" })).toBe("");
+    expect(siteRegionCode({ name: "__proto__" })).toBe("");
+    expect(siteRegionCode({ name: "valueOf - test" })).toBe("");
     expect(siteRegionCode({ name: "" })).toBe("");
 
     expect(knownRegionCode("jp")).toBe("JP");
@@ -437,6 +464,7 @@ describe("Glivela UI node flag rendering", () => {
         ),
       );
       expect(container.querySelector(".gl-route-group th")?.textContent).toContain("🇯🇵 Synthetic Tokyo");
+      expect(container.querySelector(".gl-route-group .gl-route-group-count")?.textContent).toBe("2 组");
       const sgRouteBtn = container.querySelector('button.gl-route-name[aria-label="Synthetic Singapore"]');
       expect(sgRouteBtn?.textContent).toContain("🇸🇬 Synthetic Singapore");
 
@@ -552,6 +580,160 @@ describe("Glivela UI node flag rendering", () => {
       expect(container.querySelector('[data-group-kind="direct"]')?.textContent).toContain("🇯🇵 Synthetic Tokyo");
     } finally {
       await act(async () => root.unmount());
+    }
+  });
+
+  it("renders flag on PathMTU landing address while keeping clean section aria-label", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            address: "198.51.100.10",
+            revision: "1",
+            shared: 1,
+            supported: true,
+            online: true,
+            pending: false,
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <PathMTU
+            routeId="rt-direct"
+            mode="server"
+            landingId="land-sg"
+            landingName="Synthetic Singapore"
+            landingRegionCode="SG"
+            disabled={false}
+          />,
+        ),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const section = container.querySelector('section.gl-path-mtu[aria-label="Synthetic Singapore路径 MTU"]');
+      expect(section).not.toBeNull();
+      expect(container.querySelector(".gl-path-mtu-address")?.textContent).toContain("🇸🇬 Synthetic Singapore · 198.51.100.10");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("preloads IPQuality region fallback once without polling on initialPage=routes only when site regions are missing", async () => {
+    vi.useFakeTimers();
+    const inventory = buildSyntheticInventory();
+    const qualityPayload = {
+      targets: [{ available: true, nodeId: "land-tw", runtimeId: "land-tw", address: "198.51.100.20" }],
+      checks: [
+        makeQualityRecord({
+          nodeId: "land-tw",
+          runtimeId: "land-tw",
+          address: "198.51.100.20",
+          regionCode: "TW",
+        }).check!,
+      ],
+    };
+
+    let ipQualityCalls = 0;
+    const stubFetch = () =>
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          if (url.endsWith("/ip-quality")) {
+            ipQualityCalls += 1;
+            return new Response(JSON.stringify(qualityPayload), { headers: { "Content-Type": "application/json" } });
+          }
+          if (url.endsWith("/route-latencies")) {
+            return new Response(JSON.stringify({ latencies: [] }), { headers: { "Content-Type": "application/json" } });
+          }
+          if (url.endsWith("/network-optimization")) {
+            return new Response(JSON.stringify({ nodes: [] }), { headers: { "Content-Type": "application/json" } });
+          }
+          if (url.endsWith("/link-speeds")) {
+            return new Response(JSON.stringify({ revision: "0", channels: [], tests: [] }), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response(JSON.stringify(inventory), { headers: { "Content-Type": "application/json" } });
+        }),
+      );
+
+    // Case 1: Missing site regions -> one-shot preload on routes without polling
+    stubFetch();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <GlivelaControl
+            initialPage="routes"
+            agents={[{ id: "agent-jp", name: "Synthetic Tokyo", siteId: "site-jp" }]}
+            sites={[{ id: "site-jp", name: "日本 - 东京" }]}
+          />,
+        ),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(ipQualityCalls).toBe(1);
+      expect(container.querySelector('[data-pool-id="pool-apac"]')?.textContent).toContain("🇨🇳 Synthetic Taipei");
+
+      // Advance past the 5s active polling interval and confirm no polling loop started on routes
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(ipQualityCalls).toBe(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+
+    // Case 2: All nodes already have Vastora site regions -> zero /ip-quality calls on routes
+    ipQualityCalls = 0;
+    stubFetch();
+    const root2 = createRoot(container);
+    try {
+      await act(async () =>
+        root2.render(
+          <GlivelaControl
+            initialPage="routes"
+            agents={[
+              { id: "agent-jp", name: "Synthetic Tokyo", siteId: "site-jp" },
+              { id: "land-sg", name: "Synthetic Singapore", siteId: "site-sg" },
+              { id: "land-tw", name: "Synthetic Taipei", siteId: "site-tw" },
+              { id: "land-unk", name: "Synthetic Unmapped", siteId: "site-jp" },
+            ]}
+            sites={[
+              { id: "site-jp", name: "日本 - 东京" },
+              { id: "site-sg", name: "新加坡" },
+              { id: "site-tw", name: "中国 - 台湾" },
+            ]}
+          />,
+        ),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+
+      expect(ipQualityCalls).toBe(0);
+      expect(container.querySelector('[data-pool-id="pool-apac"]')?.textContent).toContain("🇨🇳 Synthetic Taipei");
+      expect(container.querySelector('[data-group-kind="direct"]')?.textContent).toContain("🇸🇬 Synthetic Singapore");
+    } finally {
+      await act(async () => root2.unmount());
     }
   });
 });

@@ -404,10 +404,26 @@ export function GlivelaControl({
     };
   }, [liveInventory, manage]);
 
-  const quality = useIPQuality(!!inventory && (page === "nodes" || page === "quality"));
+  const siteOnlyRegions = useMemo(
+    () => (inventory ? hostRegions(inventory, agents, sites) : new Map<string, string>()),
+    [inventory, agents, sites],
+  );
+  const needsQualityRegionFallback = useMemo(
+    () =>
+      !!inventory &&
+      (inventory.nodes.some((node) => !siteOnlyRegions.has(node.id)) ||
+        inventory.runtimes.some((runtime) => !siteOnlyRegions.has(runtime.id))),
+    [inventory, siteOnlyRegions],
+  );
+  const quality = useIPQuality(!!inventory && (page === "nodes" || page === "quality"), needsQualityRegionFallback);
   const regions = useMemo(
-    () => (inventory ? hostRegions(inventory, agents, sites, quality.records) : new Map<string, string>()),
-    [inventory, agents, sites, quality.records],
+    () =>
+      inventory
+        ? quality.records.length
+          ? hostRegions(inventory, agents, sites, quality.records)
+          : siteOnlyRegions
+        : new Map<string, string>(),
+    [inventory, agents, sites, quality.records, siteOnlyRegions],
   );
   const [dialog, setDialog] = useState<"account" | "route" | "availability" | null>(null);
   const [routeDialogMode, setRouteDialogMode] = useState<"canvas" | "classic">("canvas");

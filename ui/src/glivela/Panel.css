@@ -250,8 +250,8 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
 .gl-inspector .gl-route-speed h3{margin-bottom:12px;}
 .gl-speed-endpoints{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:10px;}
 .gl-speed-endpoints>div{min-width:0;padding:10px;border:1px solid var(--gl-line);border-radius:8px;background:var(--gl-bg);}
-.gl-speed-endpoints span,.gl-speed-endpoints strong{display:block;overflow-wrap:anywhere;}
-.gl-speed-endpoints span{color:var(--gl-muted);font-size:12px;}
+.gl-speed-endpoints>span,.gl-speed-endpoints>div>span,.gl-speed-endpoints strong{display:block;overflow-wrap:anywhere;}
+.gl-speed-endpoints>span,.gl-speed-endpoints>div>span{color:var(--gl-muted);font-size:12px;}
 .gl-speed-endpoints strong{margin-top:4px;font-size:13px;font-weight:550;}
 .gl-speed-parameters,.gl-speed-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0 0;}
 .gl-speed-parameters dt,.gl-speed-metrics dt{font-size:11px;color:var(--gl-muted);}
@@ -358,7 +358,7 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
 .gl-route-split>.gl-inspector{box-shadow:-10px 0 24px #0002;}
 @container glivela-panel (min-width:961px){.gl-page:has(>.gl-tab-body:not([hidden]) .gl-route-split>.gl-inspector)>.gl-page-header{padding-right:24px;}}
 .gl-routes .gl-route-group th{height:auto;padding:7px 8px;background:var(--gl-panel);color:var(--gl-text);font-size:13px;font-weight:600;}
-.gl-routes .gl-route-group span{margin-left:8px;color:var(--gl-muted);font-weight:400;}
+.gl-routes .gl-route-group .gl-route-group-count{margin-left:8px;color:var(--gl-muted);font-weight:400;}
 .gl-routes .gl-route-group:hover{background:transparent;}
 .gl-route-meta{display:block;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:4px;color:var(--gl-muted);font-size:12px;line-height:18px;}
 .gl-inspector .gl-route-latencies h3{margin-bottom:10px;}
@@ -1076,8 +1076,8 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
 .gl-corridor-footnote{margin:0;font-size:11.5px;line-height:17px;color:var(--gl-muted);}
 .gl-node-label{display:inline-flex;align-items:center;gap:0.35em;min-width:0;max-width:100%;vertical-align:baseline;}
 .gl-node-label-text{min-width:0;}
-.gl-node-name strong .gl-node-label{display:flex;}
-.gl-node-name strong .gl-node-label-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.gl-node-name strong .gl-node-label,.gl-route-definitions p .gl-node-label{display:flex;}
+.gl-node-name strong .gl-node-label-text,.gl-route-definitions p .gl-node-label-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 @container glivela-panel (max-width:920px){
  .gl-corridor-kpis{grid-template-columns:1fr;}
  .gl-corridor-dock-grid{grid-template-columns:1fr;}

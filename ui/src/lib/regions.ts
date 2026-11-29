@@ -26,70 +26,98 @@ export function regionName(code: string, locales: string[]) {
   }
 }
 
-const siteRegionCodes: Record<string, string> = {
-  "中国": "CN", "china": "CN", "cn": "CN",
-  "中国台湾": "TW", "台湾": "TW", "taiwan": "TW", "tw": "TW",
-  "中国香港": "HK", "香港": "HK", "hong kong": "HK", "hk": "HK",
-  "中国澳门": "MO", "澳门": "MO", "macau": "MO", "macao": "MO", "mo": "MO",
-  "新加坡": "SG", "singapore": "SG", "sg": "SG",
-  "美国": "US", "美西": "US", "美东": "US", "united states": "US", "usa": "US", "us": "US",
-  "德国": "DE", "germany": "DE", "de": "DE",
-  "日本": "JP", "japan": "JP", "jp": "JP",
-  "韩国": "KR", "korea": "KR", "south korea": "KR", "kr": "KR",
-  "英国": "GB", "uk": "GB", "united kingdom": "GB", "gb": "GB",
-  "荷兰": "NL", "netherlands": "NL", "nl": "NL",
-  "法国": "FR", "france": "FR", "fr": "FR",
-  "加拿大": "CA", "canada": "CA", "ca": "CA",
-  "澳大利亚": "AU", "australia": "AU", "au": "AU",
-  "马来西亚": "MY", "malaysia": "MY", "my": "MY",
-  "越南": "VN", "vietnam": "VN", "vn": "VN",
-  "泰国": "TH", "thailand": "TH", "th": "TH",
-  "印度": "IN", "india": "IN", "in": "IN",
-  "印尼": "ID", "印度尼西亚": "ID", "indonesia": "ID", "id": "ID",
-  "菲律宾": "PH", "philippines": "PH", "ph": "PH",
-  "瑞士": "CH", "switzerland": "CH", "ch": "CH",
-  "卢森堡": "LU", "luxembourg": "LU", "lu": "LU",
-  "芬兰": "FI", "finland": "FI", "fi": "FI",
-  "瑞典": "SE", "sweden": "SE", "se": "SE",
-  "爱尔兰": "IE", "ireland": "IE", "ie": "IE",
-  "意大利": "IT", "italy": "IT", "it": "IT",
-  "西班牙": "ES", "spain": "ES", "es": "ES",
-  "波兰": "PL", "poland": "PL", "pl": "PL",
-  "俄罗斯": "RU", "russia": "RU", "ru": "RU",
-  "土耳其": "TR", "turkey": "TR", "tr": "TR",
-  "巴西": "BR", "brazil": "BR", "br": "BR",
-  "阿根廷": "AR", "argentina": "AR", "ar": "AR",
-  "阿联酋": "AE", "uae": "AE", "ae": "AE",
-  "以色列": "IL", "israel": "IL", "il": "IL",
-  "南非": "ZA", "south africa": "ZA", "za": "ZA",
-  "新西兰": "NZ", "new zealand": "NZ", "nz": "NZ",
-  "奥地利": "AT", "austria": "AT", "at": "AT",
-  "比利时": "BE", "belgium": "BE", "be": "BE",
-  "挪威": "NO", "norway": "NO", "no": "NO",
-  "丹麦": "DK", "denmark": "DK", "dk": "DK",
-  "捷克": "CZ", "czechia": "CZ", "cz": "CZ",
-  "葡萄牙": "PT", "portugal": "PT", "pt": "PT",
-  "希腊": "GR", "greece": "GR", "gr": "GR",
-  "墨西哥": "MX", "mexico": "MX", "mx": "MX",
-  "智利": "CL", "chile": "CL", "cl": "CL",
-};
+const chinaSubRegionNames = new Map<string, string>([
+  ["中国台湾", "TW"], ["台湾", "TW"], ["taiwan", "TW"], ["tw", "TW"],
+  ["中国香港", "HK"], ["香港", "HK"], ["hong kong", "HK"], ["hk", "HK"],
+  ["中国澳门", "MO"], ["澳门", "MO"], ["macau", "MO"], ["macao", "MO"], ["mo", "MO"],
+]);
+
+const siteRegionNames = new Map<string, string>([
+  ["中国", "CN"], ["china", "CN"],
+  ["中国台湾", "TW"], ["台湾", "TW"], ["taiwan", "TW"],
+  ["中国香港", "HK"], ["香港", "HK"], ["hong kong", "HK"],
+  ["中国澳门", "MO"], ["澳门", "MO"], ["macau", "MO"], ["macao", "MO"],
+  ["新加坡", "SG"], ["singapore", "SG"],
+  ["美国", "US"], ["美西", "US"], ["美东", "US"], ["united states", "US"], ["usa", "US"],
+  ["德国", "DE"], ["germany", "DE"],
+  ["日本", "JP"], ["japan", "JP"],
+  ["韩国", "KR"], ["korea", "KR"], ["south korea", "KR"],
+  ["英国", "GB"], ["united kingdom", "GB"], ["uk", "GB"],
+  ["荷兰", "NL"], ["netherlands", "NL"],
+  ["法国", "FR"], ["france", "FR"],
+  ["加拿大", "CA"], ["canada", "CA"],
+  ["澳大利亚", "AU"], ["australia", "AU"],
+  ["马来西亚", "MY"], ["malaysia", "MY"],
+  ["越南", "VN"], ["vietnam", "VN"],
+  ["泰国", "TH"], ["thailand", "TH"],
+  ["印度", "IN"], ["india", "IN"],
+  ["印尼", "ID"], ["印度尼西亚", "ID"], ["indonesia", "ID"],
+  ["菲律宾", "PH"], ["philippines", "PH"],
+  ["瑞士", "CH"], ["switzerland", "CH"],
+  ["卢森堡", "LU"], ["luxembourg", "LU"],
+  ["芬兰", "FI"], ["finland", "FI"],
+  ["瑞典", "SE"], ["sweden", "SE"],
+  ["爱尔兰", "IE"], ["ireland", "IE"],
+  ["意大利", "IT"], ["italy", "IT"],
+  ["西班牙", "ES"], ["spain", "ES"],
+  ["波兰", "PL"], ["poland", "PL"],
+  ["俄罗斯", "RU"], ["russia", "RU"],
+  ["土耳其", "TR"], ["turkey", "TR"],
+  ["巴西", "BR"], ["brazil", "BR"],
+  ["阿根廷", "AR"], ["argentina", "AR"],
+  ["阿联酋", "AE"], ["uae", "AE"],
+  ["以色列", "IL"], ["israel", "IL"],
+  ["南非", "ZA"], ["south africa", "ZA"],
+  ["新西兰", "NZ"], ["new zealand", "NZ"],
+  ["奥地利", "AT"], ["austria", "AT"],
+  ["比利时", "BE"], ["belgium", "BE"],
+  ["挪威", "NO"], ["norway", "NO"],
+  ["丹麦", "DK"], ["denmark", "DK"],
+  ["捷克", "CZ"], ["czechia", "CZ"],
+  ["葡萄牙", "PT"], ["portugal", "PT"],
+  ["希腊", "GR"], ["greece", "GR"],
+  ["墨西哥", "MX"], ["mexico", "MX"],
+  ["智利", "CL"], ["chile", "CL"],
+]);
+
+// Ambiguous 2-letter ISO codes that collide with common English/IT labels
+// (IN, NO, AT, IT, BE, ID, MY) are intentionally omitted; use full names for them.
+const uppercaseSiteRegionCodes = new Set([
+  "CN", "TW", "HK", "MO", "SG", "US", "DE", "JP", "KR", "GB",
+  "NL", "FR", "CA", "AU", "VN", "TH", "PH", "CH", "LU", "FI",
+  "SE", "IE", "ES", "PL", "RU", "TR", "BR", "AR", "AE", "IL",
+  "ZA", "NZ", "DK", "CZ", "PT", "GR", "MX", "CL",
+]);
+
+function matchRegionPrefix(segment: string, table: Map<string, string>) {
+  const direct = table.get(segment);
+  if (direct) return direct;
+  const words = segment.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    const twoWords = table.get(`${words[0]} ${words[1]}`);
+    if (twoWords) return twoWords;
+  }
+  return words.length >= 1 ? table.get(words[0]) ?? "" : "";
+}
 
 export function siteRegionCode(site: { name: string }) {
-  const [first = "", second = ""] = site.name
+  const [rawFirst = "", rawSecond = ""] = site.name
     .trim()
     .split(/[-–—·｜|]/, 2)
-    .map((part) => part.trim().toLowerCase());
-  if (!first) return "";
-  if (first === "中国" || first === "china") {
-    const sub = second ? (siteRegionCodes[second] ?? siteRegionCodes[second.split(/\s+/, 1)[0] ?? ""]) : undefined;
-    return sub ?? "CN";
+    .map((part) => part.trim());
+  if (!rawFirst) return "";
+  const first = rawFirst.toLowerCase();
+  const second = rawSecond.toLowerCase();
+  if (first === "中国" || first === "china" || rawFirst === "CN") {
+    return (second ? matchRegionPrefix(second, chinaSubRegionNames) : "") || "CN";
   }
-  const direct = siteRegionCodes[first];
-  if (direct) return direct;
-  const firstWord = first.split(/\s+/, 1)[0] ?? "";
-  if (firstWord === "中国" || firstWord === "china") {
-    const secondWord = first.slice(firstWord.length).trim().split(/\s+/, 1)[0] ?? "";
-    return siteRegionCodes[secondWord] ?? "CN";
+  if (uppercaseSiteRegionCodes.has(rawFirst)) {
+    return rawFirst;
   }
-  return siteRegionCodes[firstWord] ?? "";
+  const words = first.split(/\s+/).filter(Boolean);
+  if (words[0] === "中国" || words[0] === "china") {
+    const rest = words.slice(1).join(" ");
+    return (rest ? matchRegionPrefix(rest, chinaSubRegionNames) : "") || "CN";
+  }
+  return matchRegionPrefix(first, siteRegionNames);
 }

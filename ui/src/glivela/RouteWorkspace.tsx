@@ -334,7 +334,7 @@ export function RouteWorkspace({
               <tbody key={entryId}>
                 <tr className="gl-route-group">
                   <th colSpan={4} scope="rowgroup">
-                    入口 · <NodeLabel name={nodeName(entryId)} regionCode={regions?.get(entryId)} /> <span>{group.length} 组</span>
+                    入口 · <NodeLabel name={nodeName(entryId)} regionCode={regions?.get(entryId)} /> <span className="gl-route-group-count">{group.length} 组</span>
                   </th>
                 </tr>
                 {group.flatMap((row) =>
@@ -620,6 +620,7 @@ export function RouteWorkspace({
                   mode="server"
                   landingId={landingId}
                   landingName={nodeName(landingId)}
+                  landingRegionCode={regions?.get(landingId)}
                   disabled={disabled}
                 />
               ))}
