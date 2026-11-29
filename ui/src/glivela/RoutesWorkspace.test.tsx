@@ -91,7 +91,7 @@ function findButtonByText(root: ParentNode, text: string): HTMLButtonElement {
 }
 
 function findNavButton(root: ParentNode, exactLabel: string): HTMLButtonElement {
-  const button = [...root.querySelectorAll("nav button")].find((btn) => btn.textContent?.trim() === exactLabel);
+  const button = [...root.querySelectorAll<HTMLButtonElement>("nav button")].find((btn) => btn.textContent?.trim() === exactLabel);
   if (!button) throw new Error(`Nav button not found: ${exactLabel}`);
   return button;
 }

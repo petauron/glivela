@@ -1681,6 +1681,7 @@ export function isPathSelectedOrConnected(selection: TopologySelection, path: Fu
     case "two-hop":
     case "legacy-relay":
     case "legacy-route":
+    case "legacy-branch":
       return false;
   }
 }
@@ -1736,6 +1737,7 @@ export function isEntryPoolSelectedOrConnected(selection: TopologySelection, edg
     case "two-hop":
     case "legacy-relay":
     case "legacy-route":
+    case "legacy-branch":
       return false;
   }
 }

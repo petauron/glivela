@@ -701,7 +701,7 @@ export function GlivelaControl({
           <div className="gl-tab-body" hidden={page !== "nodes"}>
             <NodeWorkspace
               now={latency.now}
-              onEgressSaved={() => refresh()}
+              onEgressSaved={async () => { await refresh(); }}
               inventory={inventory}
               names={names}
               agents={agents}
