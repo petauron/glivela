@@ -20,6 +20,7 @@ import { PanelShell, type PanelPage } from "./PanelShell";
 import { NodeWorkspace } from "./NodeWorkspace";
 import { AccountWorkspace } from "./AccountWorkspace";
 import { RouteCanvas } from "./RouteCanvas";
+import type { RouteCanvasPreset } from "./route-canvas-model";
 import { RelayPoolWorkspace, type RouteWorkspaceView } from "./RelayPoolWorkspace";
 import { AvailabilityEditor, CreateAccount, CreateRoute } from "./ControlForms";
 import { IPQuality, useIPQuality } from "./IPQuality";
@@ -433,9 +434,24 @@ export function GlivelaControl({
   );
   const [dialog, setDialog] = useState<"account" | "route" | "availability" | null>(null);
   const [routeDialogMode, setRouteDialogMode] = useState<"canvas" | "classic">("canvas");
+  const [routeCanvasPreset, setRouteCanvasPreset] = useState<RouteCanvasPreset | null>(null);
+  const [routeDialogSeq, setRouteDialogSeq] = useState(0);
   const [routeCanvasLocked, setRouteCanvasLocked] = useState(false);
   const [pauseNode, setPauseNode] = useState("");
   const [createdAccountId, setCreatedAccountId] = useState("");
+
+  const openRouteCanvas = useCallback((preset?: RouteCanvasPreset) => {
+    setRouteCanvasPreset(preset ?? null);
+    setRouteDialogMode("canvas");
+    setRouteDialogSeq((seq) => seq + 1);
+    setDialog("route");
+  }, []);
+
+  const closeDialog = useCallback(() => {
+    setDialog(null);
+    setRouteCanvasPreset(null);
+    setRouteCanvasLocked(false);
+  }, []);
 
   const navigateTo = useCallback((next: PanelPage) => {
     ++feedbackEpoch.current;
@@ -500,7 +516,7 @@ export function GlivelaControl({
     const ok = await change(operation, body);
     if (ok) {
       const refreshErr = lastWriteRefreshError.current;
-      setDialog(null);
+      closeDialog();
       if (operation === "accounts") {
         setPage("accounts");
         setCreatedAccountId((body as { id: string }).id);
@@ -625,10 +641,7 @@ export function GlivelaControl({
         ) : inventory && page === "routes" && routesView !== "manage" ? (
           <Button
             disabled={disabled}
-            onClick={() => {
-              setRouteDialogMode("canvas");
-              setDialog("route");
-            }}
+            onClick={() => openRouteCanvas()}
           >
             <Plus />
             新增线路
@@ -849,10 +862,7 @@ export function GlivelaControl({
               }
               onRefreshInventory={() => void manualRefresh()}
               onOpenAccountSubscription={(accountId, routeIds) => focusAccountSubscription(accountId, routeIds)}
-              onCreateRoute={() => {
-                setRouteDialogMode("canvas");
-                setDialog("route");
-              }}
+              onCreateRoute={(preset) => openRouteCanvas(preset)}
               onCreateAccount={() => navigateTo("accounts")}
             />
           </div>
@@ -879,8 +889,7 @@ export function GlivelaControl({
               open
               onOpenChange={(open) => {
                 if (!open && !(dialog === "route" && routeCanvasLocked)) {
-                  setDialog(null);
-                  setRouteCanvasLocked(false);
+                  closeDialog();
                 }
               }}
             >
@@ -903,7 +912,7 @@ export function GlivelaControl({
                       ? "选择此账户可使用的入口。"
                       : dialog === "route"
                         ? routeDialogMode === "canvas"
-                          ? "从空白画布按步骤组合入口组、可选中转与固定出口，确认后顺序保存。"
+                          ? "请核对入口组、转发方式与固定出口，确认后顺序保存。"
                           : "只选择已登记并授权的传输关系。"
                         : "保留配置、身份、授权和账本。"}
                   </SheetDescription>
@@ -914,11 +923,13 @@ export function GlivelaControl({
                   ) : dialog === "route" ? (
                     routeDialogMode === "canvas" ? (
                       <RouteCanvas
+                        key={routeDialogSeq}
                         inventory={inventory}
                         names={names}
                         regions={regions}
                         now={latency.now}
                         busy={busy}
+                        initialPreset={routeCanvasPreset ?? undefined}
                         onLockChange={setRouteCanvasLocked}
                         executeBatch={runManagedBatch}
                         onRefreshInventory={() => refresh()}
@@ -928,25 +939,25 @@ export function GlivelaControl({
                         onViewSavedRoute={(routeId, delivery) => {
                           const saved = recordDelivery(delivery);
                           const item = saved.routes.find((r) => r.routeId === routeId);
-                          setDialog(null);
-                          setRouteCanvasLocked(false);
+                          closeDialog();
                           focusSavedRoute(routeId, item ? deliveredRouteDisplayLabel(item, names, regions) : undefined, saved.accountId);
                         }}
                         onViewAccountSubscription={(accountId, delivery) => {
                           const saved = recordDelivery(delivery);
-                          setDialog(null);
-                          setRouteCanvasLocked(false);
+                          closeDialog();
                           focusAccountSubscription(
                             accountId,
                             saved.routes.map((r) => r.routeId),
                           );
                         }}
                         onClose={() => {
-                          setDialog(null);
-                          setRouteCanvasLocked(false);
+                          closeDialog();
                           setPage("routes");
                         }}
-                        onSwitchToClassicForm={() => setRouteDialogMode("classic")}
+                        onSwitchToClassicForm={() => {
+                          setRouteCanvasPreset(null);
+                          setRouteDialogMode("classic");
+                        }}
                       />
                     ) : (
                       <div className="gl-rc-classic-wrap">

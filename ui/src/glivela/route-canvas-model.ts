@@ -20,6 +20,7 @@ import {
   isValidIdentifier,
   normalizeRelayPoolMember,
   validatePoolDraft,
+  type CorridorBlock,
 } from "./relay-pool-model";
 
 export type CanvasStep = "entry-group" | "relay" | "landing" | "review";
@@ -71,6 +72,17 @@ export type RouteCanvasDraft = {
   newPool: DraftNewPool;
   egressId: string;
   advanced: RouteCanvasAdvanced;
+};
+
+export type RouteCanvasPreset = {
+  corridorId?: string;
+  corridorKind?: CorridorBlock["kind"];
+  relayMode: RelayChoiceMode;
+  existingPoolId?: string;
+  egressId?: string;
+  initialStep?: CanvasStep;
+  contextTitle: string;
+  contextNote: string;
 };
 
 export type ExternalRevisionConflict = {
@@ -162,25 +174,177 @@ export function createInitialDraftPool(existingPools: readonly RelayPoolView[] =
   };
 }
 
+export function resolveInitialCanvasStep(preset?: RouteCanvasPreset): CanvasStep {
+  return preset?.initialStep ?? "entry-group";
+}
+
+export function buildCorridorAddEntryPreset(
+  corridor: CorridorBlock,
+  inventory: Inventory,
+  names: Map<string, string>,
+): RouteCanvasPreset {
+  const { retiredIds } = activeEndpointSet(inventory);
+  const pools = inventory.relayPools ?? [];
+  const poolsById = new Map(pools.map((p) => [p.id, p]));
+  const isLiveLanding = (id: string): boolean =>
+    Boolean(inventory.runtimes.find((rt) => rt.role === "landing" && rt.id === id && !retiredIds.has(rt.id)));
+  const hasUsablePoolMember = (pool: RelayPoolView): boolean =>
+    pool.members.some((m) => !m.drained && !retiredIds.has(m.nodeId));
+  const singleCompatibleLandingId = (exitIds: readonly string[], pool?: RelayPoolView): string => {
+    if (exitIds.length !== 1) return "";
+    const candidate = exitIds[0];
+    if (!isLiveLanding(candidate)) return "";
+    if (pool && pool.members.some((m) => m.nodeId === candidate)) return "";
+    return candidate;
+  };
+
+  if (corridor.kind === "direct") {
+    const landingId = corridor.exits[0]?.landingId ?? "";
+    const validLandingId = landingId && isLiveLanding(landingId) ? landingId : "";
+    const landingName = names.get(landingId) ?? corridor.exits[0]?.name ?? landingId;
+    return {
+      corridorId: corridor.id,
+      corridorKind: "direct",
+      relayMode: "direct",
+      egressId: validLandingId || undefined,
+      initialStep: "entry-group",
+      contextTitle: `添加到直连走廊 · ${landingName}`,
+      contextNote: validLandingId
+        ? `已预选「直达出口」与固定出口「${landingName}」；请选择已授权入口，保存前不会发起任何写入。`
+        : "已预选「直达出口」；原出口节点当前不可用，请显式选择入口与有效固定出口。",
+    };
+  }
+
+  if (corridor.kind === "pool") {
+    const poolId = corridor.hub?.kind === "pool" ? corridor.hub.id : "";
+    const livePool = poolId ? poolsById.get(poolId) : undefined;
+    const poolName = livePool?.name ?? corridor.hub?.name ?? poolId;
+    const exitIds = [...new Set(corridor.exits.map((ex) => ex.landingId))];
+    if (livePool) {
+      const uniqueExitId = singleCompatibleLandingId(exitIds, livePool);
+      const uniqueExitName = uniqueExitId ? (names.get(uniqueExitId) ?? uniqueExitId) : "";
+      return {
+        corridorId: corridor.id,
+        corridorKind: "pool",
+        relayMode: "existing-pool",
+        existingPoolId: livePool.id,
+        egressId: uniqueExitId || undefined,
+        initialStep: "entry-group",
+        contextTitle: `添加到中转池走廊 · ${poolName}`,
+        contextNote: uniqueExitId
+          ? `已预选中转池「${poolName}」与唯一固定出口「${uniqueExitName}」；复用现有池不会修改池成员。`
+          : `已预选中转池「${poolName}」；该走廊包含 ${exitIds.length} 个出口，请继续选择入口与本次目标固定出口（不会修改池成员）。`,
+      };
+    }
+    return {
+      corridorId: corridor.id,
+      corridorKind: "pool",
+      relayMode: pools.length > 0 ? "existing-pool" : "new-pool",
+      initialStep: "relay",
+      contextTitle: `添加到中转池走廊 · ${poolName}`,
+      contextNote: "原中转池已变动，请先重新选择或新建中转池，再选择入口与固定出口。",
+    };
+  }
+
+  // Fixed-relay corridor: legacy fixed single-relay creation is not offered and never silently downgraded to direct.
+  const hubName = corridor.hub?.name ?? corridor.title;
+  const corridorRouteIdSet = new Set(corridor.hub?.routeIds ?? []);
+  const corridorRoutes = inventory.routes.filter((r) => corridorRouteIdSet.has(r.id));
+  const pendingPoolIds = [
+    ...new Set(corridorRoutes.map((r) => r.pendingRelayPoolId).filter((id): id is string => Boolean(id))),
+  ];
+  const livePendingPools = pendingPoolIds
+    .map((id) => poolsById.get(id))
+    .filter((p): p is RelayPoolView => Boolean(p));
+  const exitIds = [...new Set(corridor.exits.map((ex) => ex.landingId))];
+
+  if (pendingPoolIds.length === 1 && livePendingPools.length === 1) {
+    const targetPool = livePendingPools[0];
+    if (hasUsablePoolMember(targetPool)) {
+      const uniqueExitId = singleCompatibleLandingId(exitIds, targetPool);
+      const uniqueExitName = uniqueExitId ? (names.get(uniqueExitId) ?? uniqueExitId) : "";
+      return {
+        corridorId: corridor.id,
+        corridorKind: "fixed-relay",
+        relayMode: "existing-pool",
+        existingPoolId: targetPool.id,
+        egressId: uniqueExitId || undefined,
+        initialStep: "entry-group",
+        contextTitle: `为「${hubName}」中转走廊新增池化入口`,
+        contextNote: uniqueExitId
+          ? `旧固定单中转不再新建；已预选其预置中转池「${targetPool.name}」与固定出口「${uniqueExitName}」，不会改动现有固定中转线路或池成员。`
+          : `旧固定单中转不再新建；已预选其预置中转池「${targetPool.name}」，请继续选择入口与本次目标固定出口（不会改动现有固定中转线路或池成员）。`,
+      };
+    }
+    const hasOtherUsablePool = pools.some((p) => p.id !== targetPool.id && hasUsablePoolMember(p));
+    return {
+      corridorId: corridor.id,
+      corridorKind: "fixed-relay",
+      relayMode: hasOtherUsablePool ? "existing-pool" : "new-pool",
+      initialStep: "relay",
+      contextTitle: `为「${hubName}」中转走廊新增池化入口`,
+      contextNote: `旧固定单中转不再新建；预置中转池「${targetPool.name}」当前暂无可用未排空成员，请先显式选择可用中转池或新建中转池，再选择入口与固定出口（不会改动现有固定中转线路或池成员）。`,
+    };
+  }
+
+  const hasAnyUsablePool = pools.some(hasUsablePoolMember);
+  return {
+    corridorId: corridor.id,
+    corridorKind: "fixed-relay",
+    relayMode: hasAnyUsablePool ? "existing-pool" : "new-pool",
+    initialStep: "relay",
+    contextTitle: `为「${hubName}」中转走廊新增池化入口`,
+    contextNote:
+      pendingPoolIds.length > 1
+        ? `旧固定单中转不再新建，且当前走廊关联了 ${pendingPoolIds.length} 个预置中转池；请先显式选择目标中转池，再选择入口与固定出口（不会改动现有固定中转线路）。`
+        : hasAnyUsablePool
+          ? "旧固定单中转不再新建，当前走廊未绑定唯一预置中转池；请先显式选择现有中转池或新建中转池，再选择入口与固定出口（不会改动现有固定中转线路）。"
+          : "旧固定单中转不再新建，当前暂无可用中转池；请先配置新建中转池，再选择入口与固定出口（不会改动现有固定中转线路）。",
+  };
+}
+
 export function createInitialCanvasDraft(
   inventory: Inventory,
-  options?: { reuseEntryIds?: string[]; accountId?: string },
+  options?: { reuseEntryIds?: string[]; accountId?: string; preset?: RouteCanvasPreset },
 ): RouteCanvasDraft {
   const defaultAccountId =
     options?.accountId ?? (inventory.accounts.length === 1 ? inventory.accounts[0].account.id : "");
   const reuseIds = options?.reuseEntryIds ? [...new Set(options.reuseEntryIds)] : [];
+  const preset = options?.preset;
+  const pools = inventory.relayPools ?? [];
+
+  let relayMode: RelayChoiceMode = "direct";
+  let existingPoolId = "";
+  let egressId = "";
+  if (preset) {
+    const { retiredIds } = activeEndpointSet(inventory);
+    const presetPoolValid = Boolean(preset.existingPoolId && pools.some((p) => p.id === preset.existingPoolId));
+    if (preset.relayMode === "existing-pool") {
+      relayMode = presetPoolValid || pools.length > 0 ? "existing-pool" : "new-pool";
+      existingPoolId = presetPoolValid ? (preset.existingPoolId ?? "") : "";
+    } else {
+      relayMode = preset.relayMode;
+    }
+    if (
+      preset.egressId &&
+      inventory.runtimes.some((rt) => rt.role === "landing" && rt.id === preset.egressId && !retiredIds.has(rt.id))
+    ) {
+      egressId = preset.egressId;
+    }
+  }
+
   return {
-    started: reuseIds.length > 0,
+    started: reuseIds.length > 0 || Boolean(preset),
     accountId: defaultAccountId,
     rows: reuseIds.map((entryId) => ({
       routeId: makeRouteId(),
       entryId,
       status: "pending",
     })),
-    relayMode: "direct",
-    existingPoolId: "",
-    newPool: createInitialDraftPool(inventory.relayPools ?? []),
-    egressId: "",
+    relayMode,
+    existingPoolId,
+    newPool: createInitialDraftPool(pools),
+    egressId,
     advanced: {
       udp: false,
       hideNative: false,
@@ -439,6 +603,11 @@ export function evaluateEntryCandidates(
       }
       if (draft.relayMode !== "direct" && !rt.relayPoolCapable) {
         reasons.push("该入口尚未上报中转池能力，暂不可用于中转线路");
+      }
+      if (draft.egressId && rt.id === draft.egressId) {
+        reasons.push("与已选固定出口同节点，不能同时作为入口与出口");
+      } else if (draft.egressId && draft.relayMode === "direct" && !rt.peers.includes(draft.egressId)) {
+        reasons.push(`尚未授权直连至「${names.get(draft.egressId) ?? draft.egressId}」`);
       }
       if (alreadyAdded) {
         reasons.push("已在当前入口组中");
