@@ -11,6 +11,7 @@ import { accountDisplayLabel, evaluateLiveRouteStage } from "./route-delivery";
 import {
   buildRouteChangePayload,
   formatSampleAge,
+  indexTwoHopLatencies,
   summarizePooledRoute,
   type PooledRouteSummary,
 } from "./relay-pool-model";
@@ -106,7 +107,9 @@ export function RouteWorkspace({
     isThreeHop(row) ? undefined : latency.values.get(latencyKey(row.entryId, landingId, landingId === row.ipv4EgressId ? row.ipv4Port ?? 0 : row.port));
   const state = (row: Route) => routeLabels[row.state] ?? "未确认";
   const paused = (id: string) => isSuspensionActive(inventory.availability?.nodes[id], latency.now);
-  const pooledSummary = (row: Route) => (row.relayPoolId ? summarizePooledRoute(row, inventory, latency.now) : undefined);
+  const latencyIndex = indexTwoHopLatencies(latency.values);
+  const pooledSummary = (row: Route) =>
+    row.relayPoolId ? summarizePooledRoute(row, inventory, latency.now, latency.values, latencyIndex) : undefined;
 
   const listState = (row: Route) => {
     if (!row.enabled) return { enabled: false, detail: "线路开关已关闭。" };
@@ -556,9 +559,9 @@ export function RouteWorkspace({
 
           {currentPooled ? (
             <section className="gl-route-latencies">
-              <h3>完整路径探活采样（burstObservatory）</h3>
+              <h3>完整路径探活与逐段 TCP 延迟</h3>
               <p className="gl-context-copy">
-                区分期望配置、节点回执与入口低频采样；采样异常不会触发节点重启或配置重载。
+                端到端探活来自入口 burstObservatory；第一跳（入口 → 中转）与第二跳（中转 → 落地）为节点间 24000 端口 TCP 建连采样，便于定位具体哪一跳异常，采样异常不会触发节点重启或配置重载。
               </p>
               {currentPooled.paths.length === 0 ? (
                 <p className="gl-context-copy">关联中转池当前没有成员（Fail-Closed 阻断）。</p>
@@ -566,35 +569,69 @@ export function RouteWorkspace({
                 <ul className="gl-route-pool-paths">
                   {currentPooled.paths.map((path) => (
                     <li key={path.id} className="gl-route-pool-path-item">
-                      <div>
-                        <strong>
-                          #{path.memberOrder} <NodeLabel name={nodeName(path.relayNodeId)} regionCode={regions?.get(path.relayNodeId)} />
-                        </strong>
-                        <small className="gl-route-meta">
-                          回执：{path.admitted ? "已准入" : path.memberDrained ? "已排空" : path.nodeSuspended ? "节点停用" : "未准入"}
-                        </small>
+                      <div className="gl-route-pool-path-head">
+                        <div>
+                          <strong>
+                            #{path.memberOrder} <NodeLabel name={nodeName(path.relayNodeId)} regionCode={regions?.get(path.relayNodeId)} />
+                          </strong>
+                          <small className="gl-route-meta">
+                            回执：{path.admitted ? "已准入" : path.memberDrained ? "已排空" : path.nodeSuspended ? "节点停用" : "未准入"}
+                          </small>
+                        </div>
+                        <div className="gl-route-pool-path-metric">
+                          {path.telemetry.state === "healthy" ? (
+                            <span className="gl-latency-value" data-tone={(path.telemetry.delayMs ?? 0) > 100 ? "slow" : "fast"}>
+                              {path.telemetry.delayMs} ms
+                            </span>
+                          ) : path.telemetry.state === "unhealthy" ? (
+                            <span className="gl-latency-value" data-tone="failure">
+                              失败
+                            </span>
+                          ) : path.telemetry.state === "stale" ? (
+                            <span className="gl-latency-value" data-tone="muted">
+                              样本过期
+                            </span>
+                          ) : (
+                            <span className="gl-secondary">尚无样本</span>
+                          )}
+                          <small className="gl-route-meta">
+                            端到端 · {path.telemetry.sampledAt ? formatSampleAge(path.telemetry.sampledAt, latency.now) : "—"}
+                            {path.telemetry.allSamples > 0 ? ` · ${path.telemetry.failedSamples}/${path.telemetry.allSamples} 失败` : ""}
+                          </small>
+                        </div>
                       </div>
-                      <div className="gl-route-pool-path-metric">
-                        {path.telemetry.state === "healthy" ? (
-                          <span className="gl-latency-value" data-tone={(path.telemetry.delayMs ?? 0) > 100 ? "slow" : "fast"}>
-                            {path.telemetry.delayMs} ms
-                          </span>
-                        ) : path.telemetry.state === "unhealthy" ? (
-                          <span className="gl-latency-value" data-tone="failure">
-                            失败
-                          </span>
-                        ) : path.telemetry.state === "stale" ? (
-                          <span className="gl-latency-value" data-tone="muted">
-                            样本过期
-                          </span>
-                        ) : (
-                          <span className="gl-secondary">尚无样本</span>
-                        )}
-                        <small className="gl-route-meta">
-                          {path.telemetry.sampledAt ? formatSampleAge(path.telemetry.sampledAt, latency.now) : "—"}
-                          {path.telemetry.allSamples > 0 ? ` · ${path.telemetry.failedSamples}/${path.telemetry.allSamples} 失败` : ""}
-                        </small>
-                      </div>
+                      {path.admitted || path.leg1Latency || path.leg2Latency ? (
+                        <div className="gl-route-pool-legs">
+                          <div className="gl-route-pool-leg-row" data-leg="1" data-probe-key={path.leg1ProbeKey}>
+                            <span
+                              className="gl-route-pool-leg-label"
+                              title={`${nodeName(path.entryId)} → ${nodeName(path.relayNodeId)} :24000`}
+                            >
+                              第一跳 · 入口 → 中转
+                            </span>
+                            <LatencyCell
+                              value={path.leg1Latency}
+                              now={latency.now}
+                              failed={!!latency.error}
+                              title="第一跳（入口到中转 24000）TCP 建连；失败率按最近检测的连接次数计算，不等于 ICMP 丢包率。"
+                            />
+                          </div>
+                          <div className="gl-route-pool-leg-row" data-leg="2" data-probe-key={path.leg2ProbeKey}>
+                            <span
+                              className="gl-route-pool-leg-label"
+                              title={`${nodeName(path.relayNodeId)} → ${nodeName(path.egressId)} :24000`}
+                            >
+                              第二跳 · 中转 → 落地
+                            </span>
+                            <LatencyCell
+                              value={path.leg2Latency}
+                              now={latency.now}
+                              failed={!!latency.error}
+                              title="第二跳（中转到落地 24000）TCP 建连；失败率按最近检测的连接次数计算，不等于 ICMP 丢包率。"
+                            />
+                          </div>
+                        </div>
+                      ) : null}
                     </li>
                   ))}
                 </ul>

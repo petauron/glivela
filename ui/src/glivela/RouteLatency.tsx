@@ -53,7 +53,7 @@ export function useRouteLatencies(enabled: boolean, load: Loader) {
   return { values: new Map(values.map(value => [latencyKey(value.entryId, value.landingId, value.port, value.source, value.address), value])), busy, error, now, refresh };
 }
 
-export function LatencyCell({ value, now, failed = false, hideEmpty = false }: { value?: RouteLatency; now: number; failed?: boolean; hideEmpty?: boolean }) {
+export function LatencyCell({ value, now, failed = false, hideEmpty = false, title }: { value?: RouteLatency; now: number; failed?: boolean; hideEmpty?: boolean; title?: string }) {
   value ??= { entryId: "", landingId: "", port: 1080, state: "unknown", samples: 0 };
   const history = (value.history ?? []).slice(-10);
   const lastHistory = history[history.length - 1];
@@ -93,7 +93,7 @@ export function LatencyCell({ value, now, failed = false, hideEmpty = false }: {
       return <span key={sample ? `${sample.checkedAt}-${index}` : `empty-${index}`} className="gl-latency-cell" data-tone={tone} role="listitem" tabIndex={sample ? 0 : undefined} aria-label={description}><span className="gl-latency-tooltip" aria-hidden="true"><span>{at || "暂无数据"}</span><strong>{detail}</strong></span></span>;
     })}
   </div>;
-  return <div className="gl-latency-summary" data-single={history.length === 0 ? "true" : undefined} data-inactive={stale || value.state === "unavailable" ? "true" : undefined} title="入口到落地 TCP 建连；失败率按最近检测的连接次数计算，不等于 ICMP 丢包率。">
+  return <div className="gl-latency-summary" data-single={history.length === 0 ? "true" : undefined} data-inactive={stale || value.state === "unavailable" ? "true" : undefined} title={title ?? "入口到落地 TCP 建连；失败率按最近检测的连接次数计算，不等于 ICMP 丢包率。"}>
     <div className="gl-latency-column">
       <div className="gl-latency-heading"><span>延迟</span><i aria-hidden="true" /><span className="gl-latency-value" data-tone={tone} title={latencyTitle} aria-label={latencyTitle}>{!hasValue && value.state === "pending" ? "检测中" : latencyText}</span></div>
       {history.length ? cells("latency") : null}

@@ -84,6 +84,11 @@ export type FullPathStatus = {
   landingAppliedRev: string;
   // Layer 3: Low-frequency Observatory telemetry sample
   telemetry: EvaluatedObservatorySample;
+  // Layer 3b: Per-leg TCP handshake probes (Leg 1: entry -> relay:24000, Leg 2: relay -> landing:24000)
+  leg1Latency?: RouteLatency;
+  leg2Latency?: RouteLatency;
+  leg1ProbeKey?: string;
+  leg2ProbeKey?: string;
 };
 
 export type PooledRouteSummary = {
@@ -504,6 +509,107 @@ export function findTwoHopLatency(
   return undefined;
 }
 
+export type RelayPoolLegLatencies = {
+  leg1?: RouteLatency;
+  leg2?: RouteLatency;
+  leg1ProbeKey?: string;
+  leg2ProbeKey?: string;
+};
+
+// Match sourced per-leg TCP probes on port 24000 for a pooled three-hop path:
+// Leg 1 (entry -> relay:24000) and Leg 2 (relay -> fixed landing:24000),
+// mirroring backend resolveRelayMemberHops without guessing on ambiguity.
+export function findRelayPoolLegLatencies(
+  latencies: Map<string, RouteLatency>,
+  route: Route,
+  member: Pick<RelayPoolMemberView, "nodeId" | "ingressIpv4" | "ingressIpv6" | "egressIpv4" | "egressIpv6">,
+  entryRelayConfigs?: Record<string, EntryRelayConfig>,
+  index?: TwoHopLatencyIndex,
+  entryRuntime?: Pick<Runtime, "publicIpv4" | "publicIpv6">,
+): RelayPoolLegLatencies {
+  if (member.nodeId === route.entryId || member.nodeId === route.egressId) {
+    return {};
+  }
+  const lookupSourced = (fromId: string, toId: string): RouteLatency[] => {
+    const bucketKey = latencyKey(fromId, toId, RELAY_POOL_PORT);
+    const raw = index
+      ? index.get(bucketKey) ?? []
+      : [...latencies.values()].filter(
+          (item) => item.entryId === fromId && item.landingId === toId && item.port === RELAY_POOL_PORT,
+        );
+    return raw.filter((item) => {
+      const src = item.source?.trim() ?? "";
+      const addr = stripEndpointPort(item.address);
+      return src !== "" && addr !== "" && src !== addr && src.includes(":") === addr.includes(":");
+    });
+  };
+
+  // Leg 1: entry -> relay:24000
+  let leg1Candidates = lookupSourced(route.entryId, member.nodeId);
+  if (route.ingressFamily === "ipv4" || route.ingressFamily === "ipv6") {
+    const wantIpv6 = route.ingressFamily === "ipv6";
+    leg1Candidates = leg1Candidates.filter((item) => stripEndpointPort(item.address).includes(":") === wantIpv6);
+  }
+  const ingressV4 = member.ingressIpv4?.trim() ?? "";
+  const ingressV6 = member.ingressIpv6?.trim() ?? "";
+  leg1Candidates = leg1Candidates.filter((item) => {
+    const addr = stripEndpointPort(item.address);
+    return addr.includes(":") ? ingressV6 !== "" && addr === ingressV6 : ingressV4 !== "" && addr === ingressV4;
+  });
+  const entryCfg = entryRelayConfigs?.[route.entryId];
+  const cfgSrcV4 = entryCfg?.sourceIpv4?.trim() ?? "";
+  const cfgSrcV6 = entryCfg?.sourceIpv6?.trim() ?? "";
+  leg1Candidates = leg1Candidates.filter((item) => {
+    const src = item.source?.trim() ?? "";
+    if (src.includes(":")) return cfgSrcV6 === "" || src === cfgSrcV6;
+    return cfgSrcV4 === "" || src === cfgSrcV4;
+  });
+  if (leg1Candidates.length > 1 && !route.ingressFamily) {
+    const v6 = leg1Candidates.filter((item) => stripEndpointPort(item.address).includes(":"));
+    if (v6.length > 0) leg1Candidates = v6;
+  }
+  if (leg1Candidates.length > 1 && entryRuntime) {
+    const rtSrcV4 = entryRuntime.publicIpv4?.trim() ?? "";
+    const rtSrcV6 = entryRuntime.publicIpv6?.trim() ?? "";
+    const byRuntime = leg1Candidates.filter((item) => {
+      const src = item.source?.trim() ?? "";
+      return src.includes(":") ? rtSrcV6 !== "" && src === rtSrcV6 : rtSrcV4 !== "" && src === rtSrcV4;
+    });
+    if (byRuntime.length > 0) leg1Candidates = byRuntime;
+  }
+  const leg1 = leg1Candidates.length === 1 ? leg1Candidates[0] : undefined;
+
+  // Leg 2: relay -> fixed landing:24000
+  let leg2Candidates = lookupSourced(member.nodeId, route.egressId);
+  const landingAddr = stripEndpointPort(route.landingAddress);
+  const egressV4 = member.egressIpv4?.trim() ?? "";
+  const egressV6 = member.egressIpv6?.trim() ?? "";
+  if (landingAddr) {
+    const wantIpv6 = landingAddr.includes(":");
+    const expectedEgress = wantIpv6 ? egressV6 : egressV4;
+    leg2Candidates =
+      expectedEgress === "" || expectedEgress === landingAddr
+        ? []
+        : leg2Candidates.filter(
+            (item) => stripEndpointPort(item.address) === landingAddr && item.source?.trim() === expectedEgress,
+          );
+  } else {
+    leg2Candidates = leg2Candidates.filter((item) => {
+      const addr = stripEndpointPort(item.address);
+      const expectedEgress = addr.includes(":") ? egressV6 : egressV4;
+      return expectedEgress !== "" && expectedEgress !== addr && item.source?.trim() === expectedEgress;
+    });
+  }
+  const leg2 = leg2Candidates.length === 1 ? leg2Candidates[0] : undefined;
+
+  return {
+    leg1,
+    leg2,
+    leg1ProbeKey: leg1 ? latencyKey(leg1.entryId, leg1.landingId, leg1.port, leg1.source, leg1.address) : undefined,
+    leg2ProbeKey: leg2 ? latencyKey(leg2.entryId, leg2.landingId, leg2.port, leg2.source, leg2.address) : undefined,
+  };
+}
+
 export function evaluateTwoHopLatencyState(
   lat: RouteLatency | undefined,
   now: number,
@@ -915,7 +1021,13 @@ export function findRouteObservatorySample(
   );
 }
 
-export function summarizePooledRoute(route: Route, inventory: Inventory, now: number): PooledRouteSummary {
+export function summarizePooledRoute(
+  route: Route,
+  inventory: Inventory,
+  now: number,
+  latencies?: Map<string, RouteLatency>,
+  latencyIndex?: TwoHopLatencyIndex,
+): PooledRouteSummary {
   const pool = (inventory.relayPools ?? []).find((item) => item.id === route.relayPoolId);
   const runtimesById = new Map(inventory.runtimes.map((rt) => [rt.id, rt]));
   const entryRt = runtimesById.get(route.entryId);
@@ -928,6 +1040,9 @@ export function summarizePooledRoute(route: Route, inventory: Inventory, now: nu
       const relayRt = runtimesById.get(member.nodeId);
       const sample = findRouteObservatorySample(inventory.observatoryPaths, route, member.nodeId);
       const telemetry = evaluateObservatorySample(sample, route.entryId, inventory.entryRelayConfigs, now);
+      const legLatencies = latencies
+        ? findRelayPoolLegLatencies(latencies, route, member, inventory.entryRelayConfigs, latencyIndex, entryRt)
+        : undefined;
       const admitted =
         route.activeRelayIds !== undefined
           ? admittedSet.has(member.nodeId)
@@ -956,6 +1071,10 @@ export function summarizePooledRoute(route: Route, inventory: Inventory, now: nu
         landingDesiredRev: landingRt?.revision ?? "0",
         landingAppliedRev: landingRt?.appliedRevision ?? "0",
         telemetry,
+        leg1Latency: legLatencies?.leg1,
+        leg2Latency: legLatencies?.leg2,
+        leg1ProbeKey: legLatencies?.leg1ProbeKey,
+        leg2ProbeKey: legLatencies?.leg2ProbeKey,
       });
     });
   }
@@ -1053,14 +1172,13 @@ export function buildTopologyModel(params: {
   const poolsAll = inventory.relayPools ?? [];
   const routesRaw = inventory.routes.filter((r) => !entryFilter || r.entryId === entryFilter);
 
+  const latencyIndex = indexTwoHopLatencies(latencies);
   const summaryByRouteId = new Map<string, PooledRouteSummary>();
   for (const route of routesRaw) {
     if (routeTopologyKind(route) === "pooled") {
-      summaryByRouteId.set(route.id, summarizePooledRoute(route, inventory, now));
+      summaryByRouteId.set(route.id, summarizePooledRoute(route, inventory, now, latencies, latencyIndex));
     }
   }
-
-  const latencyIndex = indexTwoHopLatencies(latencies);
 
   const routeMatchesFilter = (route: Route): boolean => {
     const kind = routeTopologyKind(route);
@@ -3212,9 +3330,10 @@ export function buildCorridorTopologyLayout(params: {
   const activeLandingIds = new Set<string>();
 
   // 1) Active Bound Pool Corridors (only pools with >= 1 actually bound route!)
+  const corridorLatencyIndex = indexTwoHopLatencies(latencies);
   for (const poolNode of activePoolNodes) {
     const routes = pooledByPoolId.get(poolNode.id) ?? [];
-    const summaries = routes.map((r) => summarizePooledRoute(r, inventory, now));
+    const summaries = routes.map((r) => summarizePooledRoute(r, inventory, now, latencies, corridorLatencyIndex));
     const entryGroups = new Map<string, PooledRouteSummary[]>();
     const exitGroups = new Map<string, PooledRouteSummary[]>();
     for (const s of summaries) {

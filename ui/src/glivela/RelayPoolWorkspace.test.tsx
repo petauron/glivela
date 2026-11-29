@@ -2599,3 +2599,101 @@ it("diffs consecutive route traffic samples in RelayPoolWorkspace, preserves liv
     div.remove();
   }
 });
+
+it("renders per-leg TCP latencies alongside Observatory end-to-end telemetry in pooled RouteWorkspace inspector", async () => {
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  const inv = fixtureInventory(now);
+  const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+  const leg1Key = latencyKey("entry-a", "relay-1", 24000, "198.51.100.2", "198.51.100.11");
+  const leg2Key = latencyKey("relay-1", "landing-pooled", 24000, "198.51.100.11", "198.51.100.30");
+  const latencies = new Map<string, RouteLatency>([
+    [
+      leg1Key,
+      {
+        entryId: "entry-a",
+        landingId: "relay-1",
+        port: 24000,
+        source: "198.51.100.2",
+        address: "198.51.100.11",
+        state: "ready",
+        latencyMs: 18,
+        samples: 3,
+        checkedAt: new Date(now - 4_000).toISOString(),
+        history: [{ checkedAt: new Date(now - 4_000).toISOString(), latencyMs: 18, samples: 3 }],
+      },
+    ],
+    [
+      leg2Key,
+      {
+        entryId: "relay-1",
+        landingId: "landing-pooled",
+        port: 24000,
+        source: "198.51.100.11",
+        address: "198.51.100.30",
+        state: "ready",
+        latencyMs: 24,
+        samples: 3,
+        checkedAt: new Date(now - 4_000).toISOString(),
+        history: [{ checkedAt: new Date(now - 4_000).toISOString(), latencyMs: 24, samples: 3 }],
+      },
+    ],
+  ]);
+
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    await act(async () => {
+      root.render(
+        <RouteWorkspace
+          inventory={inv}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: latencies, now, busy: false, error: "", refresh: vi.fn(async () => {}) }}
+          loadSpeeds={vi.fn(async () => ({ revision: "0", tests: [], channels: [] }))}
+          active={false}
+        />,
+      );
+    });
+
+    const pooledBtn = [...div.querySelectorAll("button.gl-route-name")].find((b) => b.textContent === "Fixed Exit") as HTMLButtonElement;
+    await act(async () => {
+      pooledBtn.click();
+    });
+
+    const inspector = div.querySelector(".gl-inspector")!;
+    expect(inspector.textContent).toContain("36 ms");
+    const leg1Row = inspector.querySelector(`.gl-route-pool-leg-row[data-leg="1"]`)!;
+    const leg2Row = inspector.querySelector(`.gl-route-pool-leg-row[data-leg="2"]`)!;
+    expect(leg1Row.getAttribute("data-probe-key")).toBe(leg1Key);
+    expect(leg1Row.textContent).toContain("第一跳 · 入口 → 中转");
+    expect(leg1Row.textContent).toContain("18 ms");
+    expect(leg2Row.getAttribute("data-probe-key")).toBe(leg2Key);
+    expect(leg2Row.textContent).toContain("第二跳 · 中转 → 落地");
+    expect(leg2Row.textContent).toContain("24 ms");
+    // Unadmitted relay-2 has no leg samples and should not render an empty leg block
+    expect(inspector.querySelectorAll(".gl-route-pool-legs")).toHaveLength(1);
+
+    // When Leg 2 has not yet been reported (e.g. older relay node), Leg 1 remains visible and Leg 2 degrades cleanly
+    const leg1Only = new Map<string, RouteLatency>([[leg1Key, latencies.get(leg1Key)!]]);
+    await act(async () => {
+      root.render(
+        <RouteWorkspace
+          inventory={inv}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: leg1Only, now, busy: false, error: "", refresh: vi.fn(async () => {}) }}
+          loadSpeeds={vi.fn(async () => ({ revision: "0", tests: [], channels: [] }))}
+          active={false}
+        />,
+      );
+    });
+    expect(div.querySelector(`.gl-route-pool-leg-row[data-leg="1"]`)?.textContent).toContain("18 ms");
+    expect(div.querySelector(`.gl-route-pool-leg-row[data-leg="2"]`)?.textContent).toContain("尚未检测");
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	glivela "github.com/petauron/glivela"
@@ -38,11 +39,26 @@ type LatencyProbe struct {
 
 func (p LatencyProbe) Validate() error {
 	a, err := netip.ParseAddr(p.Address)
-	if !glivela.ValidIdentifier(p.AttemptID) || !glivela.ValidIdentifier(p.EntryID) || !glivela.ValidIdentifier(p.LandingID) || err != nil || a.String() != p.Address || a.Zone() != "" || !a.IsGlobalUnicast() || p.Port != landing.SOCKSPort && (p.Port < 24000 || p.Port > 24999) {
+	if !glivela.ValidIdentifier(p.AttemptID) || !glivela.ValidIdentifier(p.EntryID) || !glivela.ValidIdentifier(p.LandingID) || p.EntryID == p.LandingID || err != nil || a.String() != p.Address || a.Zone() != "" || !a.IsGlobalUnicast() || p.Port != landing.SOCKSPort && (p.Port < 24000 || p.Port > 24999) {
 		return errors.New("control: invalid latency assignment")
 	}
-	if p.Source != "" && (!glivela.PublicTransportIPv6(p.Source) || !glivela.PublicTransportIPv6(p.Address) || p.Source == p.Address || p.Port == landing.SOCKSPort) {
-		return errors.New("control: invalid IPv6 latency source")
+	if p.Source != "" {
+		if p.Source == p.Address || p.Port == landing.SOCKSPort {
+			return errors.New("control: invalid latency source")
+		}
+		s, sErr := netip.ParseAddr(p.Source)
+		if sErr != nil || s.String() != p.Source || s.Zone() != "" || s.Is4() != a.Is4() {
+			return errors.New("control: invalid latency source")
+		}
+		if a.Is6() {
+			if !glivela.PublicTransportIPv6(p.Source) || !glivela.PublicTransportIPv6(p.Address) {
+				return errors.New("control: invalid IPv6 latency source")
+			}
+		} else {
+			if !glivela.PublicTransportIPv4(p.Address) || !(glivela.PublicTransportIPv4(p.Source) || s.IsPrivate()) {
+				return errors.New("control: invalid IPv4 latency source")
+			}
+		}
 	}
 	return nil
 }
@@ -153,8 +169,102 @@ func (s *Store) latencyTargetsLocked() map[string]latencyTarget {
 			target := latencyTarget{Certificate: cert, EntryRevision: entry.Desired.Revision, LandingRevision: node.Desired.Revision, EntryHash: entry.Desired.ConfigSHA256, LandingHash: node.Desired.ConfigSHA256, Address: peer.Transport.Endpoint(peer.Address), EntryID: entry.ID, LandingID: node.ID, Port: peer.Port}
 			out[latencyKey(entry.ID, node.ID, target.Port)] = target
 		}
+		// Leg 1 of dynamic three-hop RelayPool routes: entry -> relay member (24000 EIH).
+		for _, edge := range entry.Desired.Entry.RelayEdges {
+			relayNode, ok := landings[edge.RelayNodeID]
+			if !ok || relayNode.Desired.Landing == nil {
+				continue
+			}
+			serverKey, userKey, ok := strings.Cut(edge.Key, ":")
+			if !ok || !relayEIHListenerAuthorizesEdge(relayNode.Desired.Landing.EIHListeners, edge, serverKey, userKey) {
+				continue
+			}
+			target := latencyTarget{
+				Certificate:     cert,
+				EntryRevision:   entry.Desired.Revision,
+				LandingRevision: relayNode.Desired.Revision,
+				EntryHash:       entry.Desired.ConfigSHA256,
+				LandingHash:     relayNode.Desired.ConfigSHA256,
+				Address:         edge.Address,
+				Source:          edge.Source,
+				EntryID:         entry.ID,
+				LandingID:       relayNode.ID,
+				Port:            edge.Port,
+			}
+			out[latencyTargetKey(target)] = target
+		}
+	}
+	// Leg 2 of dynamic three-hop RelayPool routes: relay member -> fixed landing (24000 EIH).
+	for relayCert, relayNode := range s.nodes {
+		if relayNode.Desired.Landing == nil {
+			continue
+		}
+		for _, listener := range relayNode.Desired.Landing.EIHListeners {
+			for _, user := range listener.Users {
+				if user.Role != "relay" || user.EgressIP == "" {
+					continue
+				}
+				for _, rt := range user.RelayTargets {
+					landingNode, ok := findAuthorizedEIHLanding(landings, relayNode.ID, user.EgressIP, rt)
+					if !ok {
+						continue
+					}
+					target := latencyTarget{
+						Certificate:     relayCert,
+						EntryRevision:   relayNode.Desired.Revision,
+						LandingRevision: landingNode.Desired.Revision,
+						EntryHash:       relayNode.Desired.ConfigSHA256,
+						LandingHash:     landingNode.Desired.ConfigSHA256,
+						Address:         rt.Address,
+						Source:          user.EgressIP,
+						EntryID:         relayNode.ID,
+						LandingID:       landingNode.ID,
+						Port:            rt.Port,
+					}
+					out[latencyTargetKey(target)] = target
+				}
+			}
+		}
 	}
 	return out
+}
+
+func relayEIHListenerAuthorizesEdge(listeners []landing.EIHListener, edge glivela.EntryRelayEdge, serverKey, userKey string) bool {
+	for _, l := range listeners {
+		if l.Address != edge.Address || l.Port != edge.Port || l.ServerKey != serverKey {
+			continue
+		}
+		for _, u := range l.Users {
+			if u.Role == "relay" && u.Key == userKey && u.Source == edge.Source {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func findAuthorizedEIHLanding(landings map[string]Node, relayID, relayEgress string, rt landing.EIHRelayTarget) (Node, bool) {
+	var matched Node
+	count := 0
+	for _, n := range landings {
+		if n.ID == relayID || n.Desired.Landing == nil {
+			continue
+		}
+		for _, l := range n.Desired.Landing.EIHListeners {
+			if l.Address != rt.Address || l.Port != rt.Port {
+				continue
+			}
+			for _, u := range l.Users {
+				if u.Role == "landing" && u.Source == relayEgress {
+					matched = n
+					count++
+					goto nextNode
+				}
+			}
+		}
+	nextNode:
+	}
+	return matched, count == 1
 }
 
 func (s *Store) pruneLatenciesLocked(targets map[string]latencyTarget) {
@@ -165,12 +275,12 @@ func (s *Store) pruneLatenciesLocked(targets map[string]latencyTarget) {
 	}
 }
 func (s *Store) latencyOnlineLocked(t latencyTarget, now time.Time) bool {
-	entry, ok := s.nodes[t.Certificate]
-	if !ok || !s.availableRuntime(entry, now) {
+	sourceNode, ok := s.nodes[t.Certificate]
+	if !ok || !s.availableRuntime(sourceNode, now) {
 		return false
 	}
 	for _, n := range s.nodes {
-		if n.ID == t.LandingID {
+		if n.ID == t.LandingID && n.Desired.Landing != nil {
 			return s.availableRuntime(n, now)
 		}
 	}
@@ -211,6 +321,9 @@ func (s *Store) RouteLatencies(refresh, force bool) ([]LatencyView, error) {
 			}
 			r = &latencyRecord{Target: t, Probe: p, QueuedAt: now, History: history}
 			s.latencies[k] = r
+			if s.nodeEvents != nil {
+				s.nodeEvents.wake(t.Certificate, nodeSignalLatency)
+			}
 		}
 		v := LatencyView{EntryID: t.EntryID, LandingID: t.LandingID, Port: t.Port, Address: t.Address, Source: t.Source, State: "unknown", History: append([]LatencySample(nil), history...), HistoryUnavailable: s.latencyHistoryFault}
 		if len(history) > 0 {
@@ -250,9 +363,9 @@ func (s *Store) LatencyExchange(ctx context.Context, certificate string, report 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	entry, ok := s.nodes[certificate]
-	if !ok || entry.Desired.Entry == nil {
-		return nil, errors.New("control: latency entry identity required")
+	node, ok := s.nodes[certificate]
+	if !ok || (node.Desired.Entry == nil && node.Desired.Landing == nil) {
+		return nil, errors.New("control: latency node identity required")
 	}
 	targets := s.latencyTargetsLocked()
 	s.pruneLatenciesLocked(targets)
@@ -301,7 +414,7 @@ func (s *Store) LatencyExchange(ctx context.Context, certificate string, report 
 		if r.Target.Certificate != certificate || r.Result != nil || !s.latencyOnlineLocked(r.Target, now) || !r.IssuedAt.IsZero() && now.Sub(r.IssuedAt) < 30*time.Second {
 			continue
 		}
-		if next == nil || r.QueuedAt.Before(next.QueuedAt) || r.QueuedAt.Equal(next.QueuedAt) && r.Probe.AttemptID < next.Probe.AttemptID {
+		if next == nil || r.IssuedAt.Before(next.IssuedAt) || r.IssuedAt.Equal(next.IssuedAt) && (r.QueuedAt.Before(next.QueuedAt) || r.QueuedAt.Equal(next.QueuedAt) && r.Probe.AttemptID < next.Probe.AttemptID) {
 			next = r
 		}
 	}

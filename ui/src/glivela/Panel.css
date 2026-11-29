@@ -589,9 +589,14 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
 .gl-cutover-block h3{font-size:14px;font-weight:600;}
 .gl-pooled-telemetry-cell{display:flex;flex-direction:column;gap:2px;font-size:12px;line-height:17px;}
 .gl-route-pool-paths{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:8px;}
-.gl-route-pool-path-item{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--gl-line);border-radius:7px;background:var(--gl-bg);}
+.gl-route-pool-path-item{display:flex;flex-direction:column;gap:8px;padding:8px 10px;border:1px solid var(--gl-line);border-radius:7px;background:var(--gl-bg);}
+.gl-route-pool-path-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;}
 .gl-route-pool-path-item strong{display:block;font-size:13px;font-weight:550;}
 .gl-route-pool-path-metric{text-align:right;font-variant-numeric:tabular-nums;}
+.gl-route-pool-legs{display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px dashed var(--gl-line);}
+.gl-route-pool-leg-row{display:flex;flex-direction:column;gap:4px;}
+.gl-route-pool-leg-label{font-size:11.5px;color:var(--gl-muted);line-height:16px;}
+.gl-route-pool-leg-row .gl-latency-summary{max-width:100%;}
 
 /* Native SVG 3-column interactive topology */
 .gl-topology-panel{border:1px solid var(--gl-line);border-radius:var(--radius);padding:12px 14px;background:color-mix(in srgb,var(--gl-panel) 45%,var(--gl-bg));display:flex;flex-direction:column;gap:10px;min-width:0;}
@@ -1097,6 +1102,7 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
 .gl-corridor-latency-trend-row{align-items:center;}
 .gl-corridor-latency-trend-label{min-width:0;flex:1 1 200px;}
 .gl-corridor-latency-trend-row .gl-latency-summary{flex:0 0 auto;width:230px;max-width:100%;}
+.gl-corridor-leg-tag{display:inline-block;padding:1px 6px;border-radius:999px;font-size:11px;font-weight:600;background:color-mix(in srgb,var(--gl-accent) 12%,var(--gl-bg));color:var(--gl-accent);border:1px solid color-mix(in srgb,var(--gl-accent) 30%,var(--gl-line));margin-right:2px;vertical-align:baseline;}
 .gl-corridor-footnote{margin:0;font-size:11.5px;line-height:17px;color:var(--gl-muted);}
 .gl-node-label{display:inline-flex;align-items:center;gap:0.35em;min-width:0;max-width:100%;vertical-align:baseline;}
 .gl-node-label-text{min-width:0;}
