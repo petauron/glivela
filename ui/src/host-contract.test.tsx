@@ -2,21 +2,41 @@
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { mount, apiVersion } from "./index";
-import { api } from "./api";
-import { emptyAppData } from "./app-data";
 import type { AppWorkspaceProps } from "./app-workspaces/types";
+import type { AppData } from "./types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.replaceChildren(); });
+
+function hostAppData(): AppData {
+  return {
+    status: { version: "test", agentInstallerAvailable: true, agentConnectionMode: "lan", agentConnectUrl: "https://center.example.test" },
+    centerUpdate: { currentVersion: "test", updateAvailable: false, releaseCheckAvailable: false, automatic: false, state: "idle" },
+    sources: [],
+    apps: [],
+    registryCredentials: [],
+    agents: [],
+    deployments: [],
+    organizations: [],
+    sites: [],
+    applications: [],
+    services: [],
+    publications: [],
+    routes: [],
+    integrations: [],
+    actions: [],
+    threeXUIControllerMigrations: [],
+    systemDomain: { namespace: "", centerUrl: "https://center.example.test", headscaleUrl: "", cloudflareZone: "", aliases: [], activePublications: 0, pendingCleanup: 0, builtinHeadscale: false, cloudflareOAuthAvailable: false },
+    centerRemoteAccess: null,
+  };
+}
+
 it("mounts the managed panel, accepts host updates and opens no host business stream", async () => {
   const close = vi.fn();
   const request = vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith("/ip-quality") ? { targets: [], checks: [] } : url.endsWith("/link-speeds") ? { tests: [] } : url.endsWith("/network-optimization") ? { nodes: [] } : url.endsWith("/path-mtu") ? { address: "203.0.113.2", revision: "0", shared: 1, supported: false, online: true, pending: false } : { state: "pending", accounts: [], endpoints: [{ id: "endpoint-example", entryId: "entry-example", nodeId: "host-example", name: "Glivela", retired: false }], routes: [{ id: "route-example", accountId: "account-example", entryId: "entry-example", egressId: "landing-example", enabled: true, hideNative: false, state: "verified" , port:1080}], runtimes: [{ id: "entry-example", role: "entry", revision: "1", runtimeReady: true, reportedAt: "2026-01-01T00:00:00Z", peers: ["landing-example"], publicSSHConfigured: false }, { id: "landing-example", role: "landing", revision: "1", runtimeReady: true, reportedAt: "2026-01-01T00:00:00Z", peers: [], publicSSHConfigured: false }], nodes: [{ id: "host-example", name: "Entry Example" }, { id: "landing-example", name: "Landing Example" }] }), { headers: { "Content-Type": "application/json" } }));
   vi.stubGlobal("fetch", request);
   vi.stubGlobal("EventSource", class { close = close; onmessage = null; });
-  vi.spyOn(api, "landing").mockResolvedValue({ revision: 1, latencies: [], nodeIds: [], status: "ready", eligibleEntries: 0, readyCombinations: 0, failedCombinations: 0, withheldCombinations: 0, servers: [], candidates: [], proxies: [] });
-  vi.spyOn(api, "ipQuality").mockResolvedValue({ checks: [], targets: [] } as unknown as Awaited<ReturnType<typeof api.ipQuality>>);
-  vi.spyOn(api, "nodeDiagnostics").mockResolvedValue({ checks: [] });
-  const data = emptyAppData({ version: "test", agentInstallerAvailable: true, agentConnectionMode: "lan", agentConnectUrl: "https://center.example.test" });
+  const data = hostAppData();
   const props: AppWorkspaceProps = { data, group: { id: "glivela", appKey: "vastora-official/meridian", instances: [], legacyControllers: [] }, language: "zh-CN", showSite: false, mutate: async operation => { await operation(); }, onManage: vi.fn(), onUpgrade: vi.fn(), onClients: vi.fn(), onReality: vi.fn() };
   const element = document.createElement("div"); document.body.append(element);
   let handle: ReturnType<typeof mount> | undefined;
@@ -47,7 +67,6 @@ it("mounts the managed panel, accepts host updates and opens no host business st
   } finally { if (handle) await act(async () => handle!.unmount()); }
   expect(element.childElementCount).toBe(0);
   expect(close).not.toHaveBeenCalled();
-  expect(api.landing).not.toHaveBeenCalled();
-  expect(api.ipQuality).not.toHaveBeenCalled();
-  expect(api.nodeDiagnostics).not.toHaveBeenCalled();
+  const urls = request.mock.calls.map(([url]) => String(url));
+  expect(urls.some((url) => url.startsWith("/api/v1/meridian") || url.startsWith("/api/v1/landing") || url.startsWith("/api/v1/ip-quality") || url.startsWith("/api/v1/node-diagnostics"))).toBe(false);
 });
