@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectControl } from "@/components/SelectControl";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { NodeLabel } from "./NodeLabel";
 import { formatNodeWithFlag } from "./control-format";
 import type {
@@ -63,11 +63,14 @@ export function RelayPoolEditor({
     return { members: [...existing, nextMember], appendedNodeId: nextMember.nodeId };
   })();
   const [baseRevision, setBaseRevision] = useState(initial?.revision ?? "0");
-  const [poolId, setPoolId] = useState(initial?.id ?? "");
+  const [newPoolId, setNewPoolId] = useState("");
+  const poolId = initial?.id ?? newPoolId;
   const [name, setName] = useState(initial?.name ?? "");
   const [expected, setExpected] = useState(String(initial?.strategy.expected ?? DEFAULT_POOL_STRATEGY.expected));
   const [maxRttMs, setMaxRttMs] = useState(String(initial?.strategy.maxRttMs ?? DEFAULT_POOL_STRATEGY.maxRttMs));
-  const [tolerance, setTolerance] = useState(String(initial?.strategy.tolerance ?? DEFAULT_POOL_STRATEGY.tolerance ?? 0.05));
+  const [tolerance, setTolerance] = useState(
+    String((initial ? initial.strategy.tolerance : DEFAULT_POOL_STRATEGY.tolerance) ?? 0),
+  );
   const [members, setMembers] = useState<RelayPoolMember[]>(() => initialDraft.members);
   const [appendedNodeId, setAppendedNodeId] = useState<string | null>(() => initialDraft.appendedNodeId);
   const [addNodeId, setAddNodeId] = useState("");
@@ -158,9 +161,9 @@ export function RelayPoolEditor({
       <FieldGroup>
         {appendedNodeId && members.some((m) => m.nodeId === appendedNodeId) ? (
           <div className="gl-unsaved" role="status" data-draft-append-node={appendedNodeId}>
-            <h3>已加入新成员草稿（尚未保存）</h3>
+            <h3>成员已加入草稿</h3>
             <p>
-              已将「{formatNodeWithFlag(nodeName(appendedNodeId), regions?.get(appendedNodeId))}」及默认地址追加至成员列表末尾；原成员顺序保持不变，且不会修改其他中转池或现有线路绑定。核对后点击下方「保存中转池配置」才会按 rev {baseRevision} 提交。
+              已将「{formatNodeWithFlag(nodeName(appendedNodeId), regions?.get(appendedNodeId))}」及其默认地址加入当前草稿。
             </p>
           </div>
         ) : null}
@@ -177,24 +180,29 @@ export function RelayPoolEditor({
             </div>
           </div>
         ) : null}
-        <Field>
-          <FieldLabel htmlFor={`${formID}-id`}>
-            中转池 ID
+        {initial ? (
+          <Field aria-labelledby={`${formID}-pool-id-label`}>
+            <FieldTitle id={`${formID}-pool-id-label`}>中转池 ID（只读）</FieldTitle>
+            <code className="select-text break-all text-sm">{initial.id}</code>
+          </Field>
+        ) : (
+          <Field>
+            <FieldLabel htmlFor={`${formID}-id`}>中转池 ID</FieldLabel>
             <Input
               id={`${formID}-id`}
+              aria-describedby={`${formID}-id-help`}
               required
-              readOnly={isEdit}
               disabled={disabled}
               placeholder="例如：pool-ap-east"
-              value={poolId}
+              value={newPoolId}
               onChange={(event) => {
-                setPoolId(event.target.value);
+                setNewPoolId(event.target.value);
                 setError("");
               }}
             />
-          </FieldLabel>
-          <FieldDescription>稳定逻辑标识；创建后不可更改。名称修改不影响已有线路引用。</FieldDescription>
-        </Field>
+            <FieldDescription id={`${formID}-id-help`}>用于线路引用，创建后固定。</FieldDescription>
+          </Field>
+        )}
         <Field>
           <FieldLabel htmlFor={`${formID}-name`}>
             显示名称
@@ -213,65 +221,9 @@ export function RelayPoolEditor({
         </Field>
 
         <fieldset className="gl-pool-fieldset">
-          <legend>leastLoad 选路策略</legend>
-          <p className="gl-context-copy">
-            入口 Xray 使用单进程 burstObservatory 对池内已准入的完整路径探活，按 leastLoad 在期望并发数与 RTT 阈值内择优转发。
-          </p>
-          <div className="gl-pool-strategy-grid">
-            <Field>
-              <FieldLabel htmlFor={`${formID}-expected`}>
-                期望并发节点数 (expected)
-                <Input
-                  id={`${formID}-expected`}
-                  type="number"
-                  min={1}
-                  max={64}
-                  step={1}
-                  required
-                  disabled={disabled}
-                  value={expected}
-                  onChange={(event) => setExpected(event.target.value)}
-                />
-              </FieldLabel>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor={`${formID}-max-rtt`}>
-                最大参考 RTT (ms)
-                <Input
-                  id={`${formID}-max-rtt`}
-                  type="number"
-                  min={50}
-                  max={30000}
-                  step={10}
-                  required
-                  disabled={disabled}
-                  value={maxRttMs}
-                  onChange={(event) => setMaxRttMs(event.target.value)}
-                />
-              </FieldLabel>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor={`${formID}-tolerance`}>
-                容差比例 (tolerance, 0-1)
-                <Input
-                  id={`${formID}-tolerance`}
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  disabled={disabled}
-                  value={tolerance}
-                  onChange={(event) => setTolerance(event.target.value)}
-                />
-              </FieldLabel>
-            </Field>
-          </div>
-        </fieldset>
-
-        <fieldset className="gl-pool-fieldset">
           <legend>中转成员（有序候选，共 {members.length} 个）</legend>
           <p className="gl-context-copy">
-            成员顺序决定入口候选次序与首选兜底顺序；离线中转可直接移除，控制面会立即向受影响入口与下游落地提交撤销配置。
+            成员顺序决定候选次序和兜底优先级。离线成员也可移除，保存后控制面会向受影响的入口和下游落地提交撤销配置。
           </p>
           <div className="gl-pool-add-row">
             <SelectControl
@@ -399,6 +351,78 @@ export function RelayPoolEditor({
               })}
             </ol>
           )}
+        </fieldset>
+
+        <fieldset className="gl-pool-fieldset">
+          <legend>自动选路</legend>
+          <p className="gl-context-copy">
+            入口会探测经各中转节点到固定落地的路径，为新连接优先选择较稳定的路径。
+          </p>
+          <details
+            className="gl-context-details gl-pool-strategy"
+            onInvalid={(event) => { event.currentTarget.open = true; }}
+          >
+            <summary>高级选路设置</summary>
+            <FieldGroup className="mt-3">
+              <Field>
+                <FieldLabel htmlFor={`${formID}-expected`}>参与分流的路径数</FieldLabel>
+                <Input
+                  id={`${formID}-expected`}
+                  aria-describedby={`${formID}-expected-help`}
+                  className="max-w-32"
+                  type="number"
+                  min={1}
+                  max={64}
+                  step={1}
+                  required
+                  disabled={disabled}
+                  value={expected}
+                  onChange={(event) => setExpected(event.target.value)}
+                />
+                <FieldDescription id={`${formID}-expected-help`}>
+                  填 2 时，每条新连接会从最稳定的最多 2 条合格路径中随机选一条。
+                </FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor={`${formID}-max-rtt`}>探测延迟上限（毫秒）</FieldLabel>
+                <Input
+                  id={`${formID}-max-rtt`}
+                  aria-describedby={`${formID}-max-rtt-help`}
+                  className="max-w-32"
+                  type="number"
+                  min={50}
+                  max={30000}
+                  step={1}
+                  required
+                  disabled={disabled}
+                  value={maxRttMs}
+                  onChange={(event) => setMaxRttMs(event.target.value)}
+                />
+                <FieldDescription id={`${formID}-max-rtt-help`}>
+                  填 500 时，探测延迟达到 500 毫秒的路径会被排除。
+                </FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor={`${formID}-tolerance`}>探测失败率上限（0–1）</FieldLabel>
+                <Input
+                  id={`${formID}-tolerance`}
+                  aria-describedby={`${formID}-tolerance-help`}
+                  className="max-w-32"
+                  type="number"
+                  min={0}
+                  max={1}
+                  step="any"
+                  disabled={disabled}
+                  value={tolerance}
+                  onChange={(event) => setTolerance(event.target.value)}
+                />
+                <FieldDescription id={`${formID}-tolerance-help`}>
+                  0.05 表示最多允许 5% 的探测失败。填 0 或留空会关闭失败率筛选。
+                </FieldDescription>
+              </Field>
+            </FieldGroup>
+            <p>如果没有路径通过筛选，入口会尝试成员顺序中第一条已配置到入口的路径。</p>
+          </details>
         </fieldset>
 
         {error ? (

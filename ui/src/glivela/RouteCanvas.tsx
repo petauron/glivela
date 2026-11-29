@@ -1423,7 +1423,7 @@ export function RouteCanvas({
                         <div className="gl-pool-strategy-grid">
                           <Field>
                             <FieldLabel htmlFor={`${formId}-pool-expected`}>
-                              新池期望并发（expected）
+                              参与分流的路径数
                               <Input
                                 id={`${formId}-pool-expected`}
                                 type="number"
@@ -1446,13 +1446,13 @@ export function RouteCanvas({
                           </Field>
                           <Field>
                             <FieldLabel htmlFor={`${formId}-pool-maxrtt`}>
-                              最大参考 RTT（ms）
+                              探测延迟上限（毫秒）
                               <Input
                                 id={`${formId}-pool-maxrtt`}
                                 type="number"
                                 min={50}
                                 max={30000}
-                                step={10}
+                                step={1}
                                 disabled={draftLocked}
                                 value={String(draft.newPool.maxRttMs)}
                                 onChange={(e) =>
@@ -1469,13 +1469,13 @@ export function RouteCanvas({
                           </Field>
                           <Field>
                             <FieldLabel htmlFor={`${formId}-pool-tol`}>
-                              容差比例（0-1）
+                              探测失败率上限（0.05 即 5%）
                               <Input
                                 id={`${formId}-pool-tol`}
                                 type="number"
                                 min={0}
                                 max={1}
-                                step={0.01}
+                                step="any"
                                 disabled={draftLocked}
                                 value={String(draft.newPool.tolerance)}
                                 onChange={(e) =>

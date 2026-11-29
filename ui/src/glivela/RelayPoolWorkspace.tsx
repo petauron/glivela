@@ -1101,11 +1101,7 @@ export function RelayPoolWorkspace({
                     ? `加入中转池 · ${editingPool!.name}`
                     : `编辑中转池 · ${editingPool!.name}`}
               </SheetTitle>
-              <SheetDescription>
-                {poolEditorTarget?.mode === "edit" && poolEditorTarget.appendNodeId
-                  ? `已将「${nodeLabelText(poolEditorTarget.appendNodeId)}」加入成员草稿末尾；仅在点击保存后按当前修订提交，不会从其他池移除或改变线路绑定。`
-                  : "配置有序中转成员与 leastLoad 选路参数；保存仅写入期望配置，各节点生效以实际回执为准。"}
-              </SheetDescription>
+              <SheetDescription>保存后提交配置，节点生效以实际回执为准。</SheetDescription>
             </SheetHeader>
             <div className="gl-dialog-body">
               <RelayPoolEditor
