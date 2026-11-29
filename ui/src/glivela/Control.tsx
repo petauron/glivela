@@ -903,9 +903,7 @@ export function GlivelaControl({
                       ? "新增账户"
                       : dialog === "route"
                         ? routeDialogMode === "canvas"
-                          ? routeCanvasPreset
-                            ? "向走廊添加入口"
-                            : "新建线路画布"
+                          ? "新建线路画布"
                           : "新增线路（经典表单）"
                         : "临时停用与恢复验证"}
                   </SheetTitle>
@@ -914,9 +912,7 @@ export function GlivelaControl({
                       ? "选择此账户可使用的入口。"
                       : dialog === "route"
                         ? routeDialogMode === "canvas"
-                          ? routeCanvasPreset
-                            ? "已按所选走廊预填草稿；请核对入口与目标固定出口，确认后顺序保存。"
-                            : "从空白画布按步骤组合入口组、可选中转与固定出口，确认后顺序保存。"
+                          ? "请核对入口组、转发方式与固定出口，确认后顺序保存。"
                           : "只选择已登记并授权的传输关系。"
                         : "保留配置、身份、授权和账本。"}
                   </SheetDescription>
@@ -958,7 +954,10 @@ export function GlivelaControl({
                           closeDialog();
                           setPage("routes");
                         }}
-                        onSwitchToClassicForm={() => setRouteDialogMode("classic")}
+                        onSwitchToClassicForm={() => {
+                          setRouteCanvasPreset(null);
+                          setRouteDialogMode("classic");
+                        }}
                       />
                     ) : (
                       <div className="gl-rc-classic-wrap">

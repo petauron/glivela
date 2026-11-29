@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useState, type ReactNode } from "react";
+import { act, useState, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -1305,7 +1305,7 @@ describe("RouteCanvas UI & Sheet interactions", () => {
     await runRecovery("reuse-existing");
   });
 
-  it("opens contextual started drafts from corridor initialPreset with zero immediate writes while preserving blank default canvas", async () => {
+  it("opens corridor drafts without writes and clears the original preset when reusing the entry group", async () => {
     const now = Date.parse("2026-11-29T00:00:00Z");
     const inv = baseInventory({
       routes: [
@@ -1341,7 +1341,18 @@ describe("RouteCanvas UI & Sheet interactions", () => {
     const directPreset: RouteCanvasPreset = buildCorridorAddEntryPreset(directCorridor, inv, names);
     const relayPreset: RouteCanvasPreset = buildCorridorAddEntryPreset(relayCorridor, inv, names);
 
-    const executeBatch = vi.fn(async () => {});
+    const executeBatch = vi.fn<ComponentProps<typeof RouteCanvas>["executeBatch"]>(async (run) => {
+      await run({
+        executeOp: async <T,>() => ({
+          accountId: "acct-1",
+          desiredRevision: "11",
+          appliedRevision: "10",
+          state: "reconciling",
+          pendingEntries: ["entry-b"],
+        }) as AccountChangeResult as T,
+        reloadInventory: async () => inv,
+      });
+    });
     const onClose = vi.fn();
     const div = document.createElement("div");
     document.body.append(div);
@@ -1391,6 +1402,22 @@ describe("RouteCanvas UI & Sheet interactions", () => {
       await act(async () => cancelBtn.click());
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(executeBatch).not.toHaveBeenCalled();
+
+      const addEntryBtn = div.querySelector('button[aria-label="加入入口组 Entry B"]') as HTMLButtonElement;
+      await act(async () => addEntryBtn.click());
+      const confirmBtn = [...div.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("确认保存（新增 1 条线路）"),
+      ) as HTMLButtonElement;
+      expect(confirmBtn.disabled).toBe(false);
+      await act(async () => confirmBtn.click());
+      const reuseBtn = [...div.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("复用此入口组新建另一条走法"),
+      ) as HTMLButtonElement;
+      await act(async () => reuseBtn.click());
+      expect(div.querySelector(".gl-rc-preset-banner")).toBeNull();
+      expect(div.querySelector(".gl-rc-chip-list")?.textContent).toContain("Entry B");
+      expect(executeBatch).toHaveBeenCalledTimes(1);
+      executeBatch.mockClear();
 
       // 3. Fixed-relay corridor preset opens pooled draft (never direct) with deterministic pending pool preselected
       expect(resolveInitialCanvasStep(relayPreset)).toBe("entry-group");

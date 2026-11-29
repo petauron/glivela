@@ -133,6 +133,7 @@ export function RouteCanvas({
   );
   const [session, setSession] = useState<SaveSessionState>(() => createIdleSaveSession());
   const [activeStep, setActiveStep] = useState<CanvasStep>(() => resolveInitialCanvasStep(initialPreset));
+  const [corridorPreset, setCorridorPreset] = useState(initialPreset);
   const [search, setSearch] = useState("");
   const [dragState, setDragState] = useState<SidebarDragState | null>(null);
 
@@ -371,6 +372,7 @@ export function RouteCanvas({
     });
     setDraft(nextDraft);
     setSession(createIdleSaveSession());
+    setCorridorPreset(undefined);
     setActiveStep("landing");
   };
 
@@ -708,15 +710,15 @@ export function RouteCanvas({
         </p>
       ) : null}
 
-      {initialPreset ? (
+      {corridorPreset ? (
         <div
           className="gl-rc-preset-banner"
           role="status"
-          data-preset-corridor={initialPreset.corridorId}
-          data-preset-kind={initialPreset.corridorKind}
+          data-preset-corridor={corridorPreset.corridorId}
+          data-preset-kind={corridorPreset.corridorKind}
         >
-          <strong>{initialPreset.contextTitle}</strong>
-          <span>{initialPreset.contextNote}</span>
+          <strong>{corridorPreset.contextTitle}</strong>
+          <span>{corridorPreset.contextNote}</span>
         </div>
       ) : null}
 
