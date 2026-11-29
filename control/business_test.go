@@ -197,11 +197,11 @@ func TestBusinessInventoryExposesSortedAuthorizedEntryIDsWithoutCredentials(t *t
 	s := store(t)
 	s.business = &businessState{
 		material: glivela.ImportMaterial{
-			Ownership: &glivela.OwnershipRecord{},
+			Ownership: &glivela.BusinessOwnership{},
 			Endpoints: []glivela.ImportEndpoint{
-				{ID: "ep-b", Reality: glivela.RealityEndpoint{EntryID: "entry-b"}},
-				{ID: "ep-a", Reality: glivela.RealityEndpoint{EntryID: "entry-a"}},
-				{ID: "ep-retired", Reality: glivela.RealityEndpoint{EntryID: "entry-retired"}, Retired: true},
+				{Reality: glivela.RealityEndpoint{ID: "ep-b", EntryID: "entry-b"}},
+				{Reality: glivela.RealityEndpoint{ID: "ep-a", EntryID: "entry-a"}},
+				{Reality: glivela.RealityEndpoint{ID: "ep-retired", EntryID: "entry-retired"}, Retired: true},
 			},
 			Plan: glivela.ImportPlan{
 				Accounts: []glivela.ImportAccount{

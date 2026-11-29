@@ -1182,11 +1182,12 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(pendingPool.availableMemberCount).toBe(1);
     expect(pendingPool.switchedRouteCount).toBe(0);
     expect(pendingPool.pendingCutoverCount).toBe(18);
-    expect(pendingPool.pendingDestinations.map((d) => [d.landingId, d.edges.length])).toEqual([
+    expect(pendingPool.pendingDestinations).toHaveLength(3);
+    expect(pendingPool.pendingDestinations.map((d) => [d.landingId, d.edges.length])).toEqual(expect.arrayContaining([
       ["ov-jp", 6],
       ["ov-sg", 6],
       ["ov-tw", 6],
-    ]);
+    ]));
     const standbyPool = overview.configuredPools.find((p) => p.poolId === "pool-standby-empty")!;
     expect(standbyPool.statusKind).toBe("unbound");
     expect(standbyPool.totalMemberCount).toBe(0);

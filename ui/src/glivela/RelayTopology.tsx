@@ -1006,7 +1006,7 @@ export function RelayTopology({
 
   // Execute Overview -> Topology focus transfer, falling back to topology <h2> if target is missing
   useEffect(() => {
-    if (!pendingFocusRef.current) return;
+    if (!pendingFocusRef.current || selection !== focusRequest?.selection) return;
     const target = pendingFocusRef.current;
     pendingFocusRef.current = null;
     if (target === "focus" && focusContent && focusHeadingRef.current) {
@@ -2200,7 +2200,7 @@ export function RelayTopology({
               {focusContent.landingRuntime &&
               isRelayPoolCandidateRuntime(focusContent.landingRuntime) &&
               allInventoryPools.length > 0 &&
-              onRequestAddNodeToPool ? (
+              (onRequestAddNodeToPool || disabled) ? (
                 <AddNodeToPoolAction
                   nodeId={focusContent.landingRuntime.id}
                   nodeLabel={nodeName(focusContent.landingRuntime.id)}

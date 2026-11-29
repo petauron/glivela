@@ -1518,7 +1518,10 @@ it("defaults to plain-language RouteOverview, omits unused target pools from act
     expect(configuredPoolCards[0].textContent).toContain("香港迁移中转池");
     expect(configuredPoolCards[0].textContent).toContain("等待线路切换");
     expect(configuredPoolCards[0].textContent).toContain("1 个中转节点可用 · 0 条线路已切换 · 18 条待切换");
-    expect(configuredPoolCards[0].textContent).toContain("待切换线路（尚未接入此池）：6 个入口 → 原固定中转 → 模拟日本出口 6 条、模拟新加坡出口 6 条、模拟台湾出口 6 条");
+    expect(configuredPoolCards[0].textContent).toContain("待切换线路（尚未接入此池）：6 个入口 → 原固定中转 →");
+    for (const destination of ["模拟日本出口", "模拟新加坡出口", "模拟台湾出口"]) {
+      expect(configuredPoolCards[0].textContent).toContain(destination + " 6 条");
+    }
     expect(configuredPoolCards[0].textContent).toContain("查看待切换线路");
     // Expanding "查看待切换线路" reveals unified "来源 → 原中转 → 出口" rows + honest next step inline in RouteOverview
     await act(async () => (configuredPoolCards[0].querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());

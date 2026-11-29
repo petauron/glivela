@@ -451,6 +451,7 @@ describe("Unified Routes Workspace (#250)", () => {
           if (init?.signal) inspectSignals.push(init.signal);
           return waitForAbort(init?.signal);
         }
+        if (op === "subscription-order") return jsonRes({ revision: "1", inventory: "", available: true, items: [] });
         if (op === "link-speeds") {
           if (body.afterRevision) return waitForAbort(init?.signal);
           return jsonRes({ revision: "1", channels: [], tests: [] });

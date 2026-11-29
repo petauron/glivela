@@ -444,7 +444,7 @@ describe("RouteWorkspace exact ID focus, stale selection clear, and detail hiera
         save={vi.fn(async () => true)}
         latency={latency}
         loadSpeeds={vi.fn(async () => ({ revision: "1", channels: [], tests: [] }))}
-        active
+        active={false}
         focusRouteRequest={{ seq: 1, routeId: "route-existing-2", accountId: "acct-2", label: "入口 A → 出口东京" }}
         onRefreshInventory={onRefreshInventory}
       />,
@@ -483,7 +483,7 @@ describe("RouteWorkspace exact ID focus, stale selection clear, and detail hiera
           save={vi.fn(async () => true)}
           latency={latency}
           loadSpeeds={vi.fn(async () => ({ revision: "1", channels: [], tests: [] }))}
-          active
+          active={false}
           focusRouteRequest={{ seq: 2, routeId: "route-fresh-pending", accountId: "acct-1", label: "入口 B → 出口新加坡" }}
           onRefreshInventory={onRefreshInventory}
         />,
@@ -519,7 +519,7 @@ describe("RouteWorkspace exact ID focus, stale selection clear, and detail hiera
           save={vi.fn(async () => true)}
           latency={latency}
           loadSpeeds={vi.fn(async () => ({ revision: "1", channels: [], tests: [] }))}
-          active
+          active={false}
           focusRouteRequest={{ seq: 2, routeId: "route-fresh-pending", accountId: "acct-1", label: "入口 B → 出口新加坡" }}
           onRefreshInventory={onRefreshInventory}
         />,
