@@ -35,6 +35,7 @@ type businessState struct {
 type BusinessAccount struct {
 	RetiredUsageBytes int64                                    `json:"retiredUsageBytes,string"`
 	Account           glivela.Account                          `json:"account"`
+	EntryIDs          []string                                 `json:"entryIds"`
 	Schedule          glivela.ImportResetSchedule              `json:"schedule"`
 	Usage             []glivela.UsageMember                    `json:"usage"`
 	Traffic           map[string]glivela.ImportTrafficCounters `json:"traffic"`
@@ -70,10 +71,14 @@ func (a BusinessAccount) MarshalJSON() ([]byte, error) {
 	view := struct {
 		RetiredUsageBytes int64                       `json:"retiredUsageBytes,string"`
 		Account           account                     `json:"account"`
+		EntryIDs          []string                    `json:"entryIds"`
 		Schedule          glivela.ImportResetSchedule `json:"schedule"`
 		Usage             []usage                     `json:"usage"`
 		Traffic           map[string]traffic          `json:"traffic"`
-	}{RetiredUsageBytes: a.RetiredUsageBytes, Account: account{a.Account, plan{a.Account.Plan, a.Account.Plan.TotalBytes, a.Account.Plan.ExpiryTime}, a.Account.DesiredRevision, a.Account.AppliedRevision}, Schedule: a.Schedule, Usage: []usage{}, Traffic: map[string]traffic{}}
+	}{RetiredUsageBytes: a.RetiredUsageBytes, Account: account{a.Account, plan{a.Account.Plan, a.Account.Plan.TotalBytes, a.Account.Plan.ExpiryTime}, a.Account.DesiredRevision, a.Account.AppliedRevision}, EntryIDs: append([]string{}, a.EntryIDs...), Schedule: a.Schedule, Usage: []usage{}, Traffic: map[string]traffic{}}
+	if view.EntryIDs == nil {
+		view.EntryIDs = []string{}
+	}
 	for _, member := range a.Usage {
 		view.Usage = append(view.Usage, usage{member, member.Baseline, member.Observed})
 	}
@@ -429,12 +434,24 @@ func (s *Store) Business() BusinessInventory {
 	}
 	view.ObservatoryPaths = s.observatoryPathViewsLocked()
 	view.SocketCutovers = s.socketCutoverViewsLocked(now)
+	activeEndpoints := map[string]bool{}
+	for _, endpoint := range m.Endpoints {
+		if !endpoint.Retired {
+			activeEndpoints[endpoint.Reality.EntryID] = true
+		}
+	}
 	credentials, grants, projectionErr := effectiveBusinessCredentials(m, now)
 	for _, item := range m.Plan.Accounts {
-		account := BusinessAccount{RetiredUsageBytes: item.RetiredUsageBytes, Account: item.Account, Schedule: m.ResetSchedules[item.Account.ID], Usage: append([]glivela.UsageMember{}, item.Usage...), Traffic: map[string]glivela.ImportTrafficCounters{}}
+		entryIDs := []string{}
+		account := BusinessAccount{RetiredUsageBytes: item.RetiredUsageBytes, Account: item.Account, EntryIDs: entryIDs, Schedule: m.ResetSchedules[item.Account.ID], Usage: append([]glivela.UsageMember{}, item.Usage...), Traffic: map[string]glivela.ImportTrafficCounters{}}
 		for _, credential := range item.Credentials {
 			account.Traffic[credential.ID] = m.TrafficCounters[credential.ID]
+			if credential.Kind == glivela.NativeCredential && activeEndpoints[credential.EntryID] && !entryRetired(m, credential.EntryID) {
+				entryIDs = append(entryIDs, credential.EntryID)
+			}
 		}
+		slices.Sort(entryIDs)
+		account.EntryIDs = slices.Compact(entryIDs)
 		view.Accounts = append(view.Accounts, account)
 		for _, grant := range item.Grants {
 			if m.DeletedRoutes[grant.ID] || entryRetired(m, grant.EntryID) {

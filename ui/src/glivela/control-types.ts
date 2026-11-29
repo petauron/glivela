@@ -1,5 +1,6 @@
 export type Plan = { totalBytes: string; expiryTime: string; resetDays: number; enabled: boolean };
-export type Account = { retiredUsageBytes?: string; account: { id: string; displayName: string; desiredRevision: string; plan: Plan }; usage: { baseline: string; observed: string }[]; schedule: { nextResetAt: string }; traffic: Record<string, { uploadBytes: string; downloadBytes: string }> };
+export type Account = { retiredUsageBytes?: string; account: { id: string; displayName: string; desiredRevision: string; plan: Plan }; entryIds?: string[]; usage: { baseline: string; observed: string }[]; schedule: { nextResetAt: string }; traffic: Record<string, { uploadBytes: string; downloadBytes: string }> };
+export type AccountChangeResult = { accountId: string; desiredRevision: string; appliedRevision: string; state: string; pendingEntries: string[] };
 
 export type RelayPoolStrategy = {
   expected: number;

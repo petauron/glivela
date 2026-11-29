@@ -18,10 +18,12 @@ import {
   DEFAULT_POOL_STRATEGY,
   MAX_OBSERVATORY_INTERVAL_SEC,
   MIN_OBSERVATORY_INTERVAL_SEC,
+  buildDefaultRelayPoolMember,
   buildEntryRelayConfigPayload,
   buildRelayPoolChangePayload,
   effectiveEntryObservatory,
   formatRevisionReceipt,
+  isRelayPoolCandidateRuntime,
   isZeroTimestamp,
   normalizeRelayPoolMember,
   validateObservatoryDraft,
@@ -32,26 +34,38 @@ export function RelayPoolEditor({
   inventory,
   names,
   initial,
+  initialAppendNodeId,
   disabled,
   save,
 }: {
   inventory: Inventory;
   names: Map<string, string>;
   initial?: RelayPoolView;
+  initialAppendNodeId?: string;
   disabled: boolean;
   save: (operation: string, body: unknown) => Promise<boolean>;
 }) {
   const formID = useId();
   const isEdit = !!initial;
+  const initialDraft = (() => {
+    const existing = initial ? initial.members.map(normalizeRelayPoolMember) : [];
+    if (!initialAppendNodeId) return { members: existing, appendedNodeId: null as string | null };
+    if (existing.some((m) => m.nodeId === initialAppendNodeId)) {
+      return { members: existing, appendedNodeId: null as string | null };
+    }
+    const target = inventory.runtimes.find((rt) => rt.id === initialAppendNodeId);
+    const nextMember = buildDefaultRelayPoolMember(target);
+    if (!nextMember) return { members: existing, appendedNodeId: null as string | null };
+    return { members: [...existing, nextMember], appendedNodeId: nextMember.nodeId };
+  })();
   const [baseRevision, setBaseRevision] = useState(initial?.revision ?? "0");
   const [poolId, setPoolId] = useState(initial?.id ?? "");
   const [name, setName] = useState(initial?.name ?? "");
   const [expected, setExpected] = useState(String(initial?.strategy.expected ?? DEFAULT_POOL_STRATEGY.expected));
   const [maxRttMs, setMaxRttMs] = useState(String(initial?.strategy.maxRttMs ?? DEFAULT_POOL_STRATEGY.maxRttMs));
   const [tolerance, setTolerance] = useState(String(initial?.strategy.tolerance ?? DEFAULT_POOL_STRATEGY.tolerance ?? 0.05));
-  const [members, setMembers] = useState<RelayPoolMember[]>(() =>
-    initial ? initial.members.map(normalizeRelayPoolMember) : [],
-  );
+  const [members, setMembers] = useState<RelayPoolMember[]>(() => initialDraft.members);
+  const [appendedNodeId, setAppendedNodeId] = useState<string | null>(() => initialDraft.appendedNodeId);
   const [addNodeId, setAddNodeId] = useState("");
   const [error, setError] = useState("");
   const externalChanged = isEdit && !!initial && initial.revision !== baseRevision;
@@ -64,24 +78,19 @@ export function RelayPoolEditor({
     setMaxRttMs(String(initial.strategy.maxRttMs));
     setTolerance(String(initial.strategy.tolerance ?? 0));
     setMembers(initial.members.map(normalizeRelayPoolMember));
+    setAppendedNodeId(null);
     setError("");
   };
 
-  const landings = inventory.runtimes.filter((rt) => rt.role === "landing" && !!rt.certificateId);
+  const landings = inventory.runtimes.filter(isRelayPoolCandidateRuntime);
   const availableLandings = landings.filter((rt) => !members.some((m) => m.nodeId === rt.id));
   const nodeName = (id: string) => names.get(id) ?? id;
 
   const addMember = () => {
     const target = landings.find((rt) => rt.id === addNodeId);
-    if (!target || !target.certificateId) return;
-    const next: RelayPoolMember = {
-      nodeId: target.id,
-      certificateId: target.certificateId,
-      ingressIpv4: target.publicIpv4 || undefined,
-      ingressIpv6: target.publicIpv6 || undefined,
-      egressIpv4: target.egressIp && !target.egressIp.includes(":") ? target.egressIp : target.publicIpv4 || undefined,
-      egressIpv6: target.egressIp && target.egressIp.includes(":") ? target.egressIp : target.publicIpv6 || undefined,
-    };
+    const next = buildDefaultRelayPoolMember(target);
+    if (!next) return;
+    if (members.some((m) => m.nodeId === next.nodeId)) return;
     setMembers((prev) => [...prev, next]);
     setAddNodeId("");
     setError("");
@@ -104,12 +113,17 @@ export function RelayPoolEditor({
   };
 
   const removeMember = (index: number) => {
-    setMembers((prev) => prev.filter((_, idx) => idx !== index));
+    setMembers((prev) => {
+      const removed = prev[index];
+      if (removed && removed.nodeId === appendedNodeId) setAppendedNodeId(null);
+      return prev.filter((_, idx) => idx !== index);
+    });
     setError("");
   };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (disabled) return;
     const strategy: RelayPoolStrategy = {
       expected: Number(expected),
       maxRttMs: Number(maxRttMs),
@@ -138,6 +152,14 @@ export function RelayPoolEditor({
   return (
     <form className="gl-pool-form" onSubmit={(event) => void handleSubmit(event)}>
       <FieldGroup>
+        {appendedNodeId && members.some((m) => m.nodeId === appendedNodeId) ? (
+          <div className="gl-unsaved" role="status" data-draft-append-node={appendedNodeId}>
+            <h3>已加入新成员草稿（尚未保存）</h3>
+            <p>
+              已将「{nodeName(appendedNodeId)}」及默认地址追加至成员列表末尾；原成员顺序保持不变，且不会修改其他中转池或现有线路绑定。核对后点击下方「保存中转池配置」才会按 rev {baseRevision} 提交。
+            </p>
+          </div>
+        ) : null}
         {externalChanged && initial ? (
           <div className="gl-unsaved" role="status">
             <h3>检测到外部配置已更新</h3>

@@ -16,6 +16,16 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+async function openWorkspaceView(container: HTMLElement, label: "线路概览" | "线路列表" | "拓扑图" | "高级管理") {
+  const btn = [...container.querySelectorAll('[aria-label="线路视图"] button')].find((b) =>
+    b.textContent?.includes(label),
+  ) as HTMLButtonElement | undefined;
+  expect(btn).toBeDefined();
+  await act(async () => {
+    btn!.click();
+  });
+}
+
 function fixtureInventory(now: number): Inventory {
   return {
     state: "owned",
@@ -142,7 +152,8 @@ it("renders interactive SVG topology with group role, aria-pressed keyboard cont
       );
     });
 
-    // SVG uses role="group" (not static role="img"), distinguishes legacy three-hop from two-hop direct
+    // Switch to Topology view and verify SVG uses role="group" (not static role="img"), distinguishes fixed relay from direct & pooled corridors
+    await openWorkspaceView(div, "拓扑图");
     const svg = div.querySelector("svg.gl-topology-svg");
     expect(svg).not.toBeNull();
     expect(svg?.getAttribute("role")).toBe("group");
@@ -151,11 +162,10 @@ it("renders interactive SVG topology with group role, aria-pressed keyboard cont
     expect(svg?.textContent).toContain("Direct Exit");
     expect(svg?.textContent).toContain("Fixed Exit");
     expect(svg?.querySelector("rect.gl-topo-pool-box")?.getAttribute("stroke-dasharray")).toBe("6 4");
-    expect(svg?.querySelectorAll('[data-edge-kind="two-hop"]')).toHaveLength(1);
-    expect(svg?.querySelectorAll('[data-edge-kind="legacy-three-hop"]')).toHaveLength(1);
+    expect(svg?.querySelectorAll('[data-path-kind="direct"]')).toHaveLength(1);
+    expect(svg?.querySelectorAll('[data-path-kind="relay"]')).toHaveLength(2);
     expect(svg?.querySelectorAll('[data-node-kind="legacy-relay"]')).toHaveLength(1);
-    expect(svg?.querySelectorAll('[data-edge-kind="entry-pool"]')).toHaveLength(1);
-    expect(svg?.querySelectorAll('[data-edge-kind="pool-landing"]')).toHaveLength(2);
+    expect(svg?.querySelectorAll('[data-path-kind="pooled"]')).toHaveLength(2);
     expect(div.querySelector("a")).toBeNull();
 
     // Keyboard Enter and Space toggle aria-pressed and selection on SVG member button
@@ -171,25 +181,21 @@ it("renders interactive SVG topology with group role, aria-pressed keyboard cont
     expect(div.textContent).toContain("期望配置");
     expect(div.textContent).toContain("节点回执");
 
-    // Path table offers a native keyboard-accessible toggle button with aria-pressed
-    const pathButton = div.querySelector(".gl-topo-path-table button.gl-route-name") as HTMLButtonElement;
-    expect(pathButton).not.toBeNull();
-    expect(pathButton.getAttribute("aria-pressed")).toBe("false");
-    await act(async () => {
-      pathButton.click();
-    });
-    expect(pathButton.getAttribute("aria-pressed")).toBe("true");
-
-    // Space key toggles SVG button back off cleanly
-    await act(async () => {
-      memberPill.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
-    });
-    expect(memberPill.getAttribute("aria-pressed")).toBe("true");
+    // Space key toggles SVG member button back off cleanly
     await act(async () => {
       memberPill.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
     });
     expect(memberPill.getAttribute("aria-pressed")).toBe("false");
 
+    // Keyboard Enter on fixed-relay hub opens detail card showing its fixed-relay route
+    const legacyHub = svg?.querySelector('[data-node-kind="legacy-relay"]') as SVGGElement;
+    expect(legacyHub).not.toBeNull();
+    await act(async () => legacyHub.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定中转枢纽：");
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("1 条");
+
+    // Switch to Advanced Management for pool member reorder, drain, and offline removal
+    await openWorkspaceView(div, "高级管理");
     // Reorder member (#1 Relay One move down)
     const moveDownBtn = div.querySelector('button[aria-label="下移 AP Pool 成员 Relay One"]') as HTMLButtonElement;
     await act(async () => {
@@ -300,6 +306,7 @@ it("requires current-revision inspect with scopeDigest, invalidates on in-flight
 
   try {
     await act(async () => render(inv));
+    await openWorkspaceView(div, "高级管理");
     const cutoverTab = [...div.querySelectorAll("button")].find((b) => b.textContent?.includes("端口 24000 切窗与迁移")) as HTMLButtonElement;
     await act(async () => cutoverTab.click());
 
@@ -406,6 +413,7 @@ it("preserves unsaved EntryObservatoryEditor draft when background polling advan
 
   try {
     await act(async () => render(inv));
+    await openWorkspaceView(div, "高级管理");
     const obsTab = [...div.querySelectorAll("button")].find((b) => b.textContent?.includes("入口探测与源地址")) as HTMLButtonElement;
     await act(async () => obsTab.click());
     const editBtn = [...div.querySelectorAll("button")].find((b) => b.textContent === "编辑配置") as HTMLButtonElement;
@@ -498,6 +506,7 @@ it("opens existing pool with id='new' in edit mode instead of colliding with cre
         />,
       );
     });
+    await openWorkspaceView(div, "高级管理");
     const editPoolBtn = [...div.querySelectorAll("button")].find((b) => b.textContent?.includes("编辑池")) as HTMLButtonElement;
     await act(async () => editPoolBtn.click());
     expect(document.body.textContent).toContain("编辑中转池 · Existing Pool Named New");
@@ -510,6 +519,7 @@ it("opens existing pool with id='new' in edit mode instead of colliding with cre
     if (closeBtn) {
       await act(async () => closeBtn.click());
     }
+    await openWorkspaceView(div, "拓扑图");
     const svgPoolGroup = div.querySelector('svg g[role="button"][aria-label*="Existing Pool Named New"]') as SVGGElement;
     expect(svgPoolGroup).not.toBeNull();
     await act(async () => {
@@ -599,9 +609,9 @@ it("prevents an older out-of-order refresh() from overwriting a newer pools back
     });
     expect(businessCall).toBe(2);
 
-    // Switch to pools page while refresh (seq=2) is still in flight; advance 15s -> poll() (seq=3) resolves FIRST
-    const poolsNav = [...div.querySelectorAll("nav button")].find((b) => b.textContent?.includes("中转池与拓扑")) as HTMLButtonElement;
-    await act(async () => poolsNav.click());
+    // Switch to unified routes page while refresh (seq=2) is still in flight; advance 15s -> poll() (seq=3) resolves FIRST
+    const routesNav = [...div.querySelectorAll("nav button")].find((b) => b.textContent?.trim() === "线路") as HTMLButtonElement;
+    await act(async () => routesNav.click());
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15_000);
     });
@@ -710,9 +720,10 @@ it("polls business on visible pools page for late Observatory/revocation updates
       await vi.advanceTimersByTimeAsync(0);
     });
 
-    // Switch to pools page -> background 15s polling starts
-    const poolsNav = [...div.querySelectorAll("nav button")].find((b) => b.textContent?.includes("中转池与拓扑")) as HTMLButtonElement;
-    await act(async () => poolsNav.click());
+    // Switch to unified routes page -> background 15s polling starts
+    const routesNav = [...div.querySelectorAll("nav button")].find((b) => b.textContent?.trim() === "线路") as HTMLButtonElement;
+    await act(async () => routesNav.click());
+    await openWorkspaceView(div, "拓扑图");
     expect(div.textContent).toContain("尚无观测样本");
 
     // Advance 15s: late Observatory sample, revocation completion, and cutover receipt arrive cleanly without staleness
@@ -720,6 +731,7 @@ it("polls business on visible pools page for late Observatory/revocation updates
       await vi.advanceTimersByTimeAsync(15_000);
     });
     expect(div.textContent).toContain("36ms");
+    await openWorkspaceView(div, "高级管理");
     expect(div.textContent).toContain("节点应用回执已同步");
     const cutoverSubTab = [...div.querySelectorAll("button")].find((b) => b.textContent?.includes("端口 24000 切窗与迁移")) as HTMLButtonElement;
     await act(async () => cutoverSubTab.click());
@@ -823,7 +835,7 @@ it("sends allowlisted RouteChange payloads when toggling a pooled route in Route
   }
 });
 
-it("compacts dense two-hop corridors, resolves nearest centerline clicks, separates inactive counts, detects real canvas overflow, and clips wide titles", async () => {
+it("groups direct and active pool corridors cleanly, clips wide titles, excludes unbound pools, and marks disabled/unavailable paths non-flowable", async () => {
   const now = Date.parse("2026-11-28T12:00:00Z");
   const wideEntryName = "W".repeat(28);
   const widePoolName = "M".repeat(30);
@@ -905,7 +917,7 @@ it("compacts dense two-hop corridors, resolves nearest centerline clicks, separa
       },
     ],
     routes: [
-      // 5 two-hop routes (> 4 => dense corridor) with mixed states: 1 healthy, 2 no-sample, 2 disabled/unavailable (inactive)
+      // 5 two-hop routes across 2 direct exits with mixed states: 1 healthy, 2 no-sample, 1 unavailable, 1 disabled
       ...Array.from({ length: 5 }, (_, i) => ({
         id: `rt-twohop-${i + 1}`,
         accountId: "acct-1",
@@ -959,115 +971,47 @@ it("compacts dense two-hop corridors, resolves nearest centerline clicks, separa
       );
     });
 
+    await openWorkspaceView(div, "拓扑图");
     const svg = div.querySelector("svg.gl-topology-svg") as SVGSVGElement;
-    expect(svg.getAttribute("data-dense-corridor")).toBe("true");
-    // Summary pill separates disabled/offline (停用/离线) from no-sample/stale (无样本/过期)
-    const summaryText = svg.querySelector('[data-corridor-summary="true"]')?.textContent ?? "";
-    expect(summaryText).toContain("两跳直连 5 条");
-    expect(summaryText).toContain("1 健康");
-    expect(summaryText).toContain("2 无样本/过期");
-    expect(summaryText).toContain("2 停用/离线");
-    expect(svg.querySelectorAll('[data-edge-pill="two-hop"]')).toHaveLength(0);
+    // 1 active bound pool corridor + 2 pure direct corridors; unbound pool-wide is excluded from active flow topology
+    expect(svg.querySelectorAll('[data-corridor-kind="pool"]')).toHaveLength(1);
+    expect(svg.querySelectorAll('[data-corridor-kind="direct"]')).toHaveLength(2);
+    expect(svg.querySelector('[data-pool-id="pool-wide"]')).toBeNull();
 
-    // Normal long ASCII pool name fits untruncated; wide W/M names are truncated + clipPath-protected with full <title>
+    // Active pool name fits untruncated; wide entry name is truncated + clipPath-protected with full <title>
     const poolTitles = [...svg.querySelectorAll(".gl-topo-pool-group .gl-topo-card-title")];
+    expect(poolTitles).toHaveLength(1);
     expect(poolTitles[0].textContent).toBe("synth-ap-relay-pool-2026");
-    expect(poolTitles[1].textContent?.endsWith("…")).toBe(true);
-    expect(poolTitles[1].getAttribute("clip-path")).toMatch(/^url\(#/);
-    const wideEntryCard = svg.querySelector(`[data-node-kind="entry"][aria-label*="${wideEntryName}"]`) as SVGGElement;
+    const wideEntryCard = svg.querySelector(`[data-node-kind="entry"][data-node-id="entry-1"]`) as SVGGElement;
     expect(wideEntryCard.querySelector("title")?.textContent).toBe(wideEntryName);
     expect(wideEntryCard.querySelector(".gl-topo-card-title")?.textContent?.endsWith("…")).toBe(true);
     expect(wideEntryCard.querySelector(".gl-topo-card-title")?.getAttribute("clip-path")).toMatch(/^url\(#/);
 
-    // Clicking on the LAST painted dense two-hop edge at the FIRST edge's corridorY selects the FIRST edge (nearest centerline)
-    const twoHopGroups = [...svg.querySelectorAll('[data-edge-kind="two-hop"]')] as SVGGElement[];
-    expect(twoHopGroups).toHaveLength(5);
-    const viewBoxParts = (svg.getAttribute("viewBox") ?? "0 0 1040 506").split(" ").map(Number);
-    const vbWidth = viewBoxParts[2];
-    const vbHeight = viewBoxParts[3];
-    vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
-      left: 0,
-      top: 0,
-      width: vbWidth,
-      height: vbHeight,
-      right: vbWidth,
-      bottom: vbHeight,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    });
-    await act(async () => {
-      // Simulate clicking over lane #0's Y (58) while hit-testing lands on the last-painted edge
-      twoHopGroups[4].dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 520, clientY: 58 }));
-    });
-    expect(twoHopGroups[0].getAttribute("data-selected")).toBe("true");
-    expect(twoHopGroups[4].getAttribute("data-selected")).toBeNull();
-    expect(svg.querySelectorAll('[data-edge-pill="two-hop"]')).toHaveLength(1);
+    // Disabled (entry-5 -> landing-1) and unavailable (entry-4 -> landing-2) direct paths are marked flowEligible=false with ZERO simulated traffic dots
+    const disabledPath = svg.querySelector('[data-path-id="corridor-direct-landing-1-entry-5"]');
+    expect(disabledPath?.getAttribute("data-flow-eligible")).toBe("false");
+    expect(svg.querySelector('.gl-topo-sim-particle[data-path-id="corridor-direct-landing-1-entry-5"]')).toBeNull();
+    const unavailablePath = svg.querySelector('[data-path-id="corridor-direct-landing-2-entry-4"]');
+    expect(unavailablePath?.getAttribute("data-flow-eligible")).toBe("false");
+    expect(svg.querySelector('.gl-topo-sim-particle[data-path-id="corridor-direct-landing-2-entry-4"]')).toBeNull();
+    // Healthy verified direct path (entry-1 -> landing-1) IS flowEligible=true and has simulated traffic dots
+    expect(svg.querySelector('[data-path-id="corridor-direct-landing-1-entry-1"]')?.getAttribute("data-flow-eligible")).toBe("true");
+    expect(svg.querySelectorAll('.gl-topo-sim-particle[data-path-id="corridor-direct-landing-1-entry-1"]').length).toBeGreaterThan(0);
 
-    // Clicking inside edge #0's RTT pill at y=65 (closer to edge #1's y=69) targets edge #0 itself (toggles off, does NOT select edge #1)
-    const activePill = svg.querySelector('[data-edge-pill="two-hop"]') as SVGGElement;
-    await act(async () => {
-      activePill.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 396, clientY: 65 }));
-    });
-    expect(twoHopGroups[0].getAttribute("data-selected")).toBeNull();
-    expect(twoHopGroups[1].getAttribute("data-selected")).toBeNull();
-
-    // Clicking on edge #0's fanned transition curve (x=324, outside common horizontal span [332, 708]) at y=68 selects edge #0, NOT edge #1
-    await act(async () => {
-      twoHopGroups[0].dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 324, clientY: 68 }));
-    });
-    expect(twoHopGroups[0].getAttribute("data-selected")).toBe("true");
-    expect(twoHopGroups[1].getAttribute("data-selected")).toBeNull();
-
-    // Independent selection button in collapsible two-hop list selects the exact target route
-    const listButtons = [...div.querySelectorAll(".gl-topo-twohop-details button.gl-topo-twohop-chip")] as HTMLButtonElement[];
-    expect(listButtons).toHaveLength(5);
-    await act(async () => listButtons[3].click());
-    expect(twoHopGroups[3].getAttribute("data-selected")).toBe("true");
-    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("Entry Node 4");
-
-    // Selecting a landing with multiple two-hop routes provides independent buttons in focus card,
-    // and activating one moves keyboard focus to the new route detail heading instead of losing focus
-    const exitOneCard = svg.querySelector('[data-node-kind="landing"][aria-label*="Exit Node 1"]') as SVGGElement;
+    // Selecting Exit Node 1 shows all 3 direct routes cleanly in the focus card
+    const exitOneCard = svg.querySelector('[data-node-kind="landing"][data-node-id="landing-1"]') as SVGGElement;
     await act(async () => {
       exitOneCard.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("直连两跳来源（3 条");
-    const focusChips = [...div.querySelectorAll(".gl-topology-focus-card button.gl-topo-twohop-chip")] as HTMLButtonElement[];
-    expect(focusChips).toHaveLength(3);
-    focusChips[0].focus();
-    await act(async () => focusChips[0].click());
-    expect(document.activeElement?.tagName).toBe("H3");
-    expect(document.activeElement?.textContent).toContain("两跳直连：");
-
-    // Real canvas overflow detection works even when model.height <= 540 (e.g. 506px in an 800px viewport -> 464px clamp)
-    const canvas = div.querySelector(".gl-topology-canvas") as HTMLDivElement;
-    let clientH = 600;
-    const scrollH = 506;
-    Object.defineProperty(canvas, "clientHeight", { configurable: true, get: () => clientH });
-    Object.defineProperty(canvas, "scrollHeight", { configurable: true, get: () => scrollH });
-    await act(async () => {
-      window.dispatchEvent(new Event("resize"));
-    });
-    expect([...div.querySelectorAll("button")].find((b) => b.textContent === "展开全高")).toBeUndefined();
-
-    // Shrinking viewport causes real overflow (464 < 506) -> button appears and toggles data-expanded
-    clientH = 464;
-    await act(async () => {
-      window.dispatchEvent(new Event("resize"));
-    });
-    const expandBtn = [...div.querySelectorAll("button")].find((b) => b.textContent === "展开全高") as HTMLButtonElement;
-    expect(expandBtn).toBeDefined();
-    await act(async () => expandBtn.click());
-    expect(canvas.getAttribute("data-expanded")).toBe("true");
-    expect(expandBtn.textContent).toBe("收起高度");
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定出口：Exit Node 1");
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("直连转发线路（3 条）");
   } finally {
     await act(async () => root.unmount());
     div.remove();
   }
 });
 
-it("disambiguates multiple two-hop grants sharing the same entry and landing across accounts", async () => {
+it("disambiguates multiple two-hop grants sharing the same entry and landing across accounts without duplicating SVG entry cards", async () => {
   const now = Date.parse("2026-11-28T12:00:00Z");
   const inv: Inventory = {
     state: "owned",
@@ -1135,18 +1079,1403 @@ it("disambiguates multiple two-hop grants sharing the same entry and landing acr
       );
     });
 
-    const listButtons = [...div.querySelectorAll(".gl-topo-twohop-details button.gl-topo-twohop-chip")] as HTMLButtonElement[];
-    expect(listButtons).toHaveLength(5);
-    expect(listButtons[0].textContent).toContain("Alpha Plan");
-    expect(listButtons[0].textContent).toContain("#grant-alpha");
-    expect(listButtons[1].textContent).toContain("Beta Plan");
-    expect(listButtons[1].textContent).toContain("#grant-beta");
-    expect(listButtons[0].textContent).not.toBe(listButtons[1].textContent);
-
-    await act(async () => listButtons[1].click());
+    await openWorkspaceView(div, "拓扑图");
+    const svg = div.querySelector("svg.gl-topology-svg") as SVGSVGElement;
+    // Shared Exit direct corridor deduplicates the two grants onto 1 entry card & 1 path while showing both accounts in focus detail
+    const sharedExitCard = svg.querySelector('[data-node-kind="landing"][data-node-id="l1"]') as SVGGElement;
+    await act(async () => sharedExitCard.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     const detail = div.querySelector(".gl-topology-focus-card")?.textContent ?? "";
+    expect(detail).toContain("Alpha Plan");
+    expect(detail).toContain("#grant-alpha");
     expect(detail).toContain("Beta Plan");
-    expect(detail).toContain("grant-beta");
+    expect(detail).toContain("#grant-beta");
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
+it("separates multi-exit direct corridors and fixed-relay corridors cleanly and supports Escape selection reset", async () => {
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  const entryNodes = Array.from({ length: 10 }, (_, i) => ({ id: `me-${i + 1}`, name: `Multi Entry ${i + 1}` }));
+  const landingNodes = Array.from({ length: 10 }, (_, i) => ({ id: `ml-${i + 1}`, name: `Multi Exit ${i + 1}` }));
+  const inv: Inventory = {
+    state: "owned",
+    accounts: [
+      {
+        account: { id: "acct-alpha", displayName: "Alpha Plan", desiredRevision: "2", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } },
+        usage: [],
+        schedule: { nextResetAt: "" },
+        traffic: {},
+      },
+      {
+        account: { id: "acct-beta", displayName: "Beta Plan", desiredRevision: "2", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } },
+        usage: [],
+        schedule: { nextResetAt: "" },
+        traffic: {},
+      },
+    ],
+    endpoints: [],
+    nodes: [...entryNodes, { id: "legacy-core", name: "Legacy Core" }, ...landingNodes],
+    runtimes: [
+      ...entryNodes.map((n) => ({ id: n.id, role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
+      { id: "legacy-core", role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] },
+      ...landingNodes.map((n) => ({ id: n.id, role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
+    ],
+    routes: [
+      ...entryNodes.map((e, i) => ({
+        id: `m2h-${i + 1}`,
+        accountId: "acct-alpha",
+        entryId: e.id,
+        egressId: landingNodes[i].id,
+        port: 24000,
+        enabled: true,
+        hideNative: false,
+        state: "verified",
+      })),
+      {
+        id: "mleg-1",
+        accountId: "acct-beta",
+        entryId: entryNodes[0].id,
+        egressId: landingNodes[0].id,
+        relayId: "legacy-core",
+        pendingLegacyCutover: true,
+        port: 24001,
+        enabled: true,
+        hideNative: false,
+        state: "verified",
+      },
+      {
+        id: "mleg-2",
+        accountId: "acct-alpha",
+        entryId: entryNodes[1].id,
+        egressId: landingNodes[1].id,
+        relayId: "legacy-core",
+        pendingLegacyCutover: true,
+        port: 24001,
+        enabled: true,
+        hideNative: false,
+        state: "verified",
+      },
+    ],
+  };
+  const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+  const latencies = new Map<string, RouteLatency>(
+    entryNodes.map((e, i) => [
+      latencyKey(e.id, landingNodes[i].id, 24000),
+      { entryId: e.id, landingId: landingNodes[i].id, port: 24000, state: "ready", latencyMs: 5 + i, samples: 3, checkedAt: new Date(now - 2_000).toISOString() },
+    ]),
+  );
+
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={inv}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: latencies, now, error: "" }}
+        />,
+      );
+    });
+
+    await openWorkspaceView(div, "拓扑图");
+    const svg = div.querySelector("svg.gl-topology-svg") as SVGSVGElement;
+    // 1 fixed-relay corridor + 10 pure direct corridors, zero legacy-cutover elements shown
+    expect(svg.querySelectorAll('[data-corridor-kind="fixed-relay"]')).toHaveLength(1);
+    expect(svg.querySelectorAll('[data-corridor-kind="direct"]')).toHaveLength(10);
+    expect(div.textContent).not.toContain("待迁移");
+
+    // Clicking Multi Exit 1 shows its direct + fixed-relay arrival; clicking Legacy Core shows both Beta & Alpha routes
+    const exitOne = svg.querySelector('[data-node-kind="landing"][data-node-id="ml-1"]') as SVGGElement;
+    await act(async () => exitOne.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定出口：Multi Exit 1");
+
+    const legacyHub = svg.querySelector('[data-node-kind="legacy-relay"][data-node-id="legacy-core"]') as SVGGElement;
+    await act(async () => legacyHub.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    const legacyCardText = div.querySelector(".gl-topology-focus-card")?.textContent ?? "";
+    expect(legacyCardText).toContain("固定中转枢纽：Legacy Core");
+    expect(legacyCardText).toContain("Beta Plan");
+    expect(legacyCardText).toContain("mleg-1");
+    expect(legacyCardText).toContain("Alpha Plan");
+    expect(legacyCardText).toContain("mleg-2");
+
+    // Escape clears selection cleanly
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(div.querySelector(".gl-topology-focus-card")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
+it("highlights pooled, fixed-relay, and direct corridors via filter bar and shows full pool details on selection", async () => {
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  const entryNodes = Array.from({ length: 5 }, (_, i) => ({ id: `fe-${i + 1}`, name: `Focus Entry ${i + 1}` }));
+  const inv: Inventory = {
+    state: "owned",
+    accounts: [],
+    endpoints: [],
+    nodes: [
+      ...entryNodes,
+      { id: "fr-ok", name: "Pool Member Ready" },
+      { id: "fr-drain", name: "Pool Member Drained" },
+      { id: "fr-leg-1", name: "Legacy Relay A" },
+      { id: "fr-leg-2", name: "Legacy Relay B" },
+      { id: "fl-1", name: "Shared Exit 1" },
+      { id: "fl-2", name: "Legacy Exit 2" },
+    ],
+    runtimes: [
+      ...entryNodes.map((n) => ({ id: n.id, role: "entry", revision: "2", appliedRevision: "2", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] })),
+      ...["fr-ok", "fr-drain", "fr-leg-1", "fr-leg-2", "fl-1", "fl-2"].map((id) => ({
+        id,
+        certificateId: "a".repeat(64),
+        role: "landing",
+        revision: "2",
+        appliedRevision: "2",
+        runtimeReady: true,
+        relayPoolCapable: true,
+        reportedAt: "",
+        peers: [],
+      })),
+    ],
+    relayPools: [
+      {
+        id: "pool-alert",
+        name: "Alerting Pool",
+        revision: "3",
+        strategy: { expected: 1, maxRttMs: 500 },
+        routeIds: ["rt-pool-healthy"],
+        revocation: { pendingEntries: ["fe-1"], pendingLandings: [], complete: false },
+        members: [
+          { nodeId: "fr-ok", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.1", egressIpv4: "198.51.100.1", drained: false, nodeSuspended: false, runtimeReady: true },
+          { nodeId: "fr-drain", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.2", egressIpv4: "198.51.100.2", drained: true, drainReason: "window", nodeSuspended: false, runtimeReady: true },
+        ],
+      },
+    ],
+    observatoryPaths: [
+      {
+        entryId: "fe-1",
+        grantId: "rt-pool-healthy",
+        poolId: "pool-alert",
+        relayNodeId: "fr-ok",
+        egressId: "fl-1",
+        outboundTag: "pool-alert:fr-ok",
+        alive: true,
+        delayMs: 25,
+        allSamples: 3,
+        failedSamples: 0,
+        sampledAt: new Date(now - 2_000).toISOString(),
+      },
+    ],
+    routes: [
+      ...entryNodes.map((e, i) => ({
+        id: `f2h-${i + 1}`,
+        accountId: "acct-1",
+        entryId: e.id,
+        egressId: "fl-1",
+        port: 24000,
+        enabled: true,
+        hideNative: false,
+        state: "verified",
+      })),
+      {
+        id: "rt-pool-healthy",
+        accountId: "acct-1",
+        entryId: "fe-1",
+        egressId: "fl-1",
+        relayPoolId: "pool-alert",
+        activeRelays: 1,
+        activeRelayIds: ["fr-ok"],
+        port: 24000,
+        enabled: true,
+        hideNative: false,
+        state: "verified",
+      },
+      { id: "fleg-1", accountId: "acct-1", entryId: "fe-1", egressId: "fl-2", relayId: "fr-leg-1", port: 24001, enabled: true, hideNative: false, state: "verified" },
+      { id: "fleg-2", accountId: "acct-1", entryId: "fe-1", egressId: "fl-2", relayId: "fr-leg-2", port: 24001, enabled: true, hideNative: false, state: "verified" },
+    ],
+  };
+  const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+  const latencies = new Map<string, RouteLatency>([
+    [latencyKey("fe-1", "fl-1", 24000), { entryId: "fe-1", landingId: "fl-1", port: 24000, state: "ready", latencyMs: 11, samples: 3, checkedAt: new Date(now - 2_000).toISOString() }],
+    [latencyKey("fe-2", "fl-1", 24000), { entryId: "fe-2", landingId: "fl-1", port: 24000, state: "ready", latencyMs: 140, samples: 3, checkedAt: new Date(now - 2_000).toISOString() }],
+    [latencyKey("fe-3", "fl-1", 24000), { entryId: "fe-3", landingId: "fl-1", port: 24000, state: "unreachable", samples: 0, checkedAt: new Date(now - 2_000).toISOString() }],
+    [latencyKey("fe-5", "fl-1", 24000), { entryId: "fe-5", landingId: "fl-1", port: 24000, state: "unavailable", samples: 0 }],
+  ]);
+
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={inv}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: latencies, now, error: "" }}
+        />,
+      );
+    });
+
+    await openWorkspaceView(div, "拓扑图");
+    const svg = div.querySelector("svg.gl-topology-svg") as SVGSVGElement;
+
+    // 1 active pool + 2 distinct fixed-relay corridors + 1 direct corridor
+    expect(svg.querySelectorAll('[data-corridor-kind="pool"]')).toHaveLength(1);
+    expect(svg.querySelectorAll('[data-corridor-kind="fixed-relay"]')).toHaveLength(2);
+    expect(svg.querySelectorAll('[data-corridor-kind="direct"]')).toHaveLength(1);
+
+    // Filter to pooled highlights Alerting Pool and dims fixed-relay paths
+    const pooledBtn = [...div.querySelectorAll('.gl-corridor-filters button')].find((b) =>
+      b.textContent?.includes("池化中转"),
+    ) as HTMLButtonElement;
+    await act(async () => pooledBtn.click());
+    expect(svg.querySelector('[data-path-kind="relay"]')?.getAttribute("data-dimmed")).toBe("true");
+    expect(svg.querySelector('[data-path-kind="pooled"]')?.getAttribute("data-dimmed")).toBeNull();
+
+    // Selecting Alerting Pool shows its member count, bound route count, and 25ms probe result
+    const poolGroup = svg.querySelector('.gl-topo-pool-group[data-pool-id="pool-alert"]') as SVGGElement;
+    expect(poolGroup).not.toBeNull();
+    expect(poolGroup.textContent).toContain("1/2 成员可用");
+    expect(poolGroup.textContent).toContain("25ms");
+    const poolTrigger = poolGroup.querySelector('[role="button"]') as SVGGElement;
+    await act(async () => poolTrigger.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    const poolDetail = div.querySelector(".gl-topology-focus-card")?.textContent ?? "";
+    expect(poolDetail).toContain("中转池：Alerting Pool");
+    expect(poolDetail).toContain("绑定 1 条池化线路");
+    expect(poolDetail).toContain("成员已排空");
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
+it("renders multi-relay bipartite mesh as separate readable fixed-relay corridors selectable via keyboard", async () => {
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  const entryNodes = ["e1", "e2", "e3"].map((id, i) => ({ id, name: `Mesh Entry ${i + 1}` }));
+  const relayNodes = ["r1", "r2", "r3"].map((id, i) => ({ id, name: `Legacy Relay ${i + 1}` }));
+  const landingNode = { id: "l1", name: "Mesh Exit 1" };
+  const inv: Inventory = {
+    state: "owned",
+    accounts: [],
+    endpoints: [],
+    nodes: [...entryNodes, ...relayNodes, landingNode],
+    runtimes: [
+      ...entryNodes.map((n) => ({ id: n.id, role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
+      ...relayNodes.map((n) => ({ id: n.id, role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
+      { id: landingNode.id, role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] },
+    ],
+    routes: entryNodes.flatMap((e) =>
+      relayNodes.map((r) => ({
+        id: `mesh-${e.id}-${r.id}`,
+        accountId: "acct-1",
+        entryId: e.id,
+        egressId: landingNode.id,
+        relayId: r.id,
+        port: 24001,
+        enabled: true,
+        hideNative: false,
+        state: "verified",
+      })),
+    ),
+  };
+  const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={inv}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: new Map(), now, error: "" }}
+        />,
+      );
+    });
+
+    await openWorkspaceView(div, "拓扑图");
+    const svg = div.querySelector("svg.gl-topology-svg") as SVGSVGElement;
+    const hubs = [...svg.querySelectorAll('[data-node-kind="legacy-relay"]')] as SVGGElement[];
+    expect(hubs).toHaveLength(3);
+    await act(async () => {
+      hubs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定中转枢纽：Legacy Relay 1");
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定中转线路（3 条）");
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
+it("defaults to plain-language RouteOverview, omits unused target pools from active groups, expands honest details, and jumps to topology/manage", async () => {
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  const entryNodes = Array.from({ length: 16 }, (_, i) => ({ id: `ov-e${i + 1}`, name: `入口 ${i + 1}` }));
+  const landings = [
+    { id: "ov-hk", name: "模拟香港出口" },
+    { id: "ov-la", name: "模拟美西 LA 出口" },
+    { id: "ov-sjc", name: "模拟美西 SJC 出口" },
+    { id: "ov-jp", name: "模拟日本出口" },
+    { id: "ov-sg", name: "模拟新加坡出口" },
+    { id: "ov-tw", name: "模拟台湾出口" },
+  ];
+  const inv: Inventory = {
+    state: "owned",
+    accounts: [],
+    endpoints: [],
+    nodes: [...entryNodes, ...landings],
+    runtimes: [
+      ...entryNodes.map((n) => ({ id: n.id, role: "entry", revision: "2", appliedRevision: "2", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] })),
+      ...landings.map((l) => ({ id: l.id, certificateId: "a".repeat(64), role: "landing", revision: "2", appliedRevision: "2", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] })),
+    ],
+    relayPools: [
+      {
+        id: "hk-pool",
+        name: "香港迁移中转池",
+        revision: "1",
+        strategy: { expected: 1, maxRttMs: 500 },
+        routeIds: [],
+        members: [{ nodeId: "ov-hk", certificateId: "a".repeat(64), ingressIpv6: "2001:db8::1", egressIpv6: "2001:db8::1", drained: false, nodeSuspended: false, runtimeReady: true }],
+      },
+    ],
+    routes: [
+      ...entryNodes.map((e, i) => ({
+        id: `ov-2h-${i + 1}`,
+        accountId: "acct-1",
+        entryId: e.id,
+        egressId: i < 7 ? "ov-hk" : i < 13 ? "ov-la" : "ov-sjc",
+        port: 24000,
+        enabled: true,
+        hideNative: false,
+        state: "verified",
+      })),
+      ...entryNodes.slice(0, 6).flatMap((e, ei) =>
+        ["ov-jp", "ov-sg", "ov-tw"].map((lid, li) => ({
+          id: `ov-leg-${ei + 1}-${li + 1}`,
+          accountId: "acct-1",
+          entryId: e.id,
+          egressId: lid,
+          relayId: "ov-hk",
+          pendingRelayPoolId: "hk-pool",
+          pendingLegacyCutover: true,
+          port: 24001,
+          enabled: true,
+          hideNative: false,
+          state: "verified",
+        })),
+      ),
+    ],
+  };
+  const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+  const latencies = new Map<string, RouteLatency>(
+    entryNodes.slice(0, 15).map((e, i) => {
+      const lid = i < 7 ? "ov-hk" : i < 13 ? "ov-la" : "ov-sjc";
+      return [
+        latencyKey(e.id, lid, 24000),
+        { entryId: e.id, landingId: lid, port: 24000, state: "ready", latencyMs: 12 + i * 2, samples: 3, checkedAt: new Date(now - 2_000).toISOString() },
+      ];
+    }),
+  );
+
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={inv}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: latencies, now, error: "" }}
+        />,
+      );
+    });
+
+    // Default screen shows RouteOverview (no complex SVG map or admin pool cards upfront)
+    expect(div.querySelector('section[aria-label="线路概览"]')).not.toBeNull();
+    expect(div.querySelector("svg.gl-topology-svg")).toBeNull();
+    expect(div.querySelector('section[aria-label="中转池列表"]')).toBeNull();
+
+    // Dedicated "已配置中转池" section shows 1 compact card for the waiting-cutover Hong Kong pool
+    // while the lower route-groups grid shows 3 direct fixed-exit cards + 1 legacy relay card (no duplicate pool card, total stays 34).
+    const poolsSection = div.querySelector('section[aria-label="已配置中转池"]') as HTMLElement;
+    expect(poolsSection).not.toBeNull();
+    const configuredPoolCards = [...poolsSection.querySelectorAll('.gl-overview-card[data-group-kind="pooled"]')];
+    expect(configuredPoolCards).toHaveLength(1);
+    expect(configuredPoolCards[0].textContent).toContain("香港迁移中转池");
+    expect(configuredPoolCards[0].textContent).toContain("等待线路切换");
+    expect(configuredPoolCards[0].textContent).toContain("1 个中转节点可用 · 0 条线路已切换 · 18 条待切换");
+    expect(configuredPoolCards[0].textContent).toContain("待切换线路（尚未接入此池）：6 个入口 → 原固定中转 → 模拟日本出口 6 条、模拟新加坡出口 6 条、模拟台湾出口 6 条");
+    expect(configuredPoolCards[0].textContent).toContain("查看待切换线路");
+    // Expanding "查看待切换线路" reveals unified "来源 → 原中转 → 出口" rows + honest next step inline in RouteOverview
+    await act(async () => (configuredPoolCards[0].querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+    expect(configuredPoolCards[0].textContent).toContain("待切换线路（18 条 · 尚未接入此池）");
+    expect(configuredPoolCards[0].textContent).toContain("去往 模拟日本出口（6 条）");
+    expect(configuredPoolCards[0].textContent).toContain("原中转 模拟香港出口");
+    expect(configuredPoolCards[0].textContent).toContain("未接入此池");
+    expect(configuredPoolCards[0].textContent).toContain("下一步：先核对下方待切换的入口与固定出口是否正确");
+    expect(configuredPoolCards[0].textContent).toContain("查看切换准备");
+    expect(div.querySelector('section[aria-label="中转池列表"]')).toBeNull();
+    // Collapse back before testing lower cards
+    await act(async () => (configuredPoolCards[0].querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+
+    const routeGridCards = [...div.querySelectorAll(".gl-route-overview-grid .gl-overview-card")];
+    expect(routeGridCards).toHaveLength(4);
+    expect(div.querySelectorAll('.gl-overview-card[data-group-kind="direct"]')).toHaveLength(3);
+    expect(div.querySelectorAll('.gl-overview-card[data-group-kind="pooled"]')).toHaveLength(1);
+    expect(div.querySelectorAll('.gl-overview-card[data-group-kind="legacy"]')).toHaveLength(1);
+
+    // Direct exit with an unprobed route reports honest "待测" status instead of fabricating health
+    const sjcCard = routeGridCards[2];
+    expect(sjcCard.textContent).toContain("模拟美西 SJC 出口");
+    expect(sjcCard.textContent).toContain("3 条");
+    expect(sjcCard.textContent).toContain("待测");
+    await act(async () => (sjcCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+    expect(sjcCard.textContent).toContain("待测（尚无采样）");
+
+    // Clicking "在拓扑图中查看" opens Topology view with that fixed landing pre-selected AND moves keyboard focus to its heading
+    const openTopoFromCard = [...sjcCard.querySelectorAll("button")].find((b) => b.textContent?.includes("在拓扑图中查看")) as HTMLButtonElement;
+    await act(async () => openTopoFromCard.click());
+    expect(div.querySelector("svg.gl-topology-svg")).not.toBeNull();
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定出口：模拟美西 SJC 出口");
+    expect(document.activeElement?.tagName).toBe("H3");
+    expect(document.activeElement?.textContent).toContain("固定出口：模拟美西 SJC 出口");
+
+    // Returning to Overview and manually clicking the top-bar "拓扑图" tab does NOT replay the previous focusRequest
+    await openWorkspaceView(div, "线路概览");
+    await openWorkspaceView(div, "拓扑图");
+    expect(div.querySelector(".gl-topology-focus-card")).toBeNull();
+
+    // Return to Overview, inspect legacy relay card destinations & honest no-RTT copy, then jump straight to Cutover management with focus moved
+    await openWorkspaceView(div, "线路概览");
+    const legacyCard = div.querySelector('.gl-overview-card[data-group-kind="legacy"]') as HTMLElement;
+    expect(legacyCard.textContent).toContain("经 模拟香港出口 中转");
+    expect(legacyCard.textContent).toContain("18 条");
+    expect(legacyCard.textContent).toContain("模拟日本出口 6 条");
+    expect(legacyCard.textContent).toContain("模拟新加坡出口 6 条");
+    expect(legacyCard.textContent).toContain("模拟台湾出口 6 条");
+    expect(legacyCard.textContent).toContain("香港迁移中转池");
+    await act(async () => (legacyCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+    expect(legacyCard.textContent).toContain("无独立 RTT");
+    const openCutoverFromCard = [...legacyCard.querySelectorAll("button")].find((b) => b.textContent?.includes("前往高级管理切换")) as HTMLButtonElement;
+    await act(async () => openCutoverFromCard.click());
+    expect(div.querySelector('section[aria-label="端口 24000 切窗与旧三跳迁移"]')).not.toBeNull();
+    expect(document.activeElement?.tagName).toBe("BUTTON");
+    expect(document.activeElement?.textContent).toContain("端口 24000 切窗与迁移");
+
+    // Re-render with an active admitted pooled route coexisting with the 18 pending legacy routes on the SAME pool
+    const coexInv: Inventory = {
+      ...inv,
+      observatoryPaths: [
+        {
+          entryId: "ov-e1",
+          grantId: "ov-pooled-1",
+          poolId: "hk-pool",
+          relayNodeId: "ov-hk",
+          egressId: "ov-jp",
+          outboundTag: "hk-pool:ov-hk",
+          alive: true,
+          delayMs: 28,
+          allSamples: 3,
+          failedSamples: 0,
+          sampledAt: new Date(now - 2_000).toISOString(),
+        },
+      ],
+      routes: [
+        ...inv.routes,
+        {
+          id: "ov-pooled-1",
+          accountId: "acct-1",
+          entryId: "ov-e1",
+          egressId: "ov-jp",
+          relayPoolId: "hk-pool",
+          activeRelays: 1,
+          activeRelayIds: ["ov-hk"],
+          port: 24000,
+          enabled: true,
+          hideNative: false,
+          state: "verified",
+        },
+      ],
+    };
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={coexInv}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: latencies, now, error: "" }}
+        />,
+      );
+    });
+    await openWorkspaceView(div, "线路概览");
+    // Coexisting active route + 18 pending cutovers renders ONCE in "已配置中转池" (no duplicate card in lower grid!)
+    const allPooledCards = [...div.querySelectorAll('.gl-overview-card[data-group-kind="pooled"]')];
+    expect(allPooledCards).toHaveLength(1);
+    const pooledCard = allPooledCards[0] as HTMLElement;
+    expect(pooledCard.textContent).toContain("香港迁移中转池");
+    expect(pooledCard.textContent).toContain("1 条线路已接入");
+    expect(pooledCard.textContent).toContain("18 条待切换");
+    expect(pooledCard.textContent).toContain("28ms");
+    expect(pooledCard.textContent).toContain("去往 模拟日本出口 1 条");
+    expect(pooledCard.textContent).toContain("查看线路");
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
+it("renders readiness states ahead of probe RTT, distinguishes admitted pool candidates from online members, and avoids IPv4 split double counting in overview", async () => {
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  const inv: Inventory = {
+    state: "owned",
+    accounts: [],
+    endpoints: [],
+    nodes: [
+      { id: "e1", name: "Entry One" },
+      { id: "e2", name: "Entry Two" },
+      { id: "r-ok", name: "Relay Compat" },
+      { id: "r-bad", name: "Relay Incompat" },
+      { id: "r-leg", name: "Legacy Hop" },
+      { id: "l-main", name: "Primary Exit" },
+      { id: "l-v4", name: "IPv4 Split Exit" },
+      { id: "l-pool", name: "Pool Exit" },
+      { id: "l-leg", name: "Legacy Exit" },
+    ],
+    runtimes: [
+      { id: "e1", role: "entry", revision: "2", appliedRevision: "2", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+      { id: "e2", role: "entry", revision: "2", appliedRevision: "2", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+      ...["r-ok", "r-bad", "r-leg", "l-main", "l-v4", "l-pool", "l-leg"].map((id) => ({
+        id,
+        certificateId: "a".repeat(64),
+        role: "landing",
+        revision: "2",
+        appliedRevision: "2",
+        runtimeReady: true,
+        relayPoolCapable: true,
+        reportedAt: "",
+        peers: [],
+      })),
+    ],
+    relayPools: [
+      {
+        id: "pool-compat",
+        name: "Compat Pool",
+        revision: "1",
+        strategy: { expected: 1, maxRttMs: 500 },
+        routeIds: ["rt-pool-ok", "rt-pool-susp"],
+        members: [
+          { nodeId: "r-ok", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.1", egressIpv4: "198.51.100.1", drained: false, nodeSuspended: false, runtimeReady: true },
+          { nodeId: "r-bad", certificateId: "a".repeat(64), ingressIpv6: "2001:db8::99", egressIpv6: "2001:db8::99", drained: false, nodeSuspended: false, runtimeReady: true },
+        ],
+      },
+      {
+        id: "pool-empty-cand",
+        name: "Zero Candidate Pool",
+        revision: "1",
+        strategy: { expected: 1, maxRttMs: 500 },
+        routeIds: ["rt-pool-blocked"],
+        members: [
+          { nodeId: "r-bad", certificateId: "a".repeat(64), ingressIpv6: "2001:db8::99", egressIpv6: "2001:db8::99", drained: false, nodeSuspended: false, runtimeReady: true },
+        ],
+      },
+    ],
+    observatoryPaths: [
+      {
+        entryId: "e1",
+        grantId: "rt-pool-ok",
+        poolId: "pool-compat",
+        relayNodeId: "r-ok",
+        egressId: "l-pool",
+        outboundTag: "pool-compat:r-ok",
+        alive: true,
+        delayMs: 32,
+        allSamples: 3,
+        failedSamples: 0,
+        sampledAt: new Date(now - 2_000).toISOString(),
+      },
+      {
+        entryId: "e2",
+        grantId: "rt-pool-susp",
+        poolId: "pool-compat",
+        relayNodeId: "r-ok",
+        egressId: "l-pool",
+        outboundTag: "pool-compat:r-ok",
+        alive: true,
+        delayMs: 14,
+        allSamples: 3,
+        failedSamples: 0,
+        sampledAt: new Date(now - 2_000).toISOString(),
+      },
+    ],
+    routes: [
+      { id: "rt-quota", accountId: "a-quota", entryId: "e1", egressId: "l-main", port: 24000, enabled: true, hideNative: false, state: "policy-disabled" },
+      { id: "rt-split", accountId: "a-ok", entryId: "e2", egressId: "l-main", ipv4EgressId: "l-v4", port: 24000, ipv4Port: 24000, enabled: true, hideNative: false, state: "verified" },
+      { id: "rt-pool-ok", accountId: "a-ok", entryId: "e1", egressId: "l-pool", relayPoolId: "pool-compat", activeRelays: 1, activeRelayIds: ["r-ok"], port: 24000, enabled: true, hideNative: false, state: "verified" },
+      { id: "rt-pool-susp", accountId: "a-ok", entryId: "e2", egressId: "l-pool", relayPoolId: "pool-compat", activeRelays: 1, activeRelayIds: ["r-ok"], port: 24000, enabled: true, hideNative: false, state: "temporarily-suspended" },
+      { id: "rt-pool-blocked", accountId: "a-ok", entryId: "e1", egressId: "l-pool", relayPoolId: "pool-empty-cand", activeRelays: 0, activeRelayIds: [], port: 24000, enabled: true, hideNative: false, state: "unverified" },
+      { id: "rt-leg-unv", accountId: "a-ok", entryId: "e1", egressId: "l-leg", relayId: "r-leg", port: 24001, enabled: true, hideNative: false, state: "unverified" },
+    ],
+  };
+  const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+  const latencies = new Map<string, RouteLatency>([
+    [latencyKey("e1", "l-main", 24000), { entryId: "e1", landingId: "l-main", port: 24000, state: "ready", latencyMs: 10, samples: 3, checkedAt: new Date(now - 2_000).toISOString() }],
+    [latencyKey("e2", "l-main", 24000), { entryId: "e2", landingId: "l-main", port: 24000, state: "ready", latencyMs: 26, samples: 3, checkedAt: new Date(now - 2_000).toISOString() }],
+    [latencyKey("e2", "l-v4", 24000), { entryId: "e2", landingId: "l-v4", port: 24000, state: "ready", latencyMs: 34, samples: 3, checkedAt: new Date(now - 2_000).toISOString() }],
+  ]);
+
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={inv}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: latencies, now, error: "" }}
+        />,
+      );
+    });
+
+    // Summary deduplicates cross-exit IPv4 split grant (6 unique routes, 1 split path)
+    const headCopy = div.querySelector(".gl-route-overview-head p")?.textContent ?? "";
+    expect(headCopy).toContain("当前 6 条线路（含 1 条跨出口 IPv4 分流路径）");
+
+    // Quota policy-disabled route is NOT counted as healthy despite shared peer 10ms RTT
+    const primaryCard = [...div.querySelectorAll('.gl-overview-card[data-group-kind="direct"]')].find((c) =>
+      c.textContent?.includes("Primary Exit"),
+    ) as HTMLElement;
+    expect(primaryCard.textContent).toContain("策略停用 1");
+    expect(primaryCard.textContent).not.toContain("全部正常");
+    expect(primaryCard.textContent).not.toContain("10–26ms");
+    await act(async () => (primaryCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+    expect(primaryCard.textContent).toContain("策略停用（额度/计划受限）");
+
+    // Split exit card explicitly labels IPv4 split traffic
+    const splitCard = [...div.querySelectorAll('.gl-overview-card[data-group-kind="direct"]')].find((c) =>
+      c.textContent?.includes("IPv4 Split Exit"),
+    ) as HTMLElement;
+    expect(splitCard.textContent).toContain("1 条分流");
+
+    // Pool card shows ONE concise status badge + counts (ignoring suspended route 14ms) and when expanded distinguishes used vs unused members in plain language
+    const compatPoolCard = [...div.querySelectorAll('.gl-overview-card[data-group-kind="pooled"]')].find((c) =>
+      c.textContent?.includes("Compat Pool"),
+    ) as HTMLElement;
+    expect(compatPoolCard.textContent).toContain("有线路需要处理");
+    expect(compatPoolCard.textContent).toContain("2 个中转节点可用 · 2 条线路已接入");
+    expect(compatPoolCard.textContent).toContain("去往 Pool Exit 2 条");
+    expect(compatPoolCard.textContent).not.toContain("14ms");
+    expect(compatPoolCard.textContent).toContain("查看线路");
+    await act(async () => (compatPoolCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+    expect(compatPoolCard.textContent).toContain("Relay Compat");
+    expect(compatPoolCard.textContent).toContain("可用 · 可供已接入线路选择");
+    expect(compatPoolCard.textContent).toContain("在线 · 当前线路未选为候选");
+    expect(compatPoolCard.textContent).toContain("1 条线路处于临时暂停状态");
+
+    // Zero-candidate pool with an online incompatible member shows factual status, counts, and inline reason on "查看原因" (with technical diagnosis folded into details)
+    const blockedPoolCard = [...div.querySelectorAll('.gl-overview-card[data-group-kind="pooled"]')].find((c) =>
+      c.textContent?.includes("Zero Candidate Pool"),
+    ) as HTMLElement;
+    expect(blockedPoolCard.textContent).toContain("暂无可用中转");
+    expect(blockedPoolCard.textContent).toContain("1 个中转节点可用 · 1 条线路没有可用中转");
+    expect(blockedPoolCard.textContent).toContain("查看原因");
+    await act(async () => (blockedPoolCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+    expect(blockedPoolCard.textContent).toContain("1 条线路没有可用中转（已阻断，不会改走直连）");
+    expect(blockedPoolCard.querySelector("details.gl-overview-tech-details")?.textContent).toContain("排查参考");
+
+    // Legacy unverified grant with all 3 hosts ready shows 待核验 (NOT 运行中 and NOT unproven "尚未生效")
+    const legacyCard = div.querySelector('.gl-overview-card[data-group-kind="legacy"]') as HTMLElement;
+    expect(legacyCard.textContent).toContain("待核验 1");
+    expect(legacyCard.textContent).not.toContain("按原固定中转运行中");
+    await act(async () => (legacyCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+    expect(legacyCard.textContent).toContain("待核验");
+    expect(legacyCard.textContent).not.toContain("尚未生效");
+
+    // Existing route whose host/receipt later drops (state="unverified" + probe="unavailable") reports 节点离线 / 未就绪
+    const droppedInv: Inventory = {
+      ...inv,
+      routes: [
+        { id: "rt-dropped", accountId: "a-ok", entryId: "e1", egressId: "l-main", port: 24000, enabled: true, hideNative: false, state: "unverified" },
+      ],
+    };
+    const droppedLat = new Map<string, RouteLatency>([
+      [latencyKey("e1", "l-main", 24000), { entryId: "e1", landingId: "l-main", port: 24000, state: "unavailable", samples: 0 }],
+    ]);
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={droppedInv}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: droppedLat, now, error: "" }}
+        />,
+      );
+    });
+    const droppedCard = div.querySelector('.gl-overview-card[data-group-kind="direct"]') as HTMLElement;
+    expect(droppedCard.textContent).toContain("停用/离线 1");
+    expect(droppedCard.textContent).not.toContain("待核验");
+    await act(async () => (droppedCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+    expect(droppedCard.textContent).toContain("节点离线 / 未就绪");
+    expect(droppedCard.textContent).not.toContain("尚未生效");
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
+it("renders 3/2/2 direct exits as three separate corridors, highlights selected exit via keyboard Enter, and restores all on clear", async () => {
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  const entryNodes = Array.from({ length: 7 }, (_, i) => ({ id: `t3-e${i + 1}`, name: `Track Entry ${i + 1}` }));
+  const landingNodes = [
+    { id: "t3-a", name: "Exit A" },
+    { id: "t3-b", name: "Exit B" },
+    { id: "t3-c", name: "Exit C" },
+  ];
+  const inv: Inventory = {
+    state: "owned",
+    accounts: [],
+    endpoints: [],
+    nodes: [...entryNodes, ...landingNodes],
+    runtimes: [
+      ...entryNodes.map((n) => ({ id: n.id, role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
+      ...landingNodes.map((n) => ({ id: n.id, certificateId: "a".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
+    ],
+    routes: entryNodes.map((e, i) => ({
+      id: `t3-r${i + 1}`,
+      accountId: "acct-1",
+      entryId: e.id,
+      egressId: i < 3 ? "t3-a" : i < 5 ? "t3-b" : "t3-c",
+      port: 24000,
+      enabled: true,
+      hideNative: false,
+      state: "verified",
+    })),
+  };
+  const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+  const latencies = new Map<string, RouteLatency>(
+    inv.routes.map((r, i) => [
+      latencyKey(r.entryId, r.egressId, r.port),
+      { entryId: r.entryId, landingId: r.egressId, port: r.port, state: "ready", latencyMs: 10 + i * 2, samples: 3, checkedAt: new Date(now - 2_000).toISOString() },
+    ]),
+  );
+
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={inv}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: latencies, now, error: "" }}
+        />,
+      );
+    });
+    await openWorkspaceView(div, "拓扑图");
+
+    const svg = div.querySelector("svg.gl-topology-svg") as SVGSVGElement;
+    // 3 direct exit corridors (Exit A 3, Exit B 2, Exit C 2)
+    expect(svg.querySelectorAll('[data-corridor-kind="direct"]')).toHaveLength(3);
+
+    // Keyboard Enter on Exit A highlights Exit A paths and dims Exit B/C
+    const exitACard = svg.querySelector('[data-node-kind="landing"][data-node-id="t3-a"]') as SVGGElement;
+    expect(exitACard).not.toBeNull();
+    await act(async () => {
+      exitACard.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定出口：Exit A");
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("直连转发线路（3 条）");
+    expect(svg.querySelector('[data-node-kind="landing"][data-node-id="t3-b"]')?.getAttribute("data-dimmed")).toBe("true");
+
+    // Clearing selection restores all 3 corridors un-dimmed
+    const clearBtn = [...div.querySelectorAll("button")].find((b) => b.textContent?.includes("恢复查看全部")) as HTMLButtonElement;
+    await act(async () => clearBtn.click());
+    expect(div.querySelector(".gl-topology-focus-card")).toBeNull();
+    expect(svg.querySelector('[data-node-kind="landing"][data-node-id="t3-b"]')?.getAttribute("data-dimmed")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
+it("drags eligible landings and legacy relays into existing pools as editable drafts, enforces duplicate/cancel/read-only guards, and offers keyboard/touch add", async () => {
+  const now = Date.parse("2026-11-29T00:00:00Z");
+  const makePointer = (type: string, init: { pointerId?: number; button?: number; clientX?: number; clientY?: number }) => {
+    if (typeof PointerEvent !== "undefined") {
+      return new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1, ...init });
+    }
+    const ev = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: init.clientX ?? 0, clientY: init.clientY ?? 0 });
+    Object.defineProperty(ev, "pointerId", { value: init.pointerId ?? 1 });
+    return ev;
+  };
+  const inv: Inventory = {
+    state: "owned",
+    accounts: [
+      {
+        account: { id: "acct-1", displayName: "Demo", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } },
+        usage: [],
+        schedule: { nextResetAt: "" },
+        traffic: {},
+      },
+    ],
+    endpoints: [],
+    nodes: [
+      { id: "d-entry", name: "入口 A" },
+      { id: "d-hk", name: "模拟香港中转" },
+      { id: "d-la", name: "模拟美西 LA" },
+      { id: "d-jp", name: "模拟日本出口" },
+      { id: "d-nocert", name: "无证书落地" },
+    ],
+    runtimes: [
+      { id: "d-entry", role: "entry", revision: "2", appliedRevision: "2", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+      { id: "d-hk", certificateId: "1".repeat(64), role: "landing", revision: "3", appliedRevision: "3", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.11", publicIpv6: "2001:db8::11", reportedAt: "", peers: [] },
+      { id: "d-la", certificateId: "2".repeat(64), role: "landing", revision: "3", appliedRevision: "3", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.12", publicIpv6: "2001:db8::12", egressIp: "203.0.113.12", reportedAt: "", peers: [] },
+      { id: "d-jp", certificateId: "3".repeat(64), role: "landing", revision: "3", appliedRevision: "3", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.13", publicIpv6: "2001:db8::13", reportedAt: "", peers: [] },
+      { id: "d-nocert", role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] },
+    ],
+    relayPools: [
+      {
+        id: "pool-hk",
+        name: "香港迁移池",
+        revision: "5",
+        strategy: { expected: 1, maxRttMs: 500, tolerance: 0.05 },
+        routeIds: ["r-pool-hk"],
+        members: [
+          { nodeId: "d-hk", certificateId: "1".repeat(64), ingressIpv4: "198.51.100.11", egressIpv4: "198.51.100.11", drained: false, nodeSuspended: false, runtimeReady: true },
+        ],
+      },
+      {
+        id: "pool-ap",
+        name: "亚太备用池",
+        revision: "2",
+        strategy: { expected: 1, maxRttMs: 500, tolerance: 0.05 },
+        routeIds: ["r-pool-ap"],
+        members: [
+          { nodeId: "d-jp", certificateId: "3".repeat(64), ingressIpv4: "198.51.100.13", egressIpv4: "198.51.100.13", drained: false, nodeSuspended: false, runtimeReady: true },
+        ],
+      },
+    ],
+    routes: [
+      { id: "r-2h-la", accountId: "acct-1", entryId: "d-entry", egressId: "d-la", port: 24000, enabled: true, hideNative: false, state: "verified" },
+      { id: "r-2h-nc", accountId: "acct-1", entryId: "d-entry", egressId: "d-nocert", port: 24000, enabled: true, hideNative: false, state: "verified" },
+      { id: "r-pool-hk", accountId: "acct-1", entryId: "d-entry", egressId: "d-jp", relayPoolId: "pool-hk", activeRelays: 1, activeRelayIds: ["d-hk"], port: 24000, enabled: true, hideNative: false, state: "verified" },
+      { id: "r-pool-ap", accountId: "acct-1", entryId: "d-entry", egressId: "d-la", relayPoolId: "pool-ap", activeRelays: 1, activeRelayIds: ["d-jp"], port: 24000, enabled: true, hideNative: false, state: "verified" },
+      { id: "r-leg", accountId: "acct-1", entryId: "d-entry", egressId: "d-jp", relayId: "d-hk", port: 24001, enabled: true, hideNative: false, state: "verified" },
+    ],
+  };
+  const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+  const save = vi.fn(async () => true);
+
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={inv}
+          names={names}
+          disabled={false}
+          defaultView="topology"
+          save={save}
+          latency={{ values: new Map(), now, error: "" }}
+        />,
+      );
+    });
+
+    const svg = div.querySelector("svg.gl-topology-svg") as SVGSVGElement;
+    const vb = (svg.getAttribute("viewBox") ?? "0 0 1000 500").split(" ").map(Number);
+    const [vbW, vbH] = [vb[2], vb[3]];
+    vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      width: vbW,
+      height: vbH,
+      right: vbW,
+      bottom: vbH,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    const poolCenter = (poolId: string) => {
+      const box = svg.querySelector(`[data-pool-id="${poolId}"] .gl-topo-pool-box`) as SVGRectElement;
+      return {
+        x: Number(box.getAttribute("x")) + Number(box.getAttribute("width")) / 2,
+        y: Number(box.getAttribute("y")) + Number(box.getAttribute("height")) / 2,
+      };
+    };
+
+    // Uncertified landing has no drag handle; eligible landing & legacy relay do
+    expect(svg.querySelector('[data-drag-handle="landing"][data-node-id="d-nocert"]')).toBeNull();
+    const laHandle = svg.querySelector('[data-drag-handle="landing"][data-node-id="d-la"]') as SVGGElement;
+    const legacyHandle = svg.querySelector('[data-drag-handle="legacy-relay"][data-node-id="d-hk"]') as SVGGElement;
+    expect(laHandle).not.toBeNull();
+    expect(legacyHandle).not.toBeNull();
+
+    // 1. Normal card click still selects the landing node without swallowing click
+    const laCard = svg.querySelector('[data-node-kind="landing"][data-node-id="d-la"]') as SVGGElement;
+    await act(async () => {
+      laCard.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定出口：模拟美西 LA");
+
+    // 2. Micro-movement (< 6px) on handle does NOT activate drag or open editor
+    await act(async () => {
+      laHandle.dispatchEvent(makePointer("pointerdown", { clientX: 800, clientY: 120 }));
+      window.dispatchEvent(makePointer("pointermove", { clientX: 803, clientY: 122 }));
+      window.dispatchEvent(makePointer("pointerup", { clientX: 803, clientY: 122 }));
+    });
+    expect(document.querySelector('[data-draft-append-node]')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+
+    // 3. Dropping outside any pool or pressing Escape cancels cleanly with 0 saves
+    await act(async () => {
+      laHandle.dispatchEvent(makePointer("pointerdown", { clientX: 800, clientY: 120 }));
+      window.dispatchEvent(makePointer("pointermove", { clientX: 20, clientY: 20 }));
+      window.dispatchEvent(makePointer("pointerup", { clientX: 20, clientY: 20 }));
+    });
+    expect(document.querySelector('[data-draft-append-node]')).toBeNull();
+    await act(async () => {
+      laHandle.dispatchEvent(makePointer("pointerdown", { clientX: 800, clientY: 120 }));
+      window.dispatchEvent(makePointer("pointermove", { clientX: poolCenter("pool-hk").x, clientY: poolCenter("pool-hk").y }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(svg.querySelector('[data-drag-overlay="true"]')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+
+    // 3b. Releasing over a pool that is scrolled outside the visible clipped canvas viewport does NOT drop or open draft
+    const canvasEl = div.querySelector(".gl-topology-canvas") as HTMLDivElement;
+    const hkCenterForClip = poolCenter("pool-hk");
+    const canvasSpy = vi.spyOn(canvasEl, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: hkCenterForClip.y + 40,
+      left: 0,
+      top: hkCenterForClip.y + 40,
+      width: vbW,
+      height: 220,
+      right: vbW,
+      bottom: hkCenterForClip.y + 260,
+      toJSON: () => ({}),
+    } as DOMRect);
+    await act(async () => {
+      laHandle.dispatchEvent(makePointer("pointerdown", { clientX: 800, clientY: hkCenterForClip.y + 120 }));
+      window.dispatchEvent(makePointer("pointermove", { clientX: hkCenterForClip.x, clientY: hkCenterForClip.y }));
+    });
+    expect(svg.querySelector('[data-pool-id="pool-hk"]')?.getAttribute("data-drop-active")).toBeNull();
+    await act(async () => {
+      window.dispatchEvent(makePointer("pointerup", { clientX: hkCenterForClip.x, clientY: hkCenterForClip.y }));
+    });
+    expect(document.querySelector('[data-draft-append-node]')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    canvasSpy.mockRestore();
+
+    // 3c. Releasing at (0, 0) after hovering a pool treats (0, 0) as a real out-of-pool/out-of-canvas release instead of reusing last hover
+    const hkCenterForZero = poolCenter("pool-hk");
+    await act(async () => {
+      laHandle.dispatchEvent(makePointer("pointerdown", { clientX: 800, clientY: 120 }));
+      window.dispatchEvent(makePointer("pointermove", { clientX: hkCenterForZero.x, clientY: hkCenterForZero.y }));
+    });
+    expect(svg.querySelector('[data-pool-id="pool-hk"]')?.getAttribute("data-drop-active")).toBe("true");
+    await act(async () => {
+      window.dispatchEvent(makePointer("pointerup", { clientX: 0, clientY: 0 }));
+    });
+    expect(document.querySelector('[data-draft-append-node]')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+
+    // 4. Dragging legacy fixed relay onto a pool that ALREADY contains it rejects duplicate cleanly
+    const hkCenter = poolCenter("pool-hk");
+    await act(async () => {
+      legacyHandle.dispatchEvent(makePointer("pointerdown", { clientX: 400, clientY: 200 }));
+      window.dispatchEvent(makePointer("pointermove", { clientX: hkCenter.x, clientY: hkCenter.y }));
+    });
+    expect(svg.querySelector('[data-pool-id="pool-hk"]')?.getAttribute("data-drop-duplicate")).toBe("true");
+    expect(svg.querySelector('[data-pool-id="pool-ap"]')?.getAttribute("data-drop-eligible")).toBe("true");
+    await act(async () => {
+      window.dispatchEvent(makePointer("pointerup", { clientX: hkCenter.x, clientY: hkCenter.y }));
+    });
+    expect(document.querySelector('[data-draft-append-node]')).toBeNull();
+    expect(div.querySelector(".gl-topo-drag-feedback")?.textContent).toContain("已在「香港迁移池」中");
+    expect(save).not.toHaveBeenCalled();
+
+    // 5. Dragging landing LA onto pool-hk opens RelayPoolEditor draft (preserves #1 d-hk, appends #2 d-la with shared defaults), does NOT save until explicit submit
+    await act(async () => {
+      laHandle.dispatchEvent(makePointer("pointerdown", { clientX: 800, clientY: 120 }));
+      window.dispatchEvent(makePointer("pointermove", { clientX: hkCenter.x, clientY: hkCenter.y }));
+    });
+    expect(svg.querySelector('[data-pool-id="pool-hk"]')?.getAttribute("data-drop-active")).toBe("true");
+    await act(async () => {
+      window.dispatchEvent(makePointer("pointerup", { clientX: hkCenter.x, clientY: hkCenter.y }));
+    });
+    expect(save).not.toHaveBeenCalled();
+    const draftBanner = document.querySelector('[data-draft-append-node="d-la"]');
+    expect(draftBanner?.textContent).toContain("模拟美西 LA");
+    const editorCards = [...document.querySelectorAll(".gl-pool-member-editor-card")];
+    expect(editorCards).toHaveLength(2);
+    expect(editorCards[0].textContent).toContain("#1 模拟香港中转");
+    expect(editorCards[1].textContent).toContain("#2 模拟美西 LA");
+
+    // Explicitly submit -> calls existing save("relay-pools", ...) with current CAS rev 5 & shared default addresses
+    const submitBtn = [...document.querySelectorAll('button[type="submit"]')].find((b) =>
+      b.textContent?.includes("保存中转池配置"),
+    ) as HTMLButtonElement;
+    await act(async () => submitBtn.click());
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith(
+      "relay-pools",
+      expect.objectContaining({
+        expectedRevision: "5",
+        pool: expect.objectContaining({
+          id: "pool-hk",
+          members: [
+            expect.objectContaining({ nodeId: "d-hk", certificateId: "1".repeat(64) }),
+            expect.objectContaining({
+              nodeId: "d-la",
+              certificateId: "2".repeat(64),
+              ingressIpv4: "198.51.100.12",
+              ingressIpv6: "2001:db8::12",
+              egressIpv4: "203.0.113.12",
+              egressIpv6: "2001:db8::12",
+            }),
+          ],
+        }),
+      }),
+    );
+
+    // 6. Keyboard/touch equivalent on legacy fixed-relay opens the exact same draft flow for eligible pool-ap
+    const legacyCard = svg.querySelector('[data-node-kind="legacy-relay"][data-node-id="d-hk"]') as SVGGElement;
+    await act(async () => {
+      legacyCard.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const joinBtn = [...div.querySelectorAll(".gl-topology-focus-card button")].find((b) =>
+      b.textContent?.includes("加入中转池「亚太备用池」"),
+    ) as HTMLButtonElement;
+    expect(joinBtn).not.toBeUndefined();
+    await act(async () => joinBtn.click());
+    expect(document.querySelector('[data-draft-append-node="d-hk"]')).not.toBeNull();
+    // Closing without saving triggers 0 extra saves
+    const closeBtn = document.querySelector('[data-slot="sheet-close"]') as HTMLButtonElement | null;
+    if (closeBtn) await act(async () => closeBtn.click());
+    expect(save).toHaveBeenCalledTimes(1);
+
+    // 7. Read-only / disabled state removes drag handles and disables keyboard/touch join button
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={inv}
+          names={names}
+          disabled={true}
+          defaultView="topology"
+          save={save}
+          latency={{ values: new Map(), now, error: "" }}
+        />,
+      );
+    });
+    expect(div.querySelectorAll("[data-drag-handle]")).toHaveLength(0);
+    const disabledJoinBtn = [...div.querySelectorAll(".gl-topology-focus-card button")].find((b) =>
+      b.textContent?.includes("加入中转池"),
+    ) as HTMLButtonElement | undefined;
+    expect(disabledJoinBtn?.disabled).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
+it("renders dedicated configured relay pools section for all states, keeps pools visible under route filter, prevents mixed-state overclaiming, and shows zero-pool hint", async () => {
+  const now = Date.parse("2026-11-29T02:00:00Z");
+  const inv: Inventory = {
+    state: "owned",
+    accounts: [
+      {
+        account: { id: "a1", displayName: "Demo", desiredRevision: "3", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } },
+        usage: [],
+        schedule: { nextResetAt: "" },
+        traffic: {},
+      },
+    ],
+    endpoints: [],
+    nodes: [
+      { id: "e1", name: "入口一" },
+      { id: "e2", name: "入口二" },
+      { id: "e3", name: "入口三" },
+      { id: "r1", name: "中转一" },
+      { id: "r2", name: "中转二" },
+      { id: "l1", name: "出口一" },
+      { id: "l2", name: "出口二" },
+    ],
+    runtimes: [
+      ...["e1", "e2", "e3"].map((id) => ({ id, role: "entry", revision: "2", appliedRevision: "2", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] })),
+      ...["r1", "r2", "l1", "l2"].map((id) => ({ id, certificateId: "a".repeat(64), role: "landing", revision: "2", appliedRevision: "2", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] })),
+    ],
+    relayPools: [
+      {
+        id: "pool-mixed-fault",
+        name: "混合状态池",
+        revision: "2",
+        strategy: { expected: 1, maxRttMs: 500, tolerance: 0.05 },
+        routeIds: ["rt-mix-blocked", "rt-mix-unhealthy", "rt-mix-disabled"],
+        members: [
+          { nodeId: "r1", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.1", egressIpv4: "198.51.100.1", drained: false, nodeSuspended: false, runtimeReady: true },
+        ],
+      },
+      {
+        id: "pool-probe-fail-only",
+        name: "仅测速失败池",
+        revision: "1",
+        strategy: { expected: 1, maxRttMs: 500 },
+        routeIds: ["rt-probe-only"],
+        members: [
+          { nodeId: "r1", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.1", egressIpv4: "198.51.100.1", drained: false, nodeSuspended: false, runtimeReady: true },
+        ],
+      },
+      {
+        id: "pool-all-disabled",
+        name: "全部停用绑定池",
+        revision: "1",
+        strategy: { expected: 1, maxRttMs: 500 },
+        routeIds: ["rt-all-dis"],
+        members: [
+          { nodeId: "r1", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.1", egressIpv4: "198.51.100.1", drained: false, nodeSuspended: false, runtimeReady: true },
+        ],
+      },
+      {
+        id: "pool-stale-only",
+        name: "测速过期池",
+        revision: "1",
+        strategy: { expected: 1, maxRttMs: 500 },
+        routeIds: ["rt-stale"],
+        members: [
+          { nodeId: "r1", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.1", egressIpv4: "198.51.100.1", drained: false, nodeSuspended: false, runtimeReady: true },
+        ],
+      },
+      {
+        id: "pool-unbound",
+        name: "未绑定备用池",
+        revision: "1",
+        strategy: { expected: 1, maxRttMs: 500 },
+        routeIds: [],
+        members: [
+          { nodeId: "r2", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.2", egressIpv4: "198.51.100.2", drained: true, drainReason: "计划维护", nodeSuspended: false, runtimeReady: true },
+        ],
+      },
+    ],
+    observatoryPaths: [
+      {
+        entryId: "e2",
+        grantId: "rt-mix-unhealthy",
+        poolId: "pool-mixed-fault",
+        relayNodeId: "r1",
+        egressId: "l1",
+        outboundTag: "pool-mixed-fault:r1",
+        alive: false,
+        delayMs: 0,
+        allSamples: 3,
+        failedSamples: 3,
+        sampledAt: new Date(now - 2_000).toISOString(),
+      },
+      {
+        entryId: "e1",
+        grantId: "rt-probe-only",
+        poolId: "pool-probe-fail-only",
+        relayNodeId: "r1",
+        egressId: "l1",
+        outboundTag: "pool-probe-fail-only:r1",
+        alive: false,
+        delayMs: 0,
+        allSamples: 3,
+        failedSamples: 3,
+        sampledAt: new Date(now - 2_000).toISOString(),
+      },
+      {
+        entryId: "e1",
+        grantId: "rt-stale",
+        poolId: "pool-stale-only",
+        relayNodeId: "r1",
+        egressId: "l1",
+        outboundTag: "pool-stale-only:r1",
+        alive: true,
+        delayMs: 30,
+        allSamples: 3,
+        failedSamples: 0,
+        sampledAt: new Date(now - 300_000).toISOString(),
+      },
+    ],
+    routes: [
+      // Healthy direct route (hidden when clicking "需留意") + unprobed direct route (keeps "需留意" filter visible)
+      { id: "rt-dir-ok", accountId: "a1", entryId: "e1", egressId: "l1", port: 24000, enabled: true, hideNative: false, state: "verified" },
+      { id: "rt-dir-nosample", accountId: "a1", entryId: "e2", egressId: "l2", port: 24000, enabled: true, hideNative: false, state: "verified" },
+      // Mixed pool: 1 blocked + 1 probe-unhealthy + 1 disabled
+      { id: "rt-mix-blocked", accountId: "a1", entryId: "e1", egressId: "l1", relayPoolId: "pool-mixed-fault", activeRelays: 0, activeRelayIds: [], port: 24000, enabled: true, hideNative: false, state: "unverified" },
+      { id: "rt-mix-unhealthy", accountId: "a1", entryId: "e2", egressId: "l1", relayPoolId: "pool-mixed-fault", activeRelays: 1, activeRelayIds: ["r1"], port: 24000, enabled: true, hideNative: false, state: "verified" },
+      { id: "rt-mix-disabled", accountId: "a1", entryId: "e3", egressId: "l1", relayPoolId: "pool-mixed-fault", activeRelays: 1, activeRelayIds: ["r1"], port: 24000, enabled: false, hideNative: false, state: "disabled" },
+      // Probe-only failure pool (NOT business unavailable!)
+      { id: "rt-probe-only", accountId: "a1", entryId: "e1", egressId: "l1", relayPoolId: "pool-probe-fail-only", activeRelays: 1, activeRelayIds: ["r1"], port: 24000, enabled: true, hideNative: false, state: "verified" },
+      // All-disabled pool (NOT healthy/running!)
+      { id: "rt-all-dis", accountId: "a1", entryId: "e1", egressId: "l1", relayPoolId: "pool-all-disabled", activeRelays: 1, activeRelayIds: ["r1"], port: 24000, enabled: false, hideNative: false, state: "disabled" },
+      // Stale-only pool (NOT fault/unavailable!)
+      { id: "rt-stale", accountId: "a1", entryId: "e1", egressId: "l1", relayPoolId: "pool-stale-only", activeRelays: 1, activeRelayIds: ["r1"], port: 24000, enabled: true, hideNative: false, state: "verified" },
+    ],
+  };
+  const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+  const latencies = new Map<string, RouteLatency>([
+    [latencyKey("e1", "l1", 24000), { entryId: "e1", landingId: "l1", port: 24000, state: "ready", latencyMs: 12, samples: 3, checkedAt: new Date(now - 2_000).toISOString() }],
+  ]);
+
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={inv}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: latencies, now, error: "" }}
+        />,
+      );
+    });
+
+    const poolsSec = div.querySelector('section[aria-label="已配置中转池"]') as HTMLElement;
+    expect(poolsSec.querySelectorAll('.gl-overview-card[data-group-kind="pooled"]')).toHaveLength(5);
+    // Active pools are NOT duplicated in the lower route grid
+    expect(div.querySelectorAll('.gl-route-overview-grid .gl-overview-card[data-group-kind="pooled"]')).toHaveLength(0);
+
+    // 1. Mixed blocked + unhealthy + disabled reports each factual count separately + ONE highest-priority next step (blocked > probe > disabled)
+    const mixedCard = poolsSec.querySelector('[data-pool-id="pool-mixed-fault"]') as HTMLElement;
+    expect(mixedCard.textContent).toContain("有线路需要处理");
+    expect(mixedCard.textContent).toContain("查看原因");
+    await act(async () => (mixedCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+    expect(mixedCard.textContent).toContain("1 条线路没有可用中转（已阻断，不会改走直连）");
+    expect(mixedCard.textContent).toContain("1 条线路测速异常");
+    expect(mixedCard.textContent).toContain("1 条已绑定线路处于停用状态");
+    expect(mixedCard.textContent).toContain("候选：中转一");
+    expect(mixedCard.textContent).toContain("下一步：先核对下方受阻断的线路与节点状态");
+    expect(mixedCard.querySelectorAll(".gl-overview-next-step, .gl-overview-next-step-box")).toHaveLength(1);
+    expect(mixedCard.textContent).not.toContain("全部阻断");
+    expect(mixedCard.textContent).not.toContain("全部失败");
+
+    // 2. Probe-only failure pool says "测速异常", NOT business unavailable, with probe-specific next step
+    const probeCard = poolsSec.querySelector('[data-pool-id="pool-probe-fail-only"]') as HTMLElement;
+    expect(probeCard.getAttribute("data-pool-status")).toBe("active");
+    expect(probeCard.textContent).toContain("测速异常");
+    expect(probeCard.textContent).not.toContain("暂无可用中转");
+    await act(async () => (probeCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+    expect(probeCard.textContent).toContain("下一步：先查看下方哪些线路测速异常；如实际使用确受影响");
+
+    // 3. All-disabled pool says "已绑定，线路已停用", NOT running/normal
+    const disabledCard = poolsSec.querySelector('[data-pool-id="pool-all-disabled"]') as HTMLElement;
+    expect(disabledCard.textContent).toContain("已绑定，线路已停用");
+    expect(disabledCard.textContent).not.toContain("测速正常");
+
+    // 4. Stale pool says "已接入 · 测速已过期" and adds NO redundant action hint (normal/non-fault)
+    const staleCard = poolsSec.querySelector('[data-pool-id="pool-stale-only"]') as HTMLElement;
+    expect(staleCard.getAttribute("data-pool-status")).toBe("active");
+    expect(staleCard.textContent).toContain("已接入 · 测速已过期");
+    await act(async () => (staleCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+    expect(staleCard.querySelector(".gl-overview-next-step, .gl-overview-next-step-box")).toBeNull();
+
+    // 5. Unbound pool uses "未绑定线路" + "查看成员", shows drained maintenance wording + maintenance next step pointing to "新增线路"
+    const unboundCard = poolsSec.querySelector('[data-pool-id="pool-unbound"]') as HTMLElement;
+    expect(unboundCard.textContent).toContain("未绑定线路");
+    expect(unboundCard.textContent).toContain("查看成员");
+    await act(async () => (unboundCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+    expect(unboundCard.textContent).toContain("已暂停接新连接（计划维护）");
+    expect(unboundCard.textContent).toContain("下一步：成员已暂停接新连接，先确认是否计划维护");
+    expect(unboundCard.textContent).toContain("新增线路");
+
+    // 5b. Pending-cutover pool whose members are currently unavailable MUST NOT say original legacy routes are blocked
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={{
+            ...inv,
+            relayPools: [
+              {
+                id: "pool-pending-down",
+                name: "待切换但池离线",
+                revision: "1",
+                strategy: { expected: 1, maxRttMs: 500 },
+                routeIds: ["rt-leg-wait"],
+                members: [
+                  { nodeId: "r2", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.2", egressIpv4: "198.51.100.2", drained: false, nodeSuspended: false, runtimeReady: false },
+                ],
+              },
+            ],
+            routes: [
+              { id: "rt-leg-wait", accountId: "a1", entryId: "e1", egressId: "l1", relayId: "r1", pendingRelayPoolId: "pool-pending-down", pendingLegacyCutover: true, port: 24001, enabled: true, hideNative: false, state: "verified" },
+            ],
+          }}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: latencies, now, error: "" }}
+        />,
+      );
+    });
+    const pendingDownCard = div.querySelector('[data-pool-id="pool-pending-down"]') as HTMLElement;
+    await act(async () => (pendingDownCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+    expect(pendingDownCard.textContent).toContain("核对或恢复池内成员");
+    expect(pendingDownCard.textContent).toContain("查看切换准备");
+    expect(pendingDownCard.textContent).not.toContain("受阻断的线路");
+
+    // Restore original multi-pool inventory for route filter check
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={inv}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: latencies, now, error: "" }}
+        />,
+      );
+    });
+
+    // 6. Toggling route filter "需留意" hides healthy direct card below, while NEVER hiding ANY configured pool above
+    const attentionBtn = [...div.querySelectorAll('div[aria-label="线路概览筛选"] button')].find((b) =>
+      b.textContent?.includes("需留意"),
+    ) as HTMLButtonElement;
+    await act(async () => attentionBtn.click());
+    expect(div.querySelectorAll('.gl-route-overview-grid .gl-overview-card[data-group-kind="direct"]')).toHaveLength(1);
+    expect(poolsSec.querySelectorAll('.gl-overview-card[data-group-kind="pooled"]')).toHaveLength(5);
+
+    // 7. Zero configured pools renders a brief compact hint
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={{ ...inv, relayPools: [], routes: inv.routes.filter((r) => !r.relayPoolId) }}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: latencies, now, error: "" }}
+        />,
+      );
+    });
+    expect(div.querySelector('section[aria-label="已配置中转池"]')?.textContent).toContain("暂未配置中转池");
   } finally {
     await act(async () => root.unmount());
     div.remove();

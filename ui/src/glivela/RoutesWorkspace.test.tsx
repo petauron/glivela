@@ -1,0 +1,661 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Inventory, Route } from "./control-types";
+import { GlivelaControl } from "./Control";
+
+vi.mock("@/components/SelectControl", () => ({
+  SelectControl: ({
+    id,
+    value,
+    onValueChange,
+    options,
+    disabled,
+    placeholder,
+    "aria-label": ariaLabel,
+  }: {
+    id?: string;
+    value: string;
+    onValueChange: (value: string) => void;
+    options: readonly { value: string; label: ReactNode; disabled?: boolean }[];
+    disabled?: boolean;
+    placeholder?: ReactNode;
+    "aria-label"?: string;
+  }) => (
+    <select
+      id={id}
+      aria-label={ariaLabel}
+      disabled={disabled}
+      value={value}
+      onChange={(e) => onValueChange(e.target.value)}
+    >
+      {placeholder ? <option value="">{placeholder}</option> : null}
+      {options.map((opt) => (
+        <option key={opt.value} value={opt.value} disabled={opt.disabled}>
+          {opt.label}
+        </option>
+      ))}
+    </select>
+  ),
+}));
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let activeRoot: Root | null = null;
+afterEach(() => {
+  if (activeRoot) {
+    act(() => activeRoot?.unmount());
+    activeRoot = null;
+  }
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  document.body.replaceChildren();
+});
+
+function mount(node: ReactNode): HTMLDivElement {
+  const container = document.createElement("div");
+  document.body.append(container);
+  activeRoot = createRoot(container);
+  act(() => {
+    activeRoot?.render(node);
+  });
+  return container;
+}
+
+function makeCert(char: string): string {
+  return char.repeat(64);
+}
+
+function jsonRes(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function waitForAbort(signal?: AbortSignal | null): Promise<never> {
+  return new Promise<never>((_resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+  });
+}
+
+function findButtonByText(root: ParentNode, text: string): HTMLButtonElement {
+  const button = [...root.querySelectorAll("button")].find((btn) => btn.textContent?.includes(text));
+  if (!button) throw new Error(`Button not found: ${text}`);
+  return button;
+}
+
+function findNavButton(root: ParentNode, exactLabel: string): HTMLButtonElement {
+  const button = [...root.querySelectorAll("nav button")].find((btn) => btn.textContent?.trim() === exactLabel);
+  if (!button) throw new Error(`Nav button not found: ${exactLabel}`);
+  return button;
+}
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function setSelectValue(select: HTMLSelectElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+  setter?.call(select, value);
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+async function flush(rounds = 4) {
+  for (let i = 0; i < rounds; i += 1) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+function unifiedInventory(overrides?: Partial<Inventory>): Inventory {
+  const base: Inventory = {
+    state: "owned",
+    accounts: [
+      {
+        account: {
+          id: "acct-1",
+          displayName: "主账户",
+          desiredRevision: "10",
+          plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
+        },
+        entryIds: ["entry-a", "entry-b"],
+        usage: [],
+        schedule: { nextResetAt: "" },
+        traffic: {},
+      },
+      {
+        account: {
+          id: "acct-2",
+          displayName: "主账户",
+          desiredRevision: "4",
+          plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
+        },
+        entryIds: ["entry-a"],
+        usage: [],
+        schedule: { nextResetAt: "" },
+        traffic: {},
+      },
+    ],
+    endpoints: [
+      { id: "ep-a", entryId: "entry-a", nodeId: "entry-a", name: "上海入口", retired: false },
+      { id: "ep-b", entryId: "entry-b", nodeId: "entry-b", name: "广州入口", retired: false },
+    ],
+    nodes: [
+      { id: "entry-a", name: "上海入口" },
+      { id: "entry-b", name: "广州入口" },
+      { id: "landing-jp", name: "东京出口" },
+      { id: "landing-sg", name: "新加坡出口" },
+      { id: "relay-hk", name: "香港中转" },
+    ],
+    runtimes: [
+      {
+        id: "entry-a",
+        role: "entry",
+        revision: "5",
+        appliedRevision: "5",
+        runtimeReady: true,
+        relayPoolCapable: true,
+        publicIpv4: "198.51.100.1",
+        reportedAt: "",
+        peers: ["landing-jp", "landing-sg"],
+      },
+      {
+        id: "entry-b",
+        role: "entry",
+        revision: "5",
+        appliedRevision: "5",
+        runtimeReady: true,
+        relayPoolCapable: true,
+        publicIpv4: "198.51.100.2",
+        reportedAt: "",
+        peers: ["landing-jp", "landing-sg"],
+      },
+      {
+        id: "landing-jp",
+        certificateId: makeCert("1"),
+        role: "landing",
+        revision: "6",
+        appliedRevision: "6",
+        runtimeReady: true,
+        relayPoolCapable: true,
+        publicIpv4: "203.0.113.10",
+        egressIp: "203.0.113.10",
+        occupiedPort24000: ["203.0.113.10"],
+        reportedAt: "",
+        peers: [],
+      },
+      {
+        id: "landing-sg",
+        certificateId: makeCert("2"),
+        role: "landing",
+        revision: "6",
+        appliedRevision: "6",
+        runtimeReady: true,
+        relayPoolCapable: true,
+        publicIpv4: "203.0.113.11",
+        egressIp: "203.0.113.11",
+        reportedAt: "",
+        peers: [],
+      },
+      {
+        id: "relay-hk",
+        certificateId: makeCert("3"),
+        role: "landing",
+        revision: "6",
+        appliedRevision: "6",
+        runtimeReady: true,
+        relayPoolCapable: true,
+        publicIpv4: "198.51.100.41",
+        egressIp: "198.51.100.41",
+        reportedAt: "",
+        peers: [],
+      },
+    ],
+    relayPools: [
+      {
+        id: "pool-hk",
+        name: "香港共享池",
+        revision: "2",
+        strategy: { expected: 1, maxRttMs: 500, tolerance: 0.1 },
+        members: [
+          {
+            nodeId: "relay-hk",
+            certificateId: makeCert("3"),
+            ingressIpv4: "198.51.100.41",
+            egressIpv4: "198.51.100.41",
+            drained: false,
+            nodeSuspended: false,
+            runtimeReady: true,
+          },
+        ],
+        routeIds: ["rt-pool-1"],
+      },
+    ],
+    routes: [
+      {
+        id: "rt-pool-1",
+        accountId: "acct-1",
+        entryId: "entry-a",
+        egressId: "landing-jp",
+        relayPoolId: "pool-hk",
+        activeRelays: 1,
+        activeRelayIds: ["relay-hk"],
+        port: 24001,
+        enabled: true,
+        hideNative: false,
+        state: "verified",
+      },
+      {
+        id: "rt-direct-1",
+        accountId: "acct-1",
+        entryId: "entry-b",
+        egressId: "landing-sg",
+        port: 24000,
+        enabled: true,
+        hideNative: false,
+        state: "verified",
+      },
+      {
+        id: "rt-legacy-pending",
+        accountId: "acct-1",
+        entryId: "entry-a",
+        relayId: "relay-hk",
+        egressId: "landing-jp",
+        pendingRelayPoolId: "pool-hk",
+        pendingLegacyCutover: true,
+        port: 24000,
+        enabled: true,
+        hideNative: false,
+        state: "verified",
+      },
+    ],
+  };
+  return { ...base, ...overrides };
+}
+
+describe("Unified Routes Workspace (#250)", () => {
+  it("exposes a single sidebar「线路」entry defaulting to「线路概览」, keeps one「新增线路」header action across primary views, and updates old copy", async () => {
+    const server = unifiedInventory();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const op = String(url).split("/v1/admin/")[1];
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (op === "business") return jsonRes(structuredClone(server));
+        if (op === "link-speeds") {
+          if (body.afterRevision) return waitForAbort(init?.signal);
+          return jsonRes({ revision: "1", channels: [], tests: [] });
+        }
+        if (op === "route-latencies") return jsonRes({ latencies: [] });
+        if (op === "network-optimization") return jsonRes({ nodes: [] });
+        if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const container = mount(<GlivelaControl standalone initialPage="nodes" />);
+    await flush();
+
+    // Sidebar has ONLY ONE「线路」entry — no「线路组合」and no「中转池与拓扑」
+    const navLabels = [...container.querySelectorAll("nav button")].map((b) => b.textContent?.trim());
+    expect(navLabels).toContain("线路");
+    expect(navLabels).not.toContain("线路组合");
+    expect(navLabels).not.toContain("中转池与拓扑");
+
+    // Ordinary sidebar entry into「线路」lands on「线路概览」
+    await act(async () => findNavButton(container, "线路").click());
+    await flush();
+
+    const viewbar = container.querySelector('[aria-label="线路视图"]')!;
+    expect(viewbar).not.toBeNull();
+    expect(findButtonByText(viewbar, "线路概览").getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector('.gl-page-actions button')?.textContent).toContain("新增线路");
+
+    // Switch to 线路列表 and 拓扑图: same single header「新增线路」stays available; 高级管理 hides header 新增线路 in favor of 新增中转池
+    await act(async () => findButtonByText(viewbar, "线路列表").click());
+    await flush();
+    expect(container.querySelector(".gl-page-actions")?.textContent).toContain("新增线路");
+
+    await act(async () => findButtonByText(viewbar, "拓扑图").click());
+    await flush();
+    expect(container.querySelector(".gl-page-actions")?.textContent).toContain("新增线路");
+
+    await act(async () => findButtonByText(viewbar, "高级管理").click());
+    await flush();
+    expect(container.querySelector(".gl-page-actions")?.textContent).not.toContain("新增线路");
+    expect(container.textContent).toContain("新增中转池");
+  });
+
+  it("guides novice empty states with a single primary next step (no accounts -> accounts; accounts without routes -> create route) without pushing ops actions", async () => {
+    let server = unifiedInventory({ accounts: [], routes: [], relayPools: [] });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const op = String(url).split("/v1/admin/")[1];
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (op === "business") return jsonRes(structuredClone(server));
+        if (op === "link-speeds") {
+          if (body.afterRevision) return waitForAbort(init?.signal);
+          return jsonRes({ revision: "1", channels: [], tests: [] });
+        }
+        if (op === "route-latencies") return jsonRes({ latencies: [] });
+        if (op === "network-optimization") return jsonRes({ nodes: [] });
+        if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const container = mount(<GlivelaControl standalone initialPage="routes" />);
+    await flush();
+
+    // Zero accounts: single primary button「前往账户与订阅」, no ops buttons in empty state
+    const emptyActions = container.querySelector(".gl-overview-empty-actions")!;
+    const emptyButtons = [...emptyActions.querySelectorAll("button")].map((b) => b.textContent?.trim());
+    expect(emptyButtons).toEqual(["前往账户与订阅"]);
+
+    // Accounts present, zero routes & zero pools: single primary button「新增线路」
+    server = unifiedInventory({ routes: [], relayPools: [] });
+    await act(async () => {
+      activeRoot?.render(<GlivelaControl key="with-accounts" standalone initialPage="routes" />);
+    });
+    await flush();
+
+    const withAccButtons = [
+      ...container.querySelector(".gl-overview-empty-actions")!.querySelectorAll("button"),
+    ].map((b) => b.textContent?.trim());
+    expect(withAccButtons).toEqual(["新增线路"]);
+  });
+
+  it("preserves list search, filter, and selected detail across view switches, aborts link-speeds when leaving list, and suppresses hidden inspector overlay", async () => {
+    const server = unifiedInventory();
+    const linkSpeedSignals: AbortSignal[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const op = String(url).split("/v1/admin/")[1];
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (op === "business") return jsonRes(structuredClone(server));
+        if (op === "link-speeds") {
+          if (init?.signal) linkSpeedSignals.push(init.signal);
+          if (body.afterRevision) return waitForAbort(init?.signal);
+          return jsonRes({ revision: "1", channels: [], tests: [] });
+        }
+        if (op === "route-latencies") return jsonRes({ latencies: [] });
+        if (op === "network-optimization") return jsonRes({ nodes: [] });
+        if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const container = mount(<GlivelaControl standalone initialPage="routes" />);
+    await flush();
+
+    // Default 线路概览 MUST NOT start link-speeds polling
+    expect(linkSpeedSignals).toHaveLength(0);
+
+    // Switch to 线路列表 -> starts link-speeds, set search + filter + open route detail
+    const viewbar = container.querySelector('[aria-label="线路视图"]')!;
+    await act(async () => findButtonByText(viewbar, "线路列表").click());
+    await flush();
+    expect(linkSpeedSignals.length).toBeGreaterThanOrEqual(2);
+    const activeLongPollSignal = linkSpeedSignals.at(-1)!;
+    expect(activeLongPollSignal.aborted).toBe(false);
+
+    const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="搜索线路"]')!;
+    await act(async () => setInputValue(searchInput, "新加坡"));
+    const filterEnabled = findButtonByText(container.querySelector('[aria-label="按线路状态筛选"]')!, "启用");
+    await act(async () => filterEnabled.click());
+    const directRow = container.querySelector<HTMLElement>('tr[data-route-id="rt-direct-1"]')!;
+    await act(async () => directRow.click());
+    expect(container.querySelector<HTMLElement>('aside[aria-label="线路详情"]')?.dataset.routeId).toBe("rt-direct-1");
+
+    // Switch to 拓扑图 -> link-speeds signal is aborted AND hidden list inspector is NOT rendered in DOM
+    await act(async () => findButtonByText(viewbar, "拓扑图").click());
+    await flush();
+    expect(activeLongPollSignal.aborted).toBe(true);
+    expect(container.querySelector('aside[aria-label="线路详情"]')).toBeNull();
+    const signalCountWhileHidden = linkSpeedSignals.length;
+
+    // Return to 线路列表 -> search, filter, and selected detail are ALL preserved intact
+    await act(async () => findButtonByText(viewbar, "线路列表").click());
+    await flush();
+    expect(linkSpeedSignals.length).toBeGreaterThan(signalCountWhileHidden);
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="搜索线路"]')?.value).toBe("新加坡");
+    expect(
+      findButtonByText(container.querySelector('[aria-label="按线路状态筛选"]')!, "启用").getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(container.querySelector<HTMLElement>('aside[aria-label="线路详情"]')?.dataset.routeId).toBe("rt-direct-1");
+  });
+
+  it("preserves overview「在拓扑图中查看」&「查看切换准备」focus, aborts pending inspectCutover and closes portal sheets on leaving「线路」", async () => {
+    const server = unifiedInventory();
+    const inspectSignals: AbortSignal[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const op = String(url).split("/v1/admin/")[1];
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (op === "business") return jsonRes(structuredClone(server));
+        if (op === "socket-cutover" && body.action === "inspect") {
+          if (init?.signal) inspectSignals.push(init.signal);
+          return waitForAbort(init?.signal);
+        }
+        if (op === "link-speeds") {
+          if (body.afterRevision) return waitForAbort(init?.signal);
+          return jsonRes({ revision: "1", channels: [], tests: [] });
+        }
+        if (op === "route-latencies") return jsonRes({ latencies: [] });
+        if (op === "network-optimization") return jsonRes({ nodes: [] });
+        if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const container = mount(<GlivelaControl standalone initialPage="routes" />);
+    await flush();
+
+    // Expand pool card ->「在拓扑图中查看」switches to 拓扑图 with pool selected
+    const poolCard = container.querySelector<HTMLElement>('[data-pool-id="pool-hk"]')!;
+    await act(async () => poolCard.querySelector<HTMLButtonElement>("button.gl-overview-card-trigger")!.click());
+    await act(async () => findButtonByText(poolCard, "在拓扑图中查看").click());
+    await flush();
+    expect(findButtonByText(container.querySelector('[aria-label="线路视图"]')!, "拓扑图").getAttribute("aria-pressed")).toBe("true");
+
+    // Back to overview -> expand pool card ->「查看切换准备」switches to 高级管理 cutover tab & focuses it
+    await act(async () => findButtonByText(container.querySelector('[aria-label="线路视图"]')!, "线路概览").click());
+    await flush();
+    const poolCard2 = container.querySelector<HTMLElement>('[data-pool-id="pool-hk"]')!;
+    await act(async () => poolCard2.querySelector<HTMLButtonElement>("button.gl-overview-card-trigger")!.click());
+    await act(async () => findButtonByText(poolCard2, "查看切换准备").click());
+    await flush();
+    expect(document.activeElement?.textContent).toContain("端口 24000 切窗与迁移");
+
+    // Start cutover inspect (hangs), then leave「线路」-> inspect aborted & pending cleared so returning can re-inspect
+    await act(async () => findButtonByText(container, "检查占用与影响范围").click());
+    expect(inspectSignals).toHaveLength(1);
+    expect(inspectSignals[0]?.aborted).toBe(false);
+
+    await act(async () => findNavButton(container, "账户与订阅").click());
+    await flush();
+    expect(inspectSignals[0]?.aborted).toBe(true);
+  });
+
+  it("auto-switches from「线路概览」to「线路列表」on classic/canvas save &「查看这条线路」, survives post-write refresh failure, and round-trips to/from subscriptions without auto token reads", async () => {
+    const server = unifiedInventory();
+    let routeWrites = 0;
+    let subTokenCalls = 0;
+    let failNextBusiness = false;
+
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value: vi.fn(),
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const op = String(url).split("/v1/admin/")[1];
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (op === "business") {
+          if (failNextBusiness) {
+            failNextBusiness = false;
+            return new Response("refresh outage", { status: 503 });
+          }
+          return jsonRes(structuredClone(server));
+        }
+        if (op === "routes") {
+          routeWrites += 1;
+          const acc = server.accounts.find((a) => a.account.id === String(body.accountId))!;
+          const nextRev = (BigInt(acc.account.desiredRevision) + 1n).toString();
+          acc.account.desiredRevision = nextRev;
+          const created: Route = {
+            id: String(body.id),
+            accountId: String(body.accountId),
+            entryId: String(body.entryId),
+            egressId: String(body.egressId),
+            port: 24000,
+            enabled: true,
+            hideNative: false,
+            state: "reconciling",
+          };
+          server.routes.push(created);
+          failNextBusiness = true;
+          return jsonRes({ accountId: acc.account.id, desiredRevision: nextRev });
+        }
+        if (op === "subscription-order") {
+          return jsonRes({
+            revision: "11",
+            inventory: "native/vless/entry-a",
+            available: true,
+            items: [{ id: "native/vless/entry-a", name: "上海入口直连", kind: "native", protocol: "vless" }],
+          });
+        }
+        if (op === "account-subscription") {
+          subTokenCalls += 1;
+          return jsonRes({ subscriptionUrl: "https://sub.example.invalid/sub/synthetic-demo" });
+        }
+        if (op === "link-speeds") {
+          if (body.afterRevision) return waitForAbort(init?.signal);
+          return jsonRes({ revision: "1", channels: [], tests: [] });
+        }
+        if (op === "route-latencies") return jsonRes({ latencies: [] });
+        if (op === "network-optimization") return jsonRes({ nodes: [] });
+        if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const container = mount(<GlivelaControl standalone initialPage="routes" />);
+    await flush();
+
+    // From default 线路概览, click header 新增线路 -> switch to classic form -> save with post-write refresh failure
+    await act(async () => findButtonByText(container.querySelector(".gl-page-actions")!, "新增线路").click());
+    await act(async () => findButtonByText(document.body, "切换到经典表单").click());
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => {
+      setSelectValue(dialog.querySelector<HTMLSelectElement>('select[aria-label="账户"]')!, "acct-2");
+      setSelectValue(dialog.querySelector<HTMLSelectElement>('select[aria-label="入口"]')!, "entry-a");
+    });
+    await act(async () => {
+      setSelectValue(dialog.querySelector<HTMLSelectElement>('select[aria-label="已授权落地"]')!, "landing-sg");
+    });
+    await act(async () => dialog.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click());
+    await flush();
+
+    // Auto-switched to 线路列表, wrote ONCE, shows missing-route refresh bar
+    expect(routeWrites).toBe(1);
+    const viewbar = container.querySelector('[aria-label="线路视图"]')!;
+    expect(findButtonByText(viewbar, "线路列表").getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector(".gl-delivery-missing-bar")).not.toBeNull();
+
+    // Read-only 刷新状态 loads the new route and selects exact routeId+accountId with 0 extra route writes
+    await act(async () => container.querySelector<HTMLButtonElement>(".gl-refresh-warning button")!.click());
+    await flush();
+    expect(routeWrites).toBe(1);
+    const savedId = server.routes.at(-1)!.id;
+    expect(container.querySelector<HTMLElement>('aside[aria-label="线路详情"]')?.dataset.routeId).toBe(savedId);
+
+    // Jump to account subscription -> zero auto token fetch -> click 查看线路 returns straight to 线路列表 + exact route
+    await act(async () => findButtonByText(container, "前往该账户页（核对订阅状态）").click());
+    await flush();
+    expect(subTokenCalls).toBe(0);
+    expect(container.querySelector(`[data-tracked-route-id="${savedId}"]`)).not.toBeNull();
+
+    await act(async () => findButtonByText(container, "查看线路").click());
+    await flush();
+    expect(findButtonByText(container.querySelector('[aria-label="线路视图"]')!, "线路列表").getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector<HTMLElement>('aside[aria-label="线路详情"]')?.dataset.routeId).toBe(savedId);
+  });
+
+  it("enforces read-only permissions across the unified routes workspace when inventory is not owned", async () => {
+    const server = unifiedInventory({ state: "unowned" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const op = String(url).split("/v1/admin/")[1];
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (op === "business") return jsonRes(structuredClone(server));
+        if (op === "link-speeds") {
+          if (body.afterRevision) return waitForAbort(init?.signal);
+          return jsonRes({ revision: "1", channels: [], tests: [] });
+        }
+        if (op === "route-latencies") return jsonRes({ latencies: [] });
+        if (op === "network-optimization") return jsonRes({ nodes: [] });
+        if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const container = mount(<GlivelaControl standalone initialPage="routes" />);
+    await flush();
+
+    expect(findButtonByText(container.querySelector(".gl-page-actions")!, "新增线路").disabled).toBe(true);
+    await act(async () => findButtonByText(container.querySelector('[aria-label="线路视图"]')!, "高级管理").click());
+    await flush();
+    expect(findButtonByText(container, "新增中转池").disabled).toBe(true);
+  });
+
+  it("enforces readOnly prop on GlivelaControl even when inventory.state is owned without showing unowned-takeover alert, while keeping topology simulation enabled", async () => {
+    const server = unifiedInventory({ state: "owned" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const op = String(url).split("/v1/admin/")[1];
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (op === "business") return jsonRes(structuredClone(server));
+        if (op === "link-speeds") {
+          if (body.afterRevision) return waitForAbort(init?.signal);
+          return jsonRes({ revision: "1", channels: [], tests: [] });
+        }
+        if (op === "route-latencies") return jsonRes({ latencies: [] });
+        if (op === "network-optimization") return jsonRes({ nodes: [] });
+        if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const container = mount(<GlivelaControl standalone initialPage="routes" initialRoutesView="topology" readOnly />);
+    await flush();
+
+    expect(container.textContent).not.toContain("离线数据接管");
+    expect(findButtonByText(container.querySelector(".gl-page-actions")!, "新增线路").disabled).toBe(true);
+    expect(container.querySelectorAll("[data-drag-handle]")).toHaveLength(0);
+    expect((container.querySelector(".gl-corridor-sim-btn") as HTMLButtonElement).disabled).toBe(false);
+
+    await act(async () => findButtonByText(container.querySelector('[aria-label="线路视图"]')!, "高级管理").click());
+    await flush();
+    expect(findButtonByText(container, "新增中转池").disabled).toBe(true);
+    expect(findButtonByText(container, "编辑池").disabled).toBe(true);
+  });
+});
