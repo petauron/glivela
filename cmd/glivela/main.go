@@ -419,6 +419,10 @@ func runConfiguration(ctx context.Context, cfg configuration) error {
 			defer maintenance.Close()
 			return runEntryReconcilers(ctx, nodeRunner, control.RouteRunner{Client: client, LatencyClient: client, CoreBinary: cfg.Xray.Binary, CoreSHA256: cfg.Xray.BinarySHA256}, maintenance)
 		}
+		latencyCtx, stopLatency := context.WithCancel(ctx)
+		latencyDone := make(chan struct{})
+		go func() { defer close(latencyDone); control.RunLatency(latencyCtx, client) }()
+		defer func() { stopLatency(); <-latencyDone }()
 		return nodeRunner.Run(ctx, 10*time.Second, func(err error) {
 			if err != nil {
 				log.Print("Glivela reconciliation did not complete; existing state retained")

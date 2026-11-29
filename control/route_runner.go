@@ -75,11 +75,19 @@ func (r RouteRunner) Run(ctx context.Context, interval time.Duration, result fun
 			result(err)
 		}
 		if r.LatencyClient != nil {
-			diagnostic, stop := context.WithTimeout(ctx, 15*time.Second)
-			latencyErr := measureRouteLatency(diagnostic, r.LatencyClient)
-			stop()
-			if latencyErr != nil && ctx.Err() == nil {
-				log.Print("Glivela latency measurement unavailable; routing unchanged")
+			for i := 0; i < 8 && ctx.Err() == nil; i++ {
+				diagnostic, stop := context.WithTimeout(ctx, 15*time.Second)
+				worked, latencyErr := measureRouteLatencyOnce(diagnostic, r.LatencyClient)
+				stop()
+				if latencyErr != nil {
+					if ctx.Err() == nil {
+						log.Print("Glivela latency measurement unavailable; routing unchanged")
+					}
+					break
+				}
+				if !worked {
+					break
+				}
 			}
 		}
 		timer := time.NewTimer(interval)
@@ -90,6 +98,8 @@ func (r RouteRunner) Run(ctx context.Context, interval time.Duration, result fun
 		case <-timer.C:
 		case <-routeChanged(r.Client):
 			timer.Stop()
+		case <-latencyChanged(r.LatencyClient):
+			timer.Stop()
 		}
 	}
 }
@@ -97,6 +107,13 @@ func (r RouteRunner) Run(ctx context.Context, interval time.Duration, result fun
 func routeChanged(client RouteClient) <-chan struct{} {
 	if c, ok := client.(*Client); ok {
 		return c.nodeSignal(nodeSignalRoute)
+	}
+	return nil
+}
+
+func latencyChanged(client LatencyClient) <-chan struct{} {
+	if c, ok := client.(*Client); ok {
+		return c.nodeSignal(nodeSignalLatency)
 	}
 	return nil
 }

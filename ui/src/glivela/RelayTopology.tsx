@@ -1336,6 +1336,60 @@ export function RelayTopology({
     return counts;
   }, [directLatencyTrends]);
 
+  const pooledLegLatencyTrends = useMemo(() => {
+    if (!focusContent || focusContent.pooledPaths.length === 0) return [];
+    type PooledLegTrendEntry = {
+      leg: 1 | 2;
+      probeKey: string;
+      fromId: string;
+      toId: string;
+      routeIds: Set<string>;
+      latency: RouteLatency;
+    };
+    const byLegAndKey = new Map<string, PooledLegTrendEntry>();
+    const record = (leg: 1 | 2, probeKey: string | undefined, fromId: string, toId: string, routeId: string, lat: RouteLatency | undefined) => {
+      if (!lat || !probeKey) return;
+      if (!hasDisplayableLatencyTrend(lat, latencyFailed)) return;
+      const mapKey = `${leg}:${probeKey}`;
+      const existing = byLegAndKey.get(mapKey);
+      if (existing) {
+        existing.routeIds.add(routeId);
+      } else {
+        byLegAndKey.set(mapKey, {
+          leg,
+          probeKey,
+          fromId,
+          toId,
+          routeIds: new Set([routeId]),
+          latency: lat,
+        });
+      }
+    };
+    for (const path of focusContent.pooledPaths) {
+      record(1, path.leg1ProbeKey, path.entryId, path.relayNodeId, path.route.id, path.leg1Latency);
+      record(2, path.leg2ProbeKey, path.relayNodeId, path.egressId, path.route.id, path.leg2Latency);
+    }
+    return [...byLegAndKey.values()]
+      .sort((a, b) => a.leg - b.leg)
+      .map((item) => ({
+        leg: item.leg,
+        probeKey: item.probeKey,
+        fromId: item.fromId,
+        toId: item.toId,
+        routeCount: item.routeIds.size,
+        latency: item.latency,
+      }));
+  }, [focusContent, latencyFailed]);
+
+  const pooledTrendPairCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of pooledLegLatencyTrends) {
+      const pairKey = `${item.leg}:${item.fromId}->${item.toId}`;
+      counts.set(pairKey, (counts.get(pairKey) ?? 0) + 1);
+    }
+    return counts;
+  }, [pooledLegLatencyTrends]);
+
   const pooledFocusRouteRates = useMemo(() => {
     if (!focusContent || selection?.kind === "member" || focusContent.pooledPaths.length === 0) return [];
     const seen = new Set<string>();
@@ -2790,6 +2844,42 @@ export function RelayTopology({
                         {st.text}
                         {path.telemetry.sampledAt ? ` · ${formatSampleAge(path.telemetry.sampledAt, now)}` : ""}
                       </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
+
+          {pooledLegLatencyTrends.length > 0 ? (
+            <div className="gl-corridor-focus-list gl-corridor-pooled-leg-trends">
+              <h4>池化三跳逐段 TCP 延迟（最近 10 轮）</h4>
+              {pooledLegLatencyTrends.some((item) => item.latency.historyUnavailable) ? (
+                <p className="gl-context-copy">部分分段的延迟历史暂时不可用；当前探测结果仍按实测展示。</p>
+              ) : null}
+              <ul>
+                {pooledLegLatencyTrends.map((item) => {
+                  const pairKey = `${item.leg}:${item.fromId}->${item.toId}`;
+                  const showAddr = (pooledTrendPairCounts.get(pairKey) ?? 0) > 1 && Boolean(item.latency.address);
+                  const legTitle =
+                    item.leg === 1
+                      ? "第一跳（入口到中转 24000）TCP 建连；失败率按最近检测的连接次数计算，不等于 ICMP 丢包率。"
+                      : "第二跳（中转到落地 24000）TCP 建连；失败率按最近检测的连接次数计算，不等于 ICMP 丢包率。";
+                  return (
+                    <li
+                      key={`${item.leg}:${item.probeKey}`}
+                      className="gl-corridor-latency-trend-row gl-corridor-pooled-leg-row"
+                      data-leg={String(item.leg)}
+                      data-probe-key={item.probeKey}
+                    >
+                      <span className="gl-corridor-latency-trend-label">
+                        <span className="gl-corridor-leg-tag">{item.leg === 1 ? "第一跳" : "第二跳"}</span>{" "}
+                        <strong><NodeLabel name={nodeName(item.fromId)} regionCode={nodeRegion(item.fromId)} /></strong> →{" "}
+                        <strong><NodeLabel name={nodeName(item.toId)} regionCode={nodeRegion(item.toId)} /></strong>
+                        {item.routeCount > 1 ? ` · 共用探测（${item.routeCount} 条线路）` : ""}
+                        {showAddr ? ` · ${item.latency.address}` : ""}
+                      </span>
+                      <LatencyCell value={item.latency} now={now} failed={latencyFailed} title={legTitle} />
                     </li>
                   );
                 })}

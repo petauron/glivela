@@ -20,6 +20,9 @@ import {
   findNearestDenseTwoHopEdge,
   findNearestTwoHopGroup,
   findPoolAtSvgPoint,
+  findRelayPoolLegLatencies,
+  findTwoHopLatency,
+  indexTwoHopLatencies,
   isEntryPoolSelectedOrConnected,
   isLegacyEdgeSelectedOrConnected,
   isPathSelectedOrConnected,
@@ -2043,5 +2046,204 @@ describe("buildCorridorTopologyLayout", () => {
     const d1Edge = layout.topologyModel.twoHopEdges.find((e) => e.route.id === "rt-d1")!;
     expect(d1Edge.latency).toBe(latSample);
     expect(d1Edge.latencyProbeKey).toBe(latKey);
+  });
+
+  it("matches RelayPool per-leg TCP latencies deterministically without guessing on ambiguity", () => {
+    const now = Date.parse("2026-11-29T00:00:00Z");
+    const inv: Inventory = {
+      state: "owned",
+      accounts: [
+        { account: { id: "a1", displayName: "A1", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } }, usage: [], schedule: { nextResetAt: "" }, traffic: {} },
+      ],
+      endpoints: [],
+      nodes: [
+        { id: "e-1", name: "入口一" },
+        { id: "r-1", name: "中转一" },
+        { id: "l-1", name: "落地一" },
+      ],
+      runtimes: [
+        { id: "e-1", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.1", publicIpv6: "2001:db8::1", reportedAt: "", peers: [] },
+        { id: "r-1", certificateId: "a".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.2", publicIpv6: "2001:db8::2", reportedAt: "", peers: [] },
+        { id: "l-1", certificateId: "b".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, publicIpv4: "203.0.113.10", publicIpv6: "2001:db8::10", reportedAt: "", peers: [] },
+      ],
+      entryRelayConfigs: {
+        "e-1": { revision: "1", sourceIpv4: "198.51.100.1", sourceIpv6: "2001:db8::1" },
+      },
+      relayPools: [
+        {
+          id: "pool-1",
+          name: "测试池",
+          revision: "1",
+          strategy: { expected: 1, maxRttMs: 400 },
+          members: [
+            {
+              nodeId: "r-1",
+              certificateId: "a".repeat(64),
+              ingressIpv4: "198.51.100.2",
+              ingressIpv6: "2001:db8::2",
+              egressIpv4: "198.51.100.20",
+              egressIpv6: "2001:db8::20",
+              drained: false,
+              nodeSuspended: false,
+              runtimeReady: true,
+            },
+          ],
+          routeIds: ["rt-auto", "rt-v4"],
+        },
+      ],
+      routes: [
+        {
+          id: "rt-auto",
+          accountId: "a1",
+          entryId: "e-1",
+          egressId: "l-1",
+          relayPoolId: "pool-1",
+          activeRelayIds: ["r-1"],
+          landingAddress: "203.0.113.10",
+          port: 24000,
+          enabled: true,
+          hideNative: false,
+          state: "verified",
+        },
+        {
+          id: "rt-v4",
+          accountId: "a1",
+          entryId: "e-1",
+          egressId: "l-1",
+          relayPoolId: "pool-1",
+          activeRelayIds: ["r-1"],
+          ingressFamily: "ipv4",
+          landingAddress: "2001:db8::10",
+          port: 24000,
+          enabled: true,
+          hideNative: false,
+          state: "verified",
+        },
+      ],
+    };
+
+    const leg1V6Key = latencyKey("e-1", "r-1", 24000, "2001:db8::1", "2001:db8::2");
+    const leg1V4Key = latencyKey("e-1", "r-1", 24000, "198.51.100.1", "198.51.100.2");
+    const leg2V4Key = latencyKey("r-1", "l-1", 24000, "198.51.100.20", "203.0.113.10");
+    const leg2V6Key = latencyKey("r-1", "l-1", 24000, "2001:db8::20", "2001:db8::10");
+    const unsourcedKey = latencyKey("e-1", "r-1", 24000);
+    const latencies = new Map<string, RouteLatency>([
+      [unsourcedKey, { entryId: "e-1", landingId: "r-1", port: 24000, state: "ready", latencyMs: 999, samples: 3 }],
+      [leg1V6Key, { entryId: "e-1", landingId: "r-1", port: 24000, source: "2001:db8::1", address: "2001:db8::2", state: "ready", latencyMs: 12, samples: 3, checkedAt: new Date(now - 2_000).toISOString() }],
+      [leg1V4Key, { entryId: "e-1", landingId: "r-1", port: 24000, source: "198.51.100.1", address: "198.51.100.2", state: "ready", latencyMs: 19, samples: 3, checkedAt: new Date(now - 2_000).toISOString() }],
+      [leg2V4Key, { entryId: "r-1", landingId: "l-1", port: 24000, source: "198.51.100.20", address: "203.0.113.10", state: "ready", latencyMs: 25, samples: 3, checkedAt: new Date(now - 2_000).toISOString() }],
+      [leg2V6Key, { entryId: "r-1", landingId: "l-1", port: 24000, source: "2001:db8::20", address: "2001:db8::10", state: "ready", latencyMs: 21, samples: 3, checkedAt: new Date(now - 2_000).toISOString() }],
+    ]);
+    const idx = indexTwoHopLatencies(latencies);
+
+    // Route with empty ingressFamily prefers IPv6 Leg 1 and matches IPv4 Leg 2 for its IPv4 landingAddress
+    const autoSummary = summarizePooledRoute(inv.routes[0], inv, now, latencies, idx);
+    expect(autoSummary.paths[0].leg1ProbeKey).toBe(leg1V6Key);
+    expect(autoSummary.paths[0].leg1Latency?.latencyMs).toBe(12);
+    expect(autoSummary.paths[0].leg2ProbeKey).toBe(leg2V4Key);
+    expect(autoSummary.paths[0].leg2Latency?.latencyMs).toBe(25);
+
+    // Route with ingressFamily="ipv4" picks IPv4 Leg 1 and IPv6 Leg 2 for its IPv6 landingAddress
+    const v4Summary = summarizePooledRoute(inv.routes[1], inv, now, latencies, idx);
+    expect(v4Summary.paths[0].leg1ProbeKey).toBe(leg1V4Key);
+    expect(v4Summary.paths[0].leg1Latency?.latencyMs).toBe(19);
+    expect(v4Summary.paths[0].leg2ProbeKey).toBe(leg2V6Key);
+    expect(v4Summary.paths[0].leg2Latency?.latencyMs).toBe(21);
+
+    // Wrong landingAddress or mismatched egress IP yields undefined for BOTH legs (hop-incompatible member cannot borrow Leg 1)
+    const wrongLanding = findRelayPoolLegLatencies(
+      latencies,
+      { ...inv.routes[0], landingAddress: "203.0.113.99" },
+      inv.relayPools![0].members[0],
+      inv.entryRelayConfigs,
+      idx,
+    );
+    expect(wrongLanding.leg1ProbeKey).toBe(leg1V6Key);
+    expect(wrongLanding.leg2).toBeUndefined();
+
+    const missingEgressForLanding = findRelayPoolLegLatencies(
+      latencies,
+      inv.routes[0],
+      { ...inv.relayPools![0].members[0], egressIpv4: undefined },
+      inv.entryRelayConfigs,
+      idx,
+    );
+    expect(missingEgressForLanding.leg1).toBeUndefined();
+    expect(missingEgressForLanding.leg2).toBeUndefined();
+
+    // IPv4-only entry with unrelated IPv6 port-24000 probe on dual-stack relay must enforce effective entry sources
+    // before preferring IPv6, and must reject mismatched runtime-only sources.
+    const v4OnlyEntryCfg = { "e-1": { revision: "1", sourceIpv4: "198.51.100.1" } };
+    const v4OnlyMatch = findRelayPoolLegLatencies(
+      latencies,
+      inv.routes[0],
+      inv.relayPools![0].members[0],
+      v4OnlyEntryCfg,
+      idx,
+      { publicIpv4: "198.51.100.1" },
+    );
+    expect(v4OnlyMatch.leg1ProbeKey).toBe(leg1V4Key);
+    expect(v4OnlyMatch.leg2ProbeKey).toBe(leg2V4Key);
+
+    const runtimeMismatch = findRelayPoolLegLatencies(
+      new Map([[leg1V4Key, latencies.get(leg1V4Key)!], [leg2V4Key, latencies.get(leg2V4Key)!]]),
+      inv.routes[0],
+      inv.relayPools![0].members[0],
+      undefined,
+      undefined,
+      { publicIpv4: "198.51.100.99" },
+    );
+    expect(runtimeMismatch.leg1).toBeUndefined();
+
+    // Two-hop lookup on dual-role node must ignore IPv4-sourced RelayPool port-24000 probes.
+    const twoHopV6Key = latencyKey("e-1", "r-1", 24000, "2001:db8::1", "2001:db8::2");
+    const dualRoleRoute: Route = {
+      id: "rt-2hop-v6",
+      accountId: "a1",
+      entryId: "e-1",
+      egressId: "r-1",
+      port: 24000,
+      enabled: true,
+      hideNative: false,
+      state: "verified",
+    };
+    const dualRoleLatencies = new Map<string, RouteLatency>([
+      [twoHopV6Key, latencies.get(leg1V6Key)!],
+      [leg1V4Key, latencies.get(leg1V4Key)!],
+    ]);
+    expect(findTwoHopLatency(dualRoleLatencies, dualRoleRoute, "r-1", 24000, indexTwoHopLatencies(dualRoleLatencies))).toBe(
+      latencies.get(leg1V6Key),
+    );
+    const leg1OnlyLatencies = new Map<string, RouteLatency>([[leg1V4Key, latencies.get(leg1V4Key)!]]);
+    expect(findTwoHopLatency(leg1OnlyLatencies, dualRoleRoute, "r-1", 24000, indexTwoHopLatencies(leg1OnlyLatencies))).toBeUndefined();
+
+    // Disabled routes, drained members, suspended members, and unadmitted paths must never borrow live probes.
+    const disabledSummary = summarizePooledRoute({ ...inv.routes[0], enabled: false }, inv, now, latencies, idx);
+    expect(disabledSummary.paths[0].leg1Latency).toBeUndefined();
+    expect(disabledSummary.paths[0].leg2Latency).toBeUndefined();
+
+    const drainedInv: Inventory = {
+      ...inv,
+      relayPools: [{ ...inv.relayPools![0], members: [{ ...inv.relayPools![0].members[0], drained: true }] }],
+    };
+    const drainedSummary = summarizePooledRoute(inv.routes[0], drainedInv, now, latencies, idx);
+    expect(drainedSummary.paths[0].leg1Latency).toBeUndefined();
+    expect(drainedSummary.paths[0].leg2Latency).toBeUndefined();
+
+    const unadmittedSummary = summarizePooledRoute({ ...inv.routes[0], activeRelayIds: [] }, inv, now, latencies, idx);
+    expect(unadmittedSummary.paths[0].leg1Latency).toBeUndefined();
+    expect(unadmittedSummary.paths[0].leg2Latency).toBeUndefined();
+
+    // Ambiguous duplicate source for same family without entryRelayConfigs/runtime disambiguation returns undefined
+    const dupLatencies = new Map<string, RouteLatency>([
+      [latencyKey("e-1", "r-1", 24000, "198.51.100.1", "198.51.100.2"), { entryId: "e-1", landingId: "r-1", port: 24000, source: "198.51.100.1", address: "198.51.100.2", state: "ready", latencyMs: 19, samples: 3 }],
+      [latencyKey("e-1", "r-1", 24000, "198.51.100.9", "198.51.100.2"), { entryId: "e-1", landingId: "r-1", port: 24000, source: "198.51.100.9", address: "198.51.100.2", state: "ready", latencyMs: 29, samples: 3 }],
+    ]);
+    const ambiguous = findRelayPoolLegLatencies(
+      dupLatencies,
+      { ...inv.routes[1] },
+      inv.relayPools![0].members[0],
+    );
+    expect(ambiguous.leg1).toBeUndefined();
   });
 });

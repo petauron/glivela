@@ -746,4 +746,182 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     await act(async () => emptyExit.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     expect(div.querySelector(".gl-corridor-latency-trends")).toBeNull();
   });
+
+  it("shows deduplicated 10-round per-leg TCP latency trends for pooled routes in RelayTopology focus details", async () => {
+    const now = Date.parse("2026-11-29T00:00:00Z");
+    const inv: Inventory = {
+      state: "owned",
+      accounts: [
+        { account: { id: "a1", displayName: "账户一", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } }, usage: [], schedule: { nextResetAt: "" }, traffic: {} },
+        { account: { id: "a2", displayName: "账户二", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } }, usage: [], schedule: { nextResetAt: "" }, traffic: {} },
+      ],
+      endpoints: [],
+      nodes: [
+        { id: "e-1", name: "上海入口" },
+        { id: "r-1", name: "东京中转" },
+        { id: "l-1", name: "美西出口" },
+      ],
+      runtimes: [
+        { id: "e-1", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.1", reportedAt: "", peers: [] },
+        { id: "r-1", certificateId: "a".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.2", reportedAt: "", peers: [] },
+        { id: "l-1", certificateId: "b".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, publicIpv4: "203.0.113.10", reportedAt: "", peers: [] },
+      ],
+      entryRelayConfigs: {
+        "e-1": { revision: "1", sourceIpv4: "198.51.100.1" },
+      },
+      relayPools: [
+        {
+          id: "pool-jp",
+          name: "东京池",
+          revision: "1",
+          strategy: { expected: 1, maxRttMs: 400 },
+          members: [
+            {
+              nodeId: "r-1",
+              certificateId: "a".repeat(64),
+              ingressIpv4: "198.51.100.2",
+              egressIpv4: "198.51.100.20",
+              drained: false,
+              nodeSuspended: false,
+              runtimeReady: true,
+            },
+          ],
+          routeIds: ["rt-p1", "rt-p2"],
+        },
+      ],
+      observatoryPaths: [
+        {
+          entryId: "e-1",
+          grantId: "rt-p1",
+          poolId: "pool-jp",
+          relayNodeId: "r-1",
+          egressId: "l-1",
+          outboundTag: "pool-0-0",
+          alive: true,
+          delayMs: 49,
+          allSamples: 3,
+          failedSamples: 0,
+          sampledAt: new Date(now - 5_000).toISOString(),
+        },
+      ],
+      routes: [
+        {
+          id: "rt-p1",
+          accountId: "a1",
+          entryId: "e-1",
+          egressId: "l-1",
+          relayPoolId: "pool-jp",
+          activeRelayIds: ["r-1"],
+          landingAddress: "203.0.113.10",
+          port: 24000,
+          enabled: true,
+          hideNative: false,
+          state: "verified",
+        },
+        {
+          id: "rt-p2",
+          accountId: "a2",
+          entryId: "e-1",
+          egressId: "l-1",
+          relayPoolId: "pool-jp",
+          activeRelayIds: ["r-1"],
+          landingAddress: "203.0.113.10",
+          port: 24000,
+          enabled: true,
+          hideNative: false,
+          state: "verified",
+        },
+      ],
+    };
+    const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+    const leg1Key = latencyKey("e-1", "r-1", 24000, "198.51.100.1", "198.51.100.2");
+    const leg2Key = latencyKey("r-1", "l-1", 24000, "198.51.100.20", "203.0.113.10");
+    const mkHistory = (base: number) =>
+      Array.from({ length: 10 }, (_, idx) => ({
+        checkedAt: new Date(now - (10 - idx) * 60_000).toISOString(),
+        latencyMs: base + idx,
+        samples: 3,
+      }));
+    const latencies = new Map<string, RouteLatency>([
+      [
+        leg1Key,
+        {
+          entryId: "e-1",
+          landingId: "r-1",
+          port: 24000,
+          source: "198.51.100.1",
+          address: "198.51.100.2",
+          state: "ready",
+          latencyMs: 17,
+          checkedAt: new Date(now - 5_000).toISOString(),
+          samples: 3,
+          history: mkHistory(10),
+        },
+      ],
+      [
+        leg2Key,
+        {
+          entryId: "r-1",
+          landingId: "l-1",
+          port: 24000,
+          source: "198.51.100.20",
+          address: "203.0.113.10",
+          state: "ready",
+          latencyMs: 28,
+          checkedAt: new Date(now - 5_000).toISOString(),
+          samples: 3,
+          history: mkHistory(20),
+        },
+      ],
+    ]);
+
+    await act(async () => {
+      root.render(
+        <RelayTopology
+          inventory={inv}
+          names={names}
+          latencies={latencies}
+          now={now}
+          latencyFailed={false}
+          active
+        />,
+      );
+    });
+
+    // Clicking pool member renders deduplicated Leg 1 & Leg 2 10-round LatencyCell rows across both accounts
+    const member = div.querySelector('.gl-topo-member-pill[aria-label*="东京中转"]') as SVGGElement;
+    await act(async () => member.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    const legRows = div.querySelectorAll(".gl-corridor-pooled-leg-row");
+    expect(legRows).toHaveLength(2);
+    expect(legRows[0].getAttribute("data-leg")).toBe("1");
+    expect(legRows[0].getAttribute("data-probe-key")).toBe(leg1Key);
+    expect(legRows[0].textContent).toContain("第一跳");
+    expect(legRows[0].textContent).toContain("上海入口");
+    expect(legRows[0].textContent).toContain("东京中转");
+    expect(legRows[0].textContent).toContain("共用探测（2 条线路）");
+    expect(legRows[0].querySelectorAll('[aria-label="最近十轮 TCP 延迟，最旧到最新"] .gl-latency-cell')).toHaveLength(10);
+
+    expect(legRows[1].getAttribute("data-leg")).toBe("2");
+    expect(legRows[1].getAttribute("data-probe-key")).toBe(leg2Key);
+    expect(legRows[1].textContent).toContain("第二跳");
+    expect(legRows[1].textContent).toContain("东京中转");
+    expect(legRows[1].textContent).toContain("美西出口");
+    expect(legRows[1].textContent).toContain("共用探测（2 条线路）");
+    expect(legRows[1].querySelectorAll('[aria-label="最近十轮 TCP 延迟，最旧到最新"] .gl-latency-cell')).toHaveLength(10);
+
+    // Re-rendering with empty latencies omits the pooled per-leg trend block (zero empty noise)
+    await act(async () => {
+      root.render(
+        <RelayTopology
+          inventory={inv}
+          names={names}
+          latencies={new Map()}
+          now={now}
+          latencyFailed={false}
+          active
+        />,
+      );
+    });
+    expect(div.querySelector(".gl-corridor-pooled-leg-trends")).toBeNull();
+  });
 });

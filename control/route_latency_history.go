@@ -54,12 +54,12 @@ func (h latencyHistoryState) validate() error {
 		if err != nil || strconv.Itoa(port) != parts[2] || port != landing.SOCKSPort && (port < 24000 || port > 24999) {
 			return errors.New("invalid latency history port")
 		}
-		// Existing IPv4/1080 keys remain unchanged. IPv6 histories are bound to
-		// both canonical source and destination; they never read an IPv4 record.
+		// Existing IPv4/1080 keys remain unchanged. Sourced histories are bound to
+		// both canonical source and destination; they never read an unsourced record.
 		if len(parts) == 5 {
 			probe := LatencyProbe{AttemptID: "history", EntryID: parts[0], LandingID: parts[1], Port: port, Source: parts[3], Address: parts[4]}
 			if probe.Source == "" || probe.Validate() != nil || record.AddressHash != latencyAddressHash(latencyTarget{Source: probe.Source, Address: probe.Address}) {
-				return errors.New("invalid IPv6 latency history target")
+				return errors.New("invalid sourced latency history target")
 			}
 		}
 		for _, sample := range record.Samples {
