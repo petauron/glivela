@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/petauron/glivela/compare/v0.3.1...v0.4.0) (2026-11-29)
+
+
+### Features
+
+* **routes:** unify route management and topology ([#251](https://github.com/petauron/glivela/issues/251)) ([9839e4d](https://github.com/petauron/glivela/commit/9839e4d815e7c9c408a7a285d6280ca32f8722ab)), closes [#250](https://github.com/petauron/glivela/issues/250) [#249](https://github.com/petauron/glivela/issues/249) [#248](https://github.com/petauron/glivela/issues/248)
+
 ## [0.3.1](https://github.com/petauron/glivela/compare/v0.3.0...v0.3.1) (2026-11-28)
 
 
