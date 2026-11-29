@@ -11,9 +11,17 @@ import {
 import { Pause, Play, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SelectControl } from "@/components/SelectControl";
-import type { RouteLatency } from "./RouteLatency";
+import { LatencyCell, type RouteLatency } from "./RouteLatency";
 import { NodeLabel } from "./NodeLabel";
-import { formatNodeWithFlag } from "./control-format";
+import {
+  buildEndpointNodeMap,
+  formatNodeWithFlag,
+  groupRuntimesByPhysicalHost,
+  physicalHostDisplayName,
+  physicalHostRegion,
+  runtimePhysicalHostId,
+  summarizePhysicalHost,
+} from "./control-format";
 import type { Inventory, RelayPoolView, Runtime } from "./control-types";
 import { accountDisplayLabel } from "./route-delivery";
 import {
@@ -22,6 +30,7 @@ import {
   findPoolAtSvgPoint,
   formatRevisionReceipt,
   formatSampleAge,
+  formatTrafficRate,
   isRelayPoolCandidateRuntime,
   routeReadinessState,
   truncateSvgText,
@@ -32,11 +41,14 @@ import {
   type CorridorPathEdge,
   type CorridorPathTone,
   type FullPathStatus,
+  type RouteLiveTraffic,
   type TopologySelection,
   type TopologyTwoHopEdge,
 } from "./relay-pool-model";
 
-type CorridorFilter = "all" | "relay" | "pooled" | "direct" | "dual";
+type CorridorFilter = "all" | "relay" | "pooled" | "direct";
+
+const EMPTY_ROUTE_TRAFFIC: ReadonlyMap<string, RouteLiveTraffic> = new Map();
 
 const DRAG_THRESHOLD_PX = 6;
 const AUTO_SCROLL_EDGE_PX = 48;
@@ -254,20 +266,75 @@ function markerForTone(tone: CorridorPathTone, svgId: string): string {
 }
 
 type StaticSamplePoint = { x: number; y: number };
+type FlowDirection = "upload" | "download";
 
-// Deterministic fallback midpoint when SVGPathElement.getTotalLength is unavailable (e.g. jsdom)
-function parseCubicFallbackPoint(d: string, phase: number): StaticSamplePoint {
+// Deterministic multi-segment cubic Bezier fallback when SVGPathElement.getTotalLength is unavailable (e.g. jsdom)
+function samplePathFallback(d: string, rawT: number): StaticSamplePoint {
   const nums = d.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
-  if (nums.length >= 8) {
-    const [x0, y0, cx1, cy1, cx2, cy2, x1, y1] = nums;
-    const t = Math.max(0.08, Math.min(0.92, phase));
-    const u = 1 - t;
+  if (nums.length < 8) return { x: 0, y: 0 };
+  const segCount = Math.floor((nums.length - 2) / 6);
+  if (segCount <= 0) return { x: 0, y: 0 };
+  const clamped = Math.max(0.02, Math.min(0.98, rawT));
+  const scaled = clamped * segCount;
+  const segIdx = Math.min(segCount - 1, Math.floor(scaled));
+  const t = scaled - segIdx;
+  const base = segIdx * 6;
+  const [x0, y0, cx1, cy1, cx2, cy2, x1, y1] = [
+    nums[base],
+    nums[base + 1],
+    nums[base + 2],
+    nums[base + 3],
+    nums[base + 4],
+    nums[base + 5],
+    nums[base + 6],
+    nums[base + 7],
+  ];
+  const u = 1 - t;
+  return {
+    x: u * u * u * x0 + 3 * u * u * t * cx1 + 3 * u * t * t * cx2 + t * t * t * x1,
+    y: u * u * u * y0 + 3 * u * u * t * cy1 + 3 * u * t * t * cy2 + t * t * t * y1,
+  };
+}
+
+function flowSpeedForBytesPerSec(bytesPerSec: number): number {
+  const normalized = Math.log10(Math.max(1, bytesPerSec) / 100 + 1) / 6;
+  return Math.max(0.14, Math.min(0.48, 0.14 + normalized * 0.34));
+}
+
+function formatRouteTrafficBadge(live: RouteLiveTraffic | undefined, splitSuffix = false): {
+  text: string;
+  state: "active" | "muted";
+} | null {
+  if (!live || live.state === "unavailable") return null;
+  if (live.state === "active") {
+    const parts: string[] = [];
+    if (live.uploadBytesPerSec > 0) parts.push(`↑ ${formatTrafficRate(live.uploadBytesPerSec)}`);
+    if (live.downloadBytesPerSec > 0) parts.push(`↓ ${formatTrafficRate(live.downloadBytesPerSec)}`);
     return {
-      x: u * u * u * x0 + 3 * u * u * t * cx1 + 3 * u * t * t * cx2 + t * t * t * x1,
-      y: u * u * u * y0 + 3 * u * u * t * cy1 + 3 * u * t * t * cy2 + t * t * t * y1,
+      text: `${parts.join(" · ")}${splitSuffix ? "（合并双出口）" : ""}`,
+      state: "active",
     };
   }
-  return { x: 0, y: 0 };
+  if (live.state === "idle") {
+    return { text: splitSuffix ? "当前空闲（合并双出口）" : "当前空闲", state: "muted" };
+  }
+  if (live.state === "waiting") {
+    return { text: "等待下次采样", state: "muted" };
+  }
+  return { text: "流量采样已过期", state: "muted" };
+}
+
+function hasDisplayableLatencyTrend(lat: RouteLatency, latencyFailed: boolean): boolean {
+  if (latencyFailed) return true;
+  if (lat.history && lat.history.length > 0) return true;
+  if (lat.historyUnavailable) return true;
+  if (lat.latencyMs != null && Number.isFinite(lat.latencyMs)) return true;
+  return (
+    lat.state === "unreachable" ||
+    lat.state === "stale" ||
+    lat.state === "unavailable" ||
+    lat.state === "pending"
+  );
 }
 
 export function RelayTopology({
@@ -277,6 +344,7 @@ export function RelayTopology({
   latencies,
   now,
   latencyFailed,
+  routeTraffic,
   active = true,
   disabled = false,
   focusRequest,
@@ -290,6 +358,7 @@ export function RelayTopology({
   latencies: Map<string, RouteLatency>;
   now: number;
   latencyFailed: boolean;
+  routeTraffic?: ReadonlyMap<string, RouteLiveTraffic>;
   active?: boolean;
   disabled?: boolean;
   focusRequest?: { seq: number; selection: TopologySelection };
@@ -307,7 +376,7 @@ export function RelayTopology({
   const [filter, setFilter] = useState<CorridorFilter>("all");
   const [selection, setSelection] = useState<TopologySelection>(focusRequest?.selection ?? null);
   const [hovered, setHovered] = useState<TopologySelection>(null);
-  const [simRunning, setSimRunning] = useState(false);
+  const [flowPaused, setFlowPaused] = useState(false);
   const [dragState, setDragState] = useState<CandidateDragState | null>(null);
   const [dragFeedback, setDragFeedback] = useState("");
   const dragRef = useRef<CandidateDragState | null>(null);
@@ -325,12 +394,14 @@ export function RelayTopology({
     () => typeof document !== "undefined" && Boolean(document.hidden),
   );
 
+  const resolvedRouteTraffic = routeTraffic ?? EMPTY_ROUTE_TRAFFIC;
+
   // Refs for smooth 60fps SVG particle updates without React re-renders
   const pathElMapRef = useRef<Map<string, SVGPathElement>>(new Map());
   const particleDomRef = useRef<
     Map<string, { halo: SVGCircleElement | null; tail: SVGCircleElement | null; head: SVGCircleElement | null }>
   >(new Map());
-  const simElapsedRef = useRef(0.58);
+  const flowElapsedRef = useRef(0.24);
 
   // Detect prefers-reduced-motion cleanly
   useEffect(() => {
@@ -339,7 +410,6 @@ export function RelayTopology({
     setPrefersReducedMotion(mq.matches);
     const onChange = (e: MediaQueryListEvent) => {
       setPrefersReducedMotion(e.matches);
-      if (e.matches) setSimRunning(false);
     };
     mq.addEventListener?.("change", onChange);
     return () => mq.removeEventListener?.("change", onChange);
@@ -382,15 +452,46 @@ export function RelayTopology({
         latencies,
         now,
         latencyFailed,
+        routeTraffic: resolvedRouteTraffic,
       }),
-    [inventory, names, latencies, now, latencyFailed],
+    [inventory, names, latencies, now, latencyFailed, resolvedRouteTraffic],
   );
 
-  const { summary, corridors, nativeOnlyEntries, standbyLandings, topologyModel } = layout;
-  const nodeName = useCallback((id: string) => names.get(id) ?? id, [names]);
+  const { summary, corridors, idleHosts, topologyModel } = layout;
+  const hostIndex = useMemo(() => {
+    const endpointNodes = buildEndpointNodeMap(inventory.endpoints);
+    const groups = groupRuntimesByPhysicalHost(inventory);
+    const groupById = new Map(groups.map((group) => [group.id, group]));
+    const runtimesById = new Map(inventory.runtimes.map((rt) => [rt.id, rt]));
+    const hostIdOf = (id: string): string => {
+      const rt = runtimesById.get(id);
+      if (rt) return runtimePhysicalHostId(rt, endpointNodes);
+      return endpointNodes.get(id) ?? id;
+    };
+    return { groupById, runtimesById, hostIdOf };
+  }, [inventory]);
+
+  const nodeName = useCallback(
+    (id: string) => {
+      const hostId = hostIndex.hostIdOf(id);
+      const group = hostIndex.groupById.get(hostId);
+      if (group) return physicalHostDisplayName(hostId, group.runtimes, names);
+      return names.get(hostId) ?? names.get(id) ?? id;
+    },
+    [hostIndex, names],
+  );
+  const nodeRegion = useCallback(
+    (id: string) => {
+      const hostId = hostIndex.hostIdOf(id);
+      const group = hostIndex.groupById.get(hostId);
+      if (group) return physicalHostRegion(hostId, group.runtimes, regions);
+      return regions?.get(hostId) ?? regions?.get(id);
+    },
+    [hostIndex, regions],
+  );
   const nodeTitle = useCallback(
-    (id: string, fallbackName?: string) => formatNodeWithFlag(fallbackName ?? nodeName(id), regions?.get(id)),
-    [nodeName, regions],
+    (id: string, fallbackName?: string) => formatNodeWithFlag(fallbackName ?? nodeName(id), nodeRegion(id)),
+    [nodeName, nodeRegion],
   );
   const accountName = useCallback(
     (id: string) => accountDisplayLabel(inventory.accounts, id),
@@ -406,7 +507,7 @@ export function RelayTopology({
     [summary.dualRoleHosts],
   );
 
-  // Collect all flowEligible paths for simulated traffic particles
+  // Emit directional flow particles ONLY on attributable paths with fresh positive uplink/downlink rates
   const particleTracks = useMemo(() => {
     const tracks: Array<{
       key: string;
@@ -414,6 +515,7 @@ export function RelayTopology({
       d: string;
       kind: CorridorPathEdge["kind"];
       tone: CorridorPathTone;
+      direction: FlowDirection;
       speed: number;
       phase: number;
       path: CorridorPathEdge;
@@ -421,17 +523,31 @@ export function RelayTopology({
     let idx = 0;
     for (const corridor of corridors) {
       for (const p of corridor.paths) {
-        if (!p.flowEligible) continue;
-        const dots = p.arrowEnd ? 2 : 1;
-        for (let i = 0; i < dots; i += 1) {
+        if (!p.flowEligible || p.traffic.state !== "active") continue;
+        const basePhase = (idx * 0.19 + 0.14) % 1;
+        if (p.traffic.uploadBytesPerSec > 0) {
           tracks.push({
-            key: `${p.id}::${i}`,
+            key: `${p.id}::upload`,
             pathId: p.id,
             d: p.d,
             kind: p.kind,
             tone: p.tone,
-            speed: p.kind === "direct" ? 0.19 : 0.25,
-            phase: (idx * 0.19 + i / dots + 0.14) % 1,
+            direction: "upload",
+            speed: flowSpeedForBytesPerSec(p.traffic.uploadBytesPerSec),
+            phase: basePhase,
+            path: p,
+          });
+        }
+        if (p.traffic.downloadBytesPerSec > 0) {
+          tracks.push({
+            key: `${p.id}::download`,
+            pathId: p.id,
+            d: p.d,
+            kind: p.kind,
+            tone: p.tone,
+            direction: "download",
+            speed: flowSpeedForBytesPerSec(p.traffic.downloadBytesPerSec),
+            phase: (basePhase + 0.5) % 1,
             path: p,
           });
         }
@@ -441,8 +557,9 @@ export function RelayTopology({
     return tracks;
   }, [corridors]);
 
-  const hasFlowEligiblePaths = particleTracks.length > 0;
-  const effectiveSimRunning = simRunning && !prefersReducedMotion && active && !docHidden && hasFlowEligiblePaths;
+  const hasActiveFlowTracks = particleTracks.length > 0;
+  const effectiveFlowRunning =
+    !flowPaused && !prefersReducedMotion && active && !docHidden && hasActiveFlowTracks;
 
   const positionParticles = useCallback(
     (elapsedSec: number) => {
@@ -450,24 +567,35 @@ export function RelayTopology({
         const dom = particleDomRef.current.get(track.key);
         if (!dom || !dom.head || !dom.halo || !dom.tail) continue;
         const pathEl = pathElMapRef.current.get(track.pathId);
-        const t = (track.phase + elapsedSec * track.speed) % 1;
-        const tTail = Math.max(0.01, t - 0.032);
+        const progress = (track.phase + elapsedSec * track.speed) % 1;
+        const t = track.direction === "upload" ? progress : 1 - progress;
+        const tTail =
+          track.direction === "upload" ? Math.max(0.01, t - 0.036) : Math.min(0.99, t + 0.036);
         let pHead: StaticSamplePoint;
         let pTail: StaticSamplePoint;
-        if (pathEl && typeof pathEl.getTotalLength === "function" && typeof pathEl.getPointAtLength === "function") {
+        if (
+          pathEl &&
+          typeof pathEl.getTotalLength === "function" &&
+          typeof pathEl.getPointAtLength === "function"
+        ) {
           const totalLen = pathEl.getTotalLength();
           if (totalLen > 0) {
             const h = pathEl.getPointAtLength(t * totalLen);
             const tl = pathEl.getPointAtLength(tTail * totalLen);
-            pHead = { x: h.x, y: h.y };
-            pTail = { x: tl.x, y: tl.y };
+            if (Number.isFinite(h.x) && Number.isFinite(h.y) && Number.isFinite(tl.x) && Number.isFinite(tl.y)) {
+              pHead = { x: h.x, y: h.y };
+              pTail = { x: tl.x, y: tl.y };
+            } else {
+              pHead = samplePathFallback(track.d, t);
+              pTail = samplePathFallback(track.d, tTail);
+            }
           } else {
-            pHead = parseCubicFallbackPoint(track.d, t);
-            pTail = parseCubicFallbackPoint(track.d, tTail);
+            pHead = samplePathFallback(track.d, t);
+            pTail = samplePathFallback(track.d, tTail);
           }
         } else {
-          pHead = parseCubicFallbackPoint(track.d, t);
-          pTail = parseCubicFallbackPoint(track.d, tTail);
+          pHead = samplePathFallback(track.d, t);
+          pTail = samplePathFallback(track.d, tTail);
         }
         dom.halo.setAttribute("cx", pHead.x.toFixed(1));
         dom.halo.setAttribute("cy", pHead.y.toFixed(1));
@@ -480,21 +608,22 @@ export function RelayTopology({
     [particleTracks],
   );
 
-  // Position stationary particles on mount / layout change (default stopped)
+  const positionParticlesRef = useRef(positionParticles);
   useEffect(() => {
-    positionParticles(simElapsedRef.current);
+    positionParticlesRef.current = positionParticles;
+    positionParticles(flowElapsedRef.current);
   }, [positionParticles]);
 
-  // Animate ONLY when user explicitly clicked "播放模拟流量", page is active, and tab is visible
+  // Animate active real-traffic particles ONLY when visible, active, not paused, and motion is allowed
   useEffect(() => {
-    if (!effectiveSimRunning) return;
+    if (!effectiveFlowRunning) return;
     let frameId = 0;
     let lastTs: number | null = null;
     const tick = (ts: number) => {
       if (lastTs !== null) {
-        const dt = Math.min(0.06, (ts - lastTs) / 1000);
-        simElapsedRef.current += dt;
-        positionParticles(simElapsedRef.current);
+        const dt = Math.min(0.06, Math.max(0, (ts - lastTs) / 1000));
+        flowElapsedRef.current += dt;
+        positionParticlesRef.current(flowElapsedRef.current);
       }
       lastTs = ts;
       frameId = window.requestAnimationFrame(tick);
@@ -503,7 +632,7 @@ export function RelayTopology({
     return () => {
       if (frameId) window.cancelAnimationFrame(frameId);
     };
-  }, [effectiveSimRunning, positionParticles]);
+  }, [effectiveFlowRunning]);
 
   const toggleSelection = (next: Exclude<TopologySelection, null>) => {
     setDragFeedback("");
@@ -820,7 +949,6 @@ export function RelayTopology({
       if (filter === "relay") return p.kind === "relay";
       if (filter === "pooled") return p.kind === "pooled";
       if (filter === "direct") return p.kind === "direct";
-      if (filter === "dual") return p.dualHostMatched;
       return true;
     },
     [dualEntryByLanding, dualLandingByEntry, filter, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges, visualFocus],
@@ -841,7 +969,10 @@ export function RelayTopology({
     if (visualFocus?.kind === "entry") {
       entryMatch.add(visualFocus.id);
       const partner = dualLandingByEntry.get(visualFocus.id);
-      if (partner) landingMatch.add(partner);
+      if (partner) {
+        landingMatch.add(partner);
+        hubMatch.add(partner);
+      }
     } else if (visualFocus?.kind === "landing") {
       landingMatch.add(visualFocus.id);
       const partner = dualEntryByLanding.get(visualFocus.id);
@@ -849,94 +980,165 @@ export function RelayTopology({
     } else if (visualFocus?.kind === "pool") {
       hubMatch.add(visualFocus.id);
     } else if (visualFocus?.kind === "legacy-relay") {
-      hubMatch.add(normalizeLegacyRelayId(visualFocus.id));
+      const rawRelayId = normalizeLegacyRelayId(visualFocus.id);
+      hubMatch.add(rawRelayId);
+      const partner = dualEntryByLanding.get(rawRelayId);
+      if (partner) entryMatch.add(partner);
     } else if (visualFocus?.kind === "member") {
       hubMatch.add(visualFocus.poolId);
     }
-    if (!visualFocus && filter === "dual") {
-      for (const h of summary.dualRoleHosts) {
-        entryMatch.add(h.entryId);
-        landingMatch.add(h.landingId);
-      }
-    }
     return { entryMatch, hubMatch, landingMatch };
-  }, [corridors, dualEntryByLanding, dualLandingByEntry, filter, isPathMatched, summary.dualRoleHosts, visualFocus]);
+  }, [corridors, dualEntryByLanding, dualLandingByEntry, isPathMatched, visualFocus]);
+
+  const selectedHostId = useMemo(() => {
+    if (!selection) return null;
+    if (selection.kind === "entry" || selection.kind === "landing") return hostIndex.hostIdOf(selection.id);
+    if (selection.kind === "legacy-relay") return hostIndex.hostIdOf(normalizeLegacyRelayId(selection.id));
+    if (selection.kind === "member") return hostIndex.hostIdOf(selection.nodeId);
+    return null;
+  }, [hostIndex, selection]);
 
   const isFilteringOrFocused = Boolean(visualFocus) || filter !== "all";
 
   // Build Focus Card content when an explicit selection is pinned (click / keyboard / Overview jump)
   const focusContent = useMemo(() => {
     if (!selection) return null;
+    const dedupeById = <T extends { id: string }>(items: readonly T[]): T[] => {
+      const seen = new Set<string>();
+      const out: T[] = [];
+      for (const item of items) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        out.push(item);
+      }
+      return out;
+    };
+    const hostStatusBadge = (runtimes: readonly Runtime[]) => {
+      const status = summarizePhysicalHost(runtimes, inventory.availability, now);
+      const label =
+        status.kind === "ready"
+          ? "节点就绪"
+          : status.kind === "paused"
+            ? "已停用"
+            : status.kind === "partial"
+              ? status.label
+              : "节点未就绪";
+      return { label, tone: status.tone };
+    };
     if (selection.kind === "entry") {
-      const rt = inventory.runtimes.find((r) => r.id === selection.id);
+      const hostId = hostIndex.hostIdOf(selection.id);
+      const group = hostIndex.groupById.get(hostId);
+      const rt = hostIndex.runtimesById.get(selection.id) ?? group?.entryRuntime;
+      const partnerLanding = group?.landingRuntime;
       const directOut = topologyModel.twoHopEdges.filter((e) => e.entryId === selection.id);
+      const directIn = partnerLanding ? topologyModel.twoHopEdges.filter((e) => e.landingId === partnerLanding.id) : [];
       const relayOut = topologyModel.legacyEdges.filter((e) => e.entryId === selection.id);
-      const pooledOut = inventory.routes.filter((r) => r.entryId === selection.id && !!r.relayPoolId);
-      if (!rt && directOut.length === 0 && relayOut.length === 0 && pooledOut.length === 0) return null;
+      const relayIn = partnerLanding ? topologyModel.legacyEdges.filter((e) => e.landingId === partnerLanding.id) : [];
+      const pooledOut = topologyModel.allFullPaths.filter((p) => p.entryId === selection.id);
+      const pooledIn = partnerLanding ? topologyModel.allFullPaths.filter((p) => p.egressId === partnerLanding.id) : [];
+      const pooledOutRoutes = inventory.routes.filter((r) => r.entryId === selection.id && !!r.relayPoolId);
+      const pooledInRoutes = partnerLanding
+        ? inventory.routes.filter((r) => r.egressId === partnerLanding.id && !!r.relayPoolId)
+        : [];
+      const directRoutes = dedupeById([...directOut, ...directIn]);
+      const relayRoutes = dedupeById([...relayOut, ...relayIn]);
+      const pooledPaths = dedupeById([...pooledOut, ...pooledIn]);
+      const pooledRouteIds = new Set([
+        ...pooledOutRoutes.map((r) => r.id),
+        ...pooledInRoutes.map((r) => r.id),
+        ...pooledPaths.map((p) => p.route.id),
+      ]);
+      if (!rt && !partnerLanding && directRoutes.length === 0 && relayRoutes.length === 0 && pooledRouteIds.size === 0) {
+        return null;
+      }
       const name = nodeTitle(selection.id);
-      const partnerLanding = dualLandingByEntry.get(selection.id);
+      const status = hostStatusBadge(group?.runtimes ?? (rt ? [rt] : []));
+      const uniqueRouteCount = new Set([
+        ...directRoutes.map((e) => e.route.id),
+        ...relayRoutes.map((e) => e.route.id),
+        ...pooledRouteIds,
+      ]).size;
       return {
         heading: `入口：${name}`,
-        badge: partnerLanding ? "同主机双角色（亦作出口落地）" : rt?.runtimeReady ? "入口就绪" : "入口未就绪",
-        badgeTone: (partnerLanding ? "dual" : rt?.runtimeReady ? "good" : "muted") as "good" | "warning" | "bad" | "muted" | "dual",
+        badge: status.label,
+        badgeTone: status.tone as "good" | "warning" | "bad" | "muted",
         summary:
-          directOut.length + relayOut.length + pooledOut.length === 0
-            ? `${name} 当前未配置转发线路，作为纯入口节点供客户端直连。${partnerLanding ? `同一台物理主机同时担任固定出口「${nodeTitle(partnerLanding)}」。` : ""}`
-            : `从 ${name} 进入，共配置 ${new Set([...directOut.map((e) => e.route.id), ...relayOut.map((e) => e.route.id), ...pooledOut.map((r) => r.id)]).size} 条转发线路（直连 ${directOut.length} · 固定中转 ${relayOut.length} · 池化 ${pooledOut.length}）。`,
-        directRoutes: directOut,
-        relayRoutes: relayOut,
-        pooledPaths: topologyModel.allFullPaths.filter((p) => p.entryId === selection.id),
+          uniqueRouteCount === 0
+            ? `${name} 当前未配置转发线路，可直接承载客户端接入。`
+            : `${name} 当前关联 ${uniqueRouteCount} 条转发线路（直连 ${directRoutes.length} · 固定中转 ${relayRoutes.length} · 池化 ${pooledRouteIds.size}）。`,
+        directRoutes,
+        relayRoutes,
+        pooledPaths,
         entryRuntime: rt,
-        landingRuntime: undefined as Runtime | undefined,
+        landingRuntime: partnerLanding,
         poolView: undefined as RelayPoolView | undefined,
       };
     }
     if (selection.kind === "landing") {
-      const rt = inventory.runtimes.find((r) => r.id === selection.id);
+      const hostId = hostIndex.hostIdOf(selection.id);
+      const group = hostIndex.groupById.get(hostId);
+      const rt = hostIndex.runtimesById.get(selection.id) ?? group?.landingRuntime;
+      const partnerEntry = group?.entryRuntime;
       const directIn = topologyModel.twoHopEdges.filter((e) => e.landingId === selection.id);
+      const directOut = partnerEntry ? topologyModel.twoHopEdges.filter((e) => e.entryId === partnerEntry.id) : [];
       const relayIn = topologyModel.legacyEdges.filter((e) => e.landingId === selection.id);
+      const relayOut = partnerEntry ? topologyModel.legacyEdges.filter((e) => e.entryId === partnerEntry.id) : [];
       const relayThrough = topologyModel.legacyEdges.filter((e) => e.relayNodeId === selection.id);
       const pooledIn = topologyModel.allFullPaths.filter((p) => p.egressId === selection.id);
-      if (!rt && directIn.length === 0 && relayIn.length === 0 && relayThrough.length === 0 && pooledIn.length === 0) return null;
+      const pooledOut = partnerEntry ? topologyModel.allFullPaths.filter((p) => p.entryId === partnerEntry.id) : [];
+      const directRoutes = dedupeById([...directIn, ...directOut]);
+      const relayRoutes = dedupeById([...relayIn, ...relayOut]);
+      const pooledPaths = dedupeById([...pooledIn, ...pooledOut]);
+      if (!rt && !partnerEntry && directRoutes.length === 0 && relayRoutes.length === 0 && relayThrough.length === 0 && pooledPaths.length === 0) {
+        return null;
+      }
       const name = nodeTitle(selection.id);
-      const partnerEntry = dualEntryByLanding.get(selection.id);
+      const status = hostStatusBadge(group?.runtimes ?? (rt ? [rt] : []));
+      const outRouteCount = new Set([
+        ...directOut.map((e) => e.route.id),
+        ...relayOut.map((e) => e.route.id),
+        ...pooledOut.map((p) => p.route.id),
+      ]).size;
       const totalIn = directIn.length + relayIn.length + new Set(pooledIn.map((p) => p.route.id)).size;
       return {
         heading: `固定出口：${name}`,
-        badge: partnerEntry ? "同主机双角色（亦作入口）" : rt?.runtimeReady ? "节点就绪" : "节点未就绪",
-        badgeTone: (partnerEntry ? "dual" : rt?.runtimeReady ? "good" : "muted") as "good" | "warning" | "bad" | "muted" | "dual",
+        badge: status.label,
+        badgeTone: status.tone as "good" | "warning" | "bad" | "muted",
         summary:
-          totalIn === 0 && relayThrough.length === 0
-            ? `${name} 当前为未绑线备选落地节点，运行状态：${formatRevisionReceipt(rt?.revision, rt?.appliedRevision, Boolean(rt?.runtimeReady))}。`
-            : `${name} 作为最终出口接收 ${directIn.length} 条直连转发、${relayIn.length} 条固定中转到达、${new Set(pooledIn.map((p) => p.route.id)).size} 条池化线路。${relayThrough.length > 0 ? `该主机同时担任固定中转（转发 ${relayThrough.length} 条至其他出口，点选中间中转枢纽可查看完整中转路径）。` : ""}${partnerEntry ? `同一台物理主机同时运行着入口角色「${nodeTitle(partnerEntry)}」。` : ""}`,
-        directRoutes: directIn,
-        relayRoutes: relayIn,
-        pooledPaths: pooledIn,
-        entryRuntime: undefined as Runtime | undefined,
+          totalIn === 0 && relayThrough.length === 0 && outRouteCount === 0
+            ? `${name} 当前未参与转发路径，运行状态：${formatRevisionReceipt(rt?.revision, rt?.appliedRevision, Boolean(rt?.runtimeReady))}。`
+            : `${name} 作为最终出口接收 ${directIn.length} 条直连、${relayIn.length} 条固定中转到达、${new Set(pooledIn.map((p) => p.route.id)).size} 条池化线路。${relayThrough.length > 0 ? `该主机同时承担固定中转（转发 ${relayThrough.length} 条至其他出口，点选中间中转枢纽可查看完整中转路径）。` : ""}${outRouteCount > 0 ? `同时作为入口发起 ${outRouteCount} 条转发线路。` : ""}`,
+        directRoutes,
+        relayRoutes,
+        pooledPaths,
+        entryRuntime: partnerEntry,
         landingRuntime: rt,
         poolView: undefined as RelayPoolView | undefined,
       };
     }
     if (selection.kind === "legacy-relay") {
       const rawRelayId = normalizeLegacyRelayId(selection.id);
-      const rt = inventory.runtimes.find((r) => r.id === rawRelayId);
+      const hostId = hostIndex.hostIdOf(rawRelayId);
+      const group = hostIndex.groupById.get(hostId);
+      const rt = hostIndex.runtimesById.get(rawRelayId) ?? group?.landingRuntime;
       const relayThrough = topologyModel.legacyEdges.filter((e) => e.relayNodeId === rawRelayId);
       const directSelf = topologyModel.twoHopEdges.filter((e) => e.landingId === rawRelayId);
       if (!rt && relayThrough.length === 0 && directSelf.length === 0) return null;
       const name = nodeTitle(rawRelayId);
+      const status = hostStatusBadge(group?.runtimes ?? (rt ? [rt] : []));
       const destCount = new Set(relayThrough.map((e) => e.landingId)).size;
       return {
         heading: `固定中转枢纽：${name}`,
-        badge: rt?.runtimeReady ? "节点就绪" : "节点未就绪",
-        badgeTone: (rt?.runtimeReady ? "good" : "muted") as "good" | "warning" | "bad" | "muted" | "dual",
+        badge: status.label,
+        badgeTone: status.tone as "good" | "warning" | "bad" | "muted",
         summary:
           directSelf.length > 0
-            ? `${name} 当前同时承担 ${directSelf.length} 条本机直连出站（不额外计主机）与 ${relayThrough.length} 条固定单中转转发（通往 ${destCount} 个固定出口）。`
+            ? `${name} 当前同时承担 ${directSelf.length} 条直连出站与 ${relayThrough.length} 条固定单中转转发（通往 ${destCount} 个固定出口）。`
             : `${name} 当前作为固定单中转，转发 ${relayThrough.length} 条线路至 ${destCount} 个固定出口。`,
         directRoutes: directSelf,
         relayRoutes: relayThrough,
         pooledPaths: [] as FullPathStatus[],
-        entryRuntime: undefined as Runtime | undefined,
+        entryRuntime: group?.entryRuntime,
         landingRuntime: rt,
         poolView: undefined as RelayPoolView | undefined,
       };
@@ -968,7 +1170,7 @@ export function RelayTopology({
             ? "bad"
             : blockedBoundCount > 0
               ? "warning"
-              : "good") as "good" | "warning" | "bad" | "muted" | "dual",
+              : "good") as "good" | "warning" | "bad" | "muted",
         summary:
           boundRoutes.length === 0
             ? `中转池「${name}」当前没有已绑定的池化线路，因此未在拓扑流向中连线；可在「高级管理」查看成员或在「新增线路」时选用。`
@@ -1002,9 +1204,8 @@ export function RelayTopology({
           | "good"
           | "warning"
           | "bad"
-          | "muted"
-          | "dual",
-        summary: `期望配置：${member.drained ? "成员已排空" : "参与选路"} · 节点回执：${member.runtimeReady ? "已就绪" : "未就绪"} · 涉及 ${memberPaths.length} 条完整三跳路径。`,
+          | "muted",
+        summary: `期望配置：${member.drained ? "成员已排空" : "参与选路"} · 节点回执：${member.runtimeReady ? "已就绪" : "未就绪"} · 涉及 ${memberPaths.length} 条完整三跳路径。实时上下行按整池线路测量，不代表单个中转成员的独立流量。`,
         directRoutes: [] as TopologyTwoHopEdge[],
         relayRoutes: [] as typeof topologyModel.legacyEdges,
         pooledPaths: memberPaths,
@@ -1014,7 +1215,7 @@ export function RelayTopology({
       };
     }
     return null;
-  }, [allInventoryPools, dualEntryByLanding, dualLandingByEntry, inventory.routes, inventory.runtimes, nodeTitle, selection, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges]);
+  }, [allInventoryPools, hostIndex, inventory.availability, inventory.routes, inventory.runtimes, nodeTitle, now, selection, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges]);
 
   // Execute Overview -> Topology focus transfer, falling back to topology <h2> if target is missing
   useEffect(() => {
@@ -1031,19 +1232,20 @@ export function RelayTopology({
   const hoverSummaryText = useMemo(() => {
     if (focusContent) return focusContent.summary;
     if (hovered?.kind === "entry") {
-      const partner = dualLandingByEntry.get(hovered.id);
-      return `入口 ${nodeTitle(hovered.id)}${partner ? `（同主机双角色，兼作出口 ${nodeTitle(partner)}）` : ""}：点击可固定查看完整转发路线与状态。`;
+      return `入口 ${nodeTitle(hovered.id)}：点击可固定查看完整转发路线与状态。`;
     }
     if (hovered?.kind === "landing") {
-      const partner = dualEntryByLanding.get(hovered.id);
-      return `固定出口 ${nodeTitle(hovered.id)}${partner ? `（同主机双角色，兼作入口 ${nodeTitle(partner)}）` : ""}：点击可固定查看所有来源入口与状态。`;
+      return `固定出口 ${nodeTitle(hovered.id)}：点击可固定查看所有来源入口与状态。`;
     }
     if (hovered?.kind === "legacy-relay") {
-      return `固定中转枢纽 ${nodeTitle(normalizeLegacyRelayId(hovered.id))}：点击可查看本机直出与经此中转的完整路径。`;
+      return `固定中转枢纽 ${nodeTitle(normalizeLegacyRelayId(hovered.id))}：点击可查看直连出站与经此中转的完整路径。`;
     }
     if (hovered?.kind === "pool") {
       const pool = allInventoryPools.find((p) => p.id === hovered.id);
       return `动态中转池「${pool?.name ?? hovered.id}」：点击可查看成员状态与各条完整路径。`;
+    }
+    if (hovered?.kind === "member") {
+      return `池成员 ${nodeTitle(hovered.nodeId)}：点击可查看路径状态（实时上下行按整池线路测量，不代表单成员独立流量）。`;
     }
     if (filter === "relay") {
       return `当前高亮 ${summary.fixedRelayRouteCount} 条固定中转线路。`;
@@ -1052,67 +1254,146 @@ export function RelayTopology({
       return `当前高亮 ${summary.pooledRouteCount} 条动态池化线路（共 ${summary.activePoolCount} 个在用中转池）。`;
     }
     if (filter === "direct") {
-      return `当前高亮 ${summary.directRouteCount} 条直连转发线路（不经三跳中转）。`;
-    }
-    if (filter === "dual") {
-      return `当前高亮同主机双角色节点：${summary.dualRoleHosts.map((h) => nodeTitle(h.landingId, h.name)).join("、")}（同一台物理主机同时承担入口与落地角色）。`;
+      return `当前高亮 ${summary.directRouteCount} 条直连线路。`;
     }
     if (summary.totalRouteCount === 0) {
-      return "当前尚未配置转发线路；已有节点列于下方，点击顶部「新增线路」即可创建第一条线路。";
+      return "当前尚未配置转发线路；已有主机列于下方，点击顶部「新增线路」即可创建第一条线路。";
     }
     const parts: string[] = [`共 ${summary.totalRouteCount} 条运行线路`];
     if (summary.directRouteCount > 0) parts.push(`${summary.directRouteCount} 条直连`);
     if (summary.fixedRelayRouteCount > 0) parts.push(`${summary.fixedRelayRouteCount} 条固定中转`);
     if (summary.pooledRouteCount > 0) parts.push(`${summary.pooledRouteCount} 条动态池化`);
     return `点击或悬停任意节点即可高亮其完整走向（从哪进 → 经过哪里 → 到哪出）。当前${parts.join("，")}。`;
-  }, [allInventoryPools, dualEntryByLanding, dualLandingByEntry, filter, focusContent, hovered, nodeTitle, summary]);
-
-  const dualHostsSubtitle =
-    summary.dualRoleHosts.length > 0
-      ? ` · ${summary.dualRoleHosts.length} 台双角色（${summary.dualRoleHosts.map((h) => nodeTitle(h.landingId, h.name)).join("、")}）`
-      : "";
+  }, [allInventoryPools, filter, focusContent, hovered, nodeTitle, summary]);
 
   const transitTotal = summary.fixedRelayRouteCount + summary.pooledRouteCount;
+  const trafficPill = useMemo(() => {
+    const t = summary.traffic;
+    if (t.state === "active") {
+      const rateParts: string[] = [];
+      if (t.uploadBytesPerSec > 0) rateParts.push(`↑ ${formatTrafficRate(t.uploadBytesPerSec)}`);
+      if (t.downloadBytesPerSec > 0) rateParts.push(`↓ ${formatTrafficRate(t.downloadBytesPerSec)}`);
+      return {
+        tone: "live" as const,
+        text: `已采样上下行 · ${rateParts.join(" · ")}`,
+      };
+    }
+    if (t.state === "idle") {
+      return { tone: "idle" as const, text: "已采样上下行 · 当前空闲" };
+    }
+    if (t.state === "waiting") {
+      return { tone: "waiting" as const, text: "已采样上下行 · 等待下次采样" };
+    }
+    if (t.state === "stale") {
+      return { tone: "stale" as const, text: "已采样上下行 · 采样已过期" };
+    }
+    if (t.state === "unattributable") {
+      return { tone: "muted" as const, text: "已采样上下行 · 分流仅展示线路级" };
+    }
+    return { tone: "muted" as const, text: "已采样上下行 · 暂无可用采样" };
+  }, [summary.traffic]);
+
+  const directLatencyTrends = useMemo(() => {
+    if (!focusContent || focusContent.directRoutes.length === 0) return [];
+    const byProbeKey = new Map<
+      string,
+      {
+        probeKey: string;
+        entryId: string;
+        landingId: string;
+        isIpv4Split: boolean;
+        routeCount: number;
+        latency: RouteLatency;
+      }
+    >();
+    for (const edge of focusContent.directRoutes) {
+      if (!edge.latency || !edge.latencyProbeKey) continue;
+      if (!hasDisplayableLatencyTrend(edge.latency, latencyFailed)) continue;
+      const existing = byProbeKey.get(edge.latencyProbeKey);
+      if (existing) {
+        existing.routeCount += 1;
+        existing.isIpv4Split = existing.isIpv4Split || edge.isIpv4Split;
+      } else {
+        byProbeKey.set(edge.latencyProbeKey, {
+          probeKey: edge.latencyProbeKey,
+          entryId: edge.entryId,
+          landingId: edge.landingId,
+          isIpv4Split: edge.isIpv4Split,
+          routeCount: 1,
+          latency: edge.latency,
+        });
+      }
+    }
+    return [...byProbeKey.values()];
+  }, [focusContent, latencyFailed]);
+
+  const directTrendPairCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of directLatencyTrends) {
+      const pairKey = `${item.entryId}->${item.landingId}`;
+      counts.set(pairKey, (counts.get(pairKey) ?? 0) + 1);
+    }
+    return counts;
+  }, [directLatencyTrends]);
+
+  const pooledFocusRouteRates = useMemo(() => {
+    if (!focusContent || selection?.kind === "member" || focusContent.pooledPaths.length === 0) return [];
+    const seen = new Set<string>();
+    const items: Array<{ routeId: string; entryId: string; egressId: string; badge: { text: string; state: "active" | "muted" } }> = [];
+    for (const path of focusContent.pooledPaths) {
+      if (seen.has(path.route.id)) continue;
+      seen.add(path.route.id);
+      const badge = formatRouteTrafficBadge(resolvedRouteTraffic.get(path.route.id));
+      if (!badge) continue;
+      items.push({
+        routeId: path.route.id,
+        entryId: path.entryId,
+        egressId: path.egressId,
+        badge,
+      });
+    }
+    return items;
+  }, [focusContent, resolvedRouteTraffic, selection?.kind]);
+
+  const isMemberVisualFocus = visualFocus?.kind === "member";
 
   return (
     <section className="gl-topology-section gl-corridor-topology" aria-label="交互式线路拓扑图">
-      {/* Top Bar: Title + Simulated Traffic Play/Pause */}
+      {/* Top Bar: Title + Real-Time Traffic Status + Motion Pause/Resume */}
       <div className="gl-corridor-topbar">
         <div className="gl-corridor-title-block">
           <div className="gl-corridor-title-row">
             <h2 ref={topologyHeadingRef} tabIndex={-1}>
               线路流向拓扑图
             </h2>
-            <span className="gl-corridor-pill" data-tone="sim">
-              模拟流量演示 · 非真实实时带宽
+            <span className="gl-corridor-pill" data-tone={trafficPill.tone} data-traffic-state={summary.traffic.state}>
+              {trafficPill.text}
             </span>
           </div>
           <p className="gl-context-copy">
             从左到右读懂每条线路：<strong>从哪进（入口）→ 经过哪里（直连或实际中转）→ 到哪出（固定出口）</strong>。
-            {prefersReducedMotion ? "（系统已开启减少动态效果，模拟圆点默认静止）" : ""}
+            {prefersReducedMotion ? "（系统已开启减少动态效果，实测光点保持静止）" : ""}
           </p>
         </div>
 
         <div className="gl-corridor-actions">
           <Button
             type="button"
-            variant={simRunning && !prefersReducedMotion ? "default" : "outline"}
-            className="gl-corridor-sim-btn"
-            aria-pressed={simRunning && !prefersReducedMotion}
-            disabled={!hasFlowEligiblePaths || prefersReducedMotion}
+            variant={!flowPaused && !prefersReducedMotion ? "default" : "outline"}
+            className="gl-corridor-flow-btn"
+            aria-pressed={!flowPaused && !prefersReducedMotion}
+            disabled={prefersReducedMotion}
             title={
               prefersReducedMotion
-                ? "系统已开启「减少动态效果」，已停用模拟流量动效"
-                : !hasFlowEligiblePaths
-                  ? "当前没有已启用且核验通过的可演示路径"
-                  : simRunning
-                    ? "暂停沿实际配置路径移动的模拟流量圆点"
-                    : "按已启用且核验的实际路径播放模拟流量方向演示（非真实流量）"
+                ? "系统已开启「减少动态效果」，已停用实时流向动效"
+                : flowPaused
+                  ? "恢复按真实上下行速率驱动的流向光点动效"
+                  : "暂停实时流向光点动效（不影响实时速率读数）"
             }
-            onClick={() => setSimRunning((prev) => !prev)}
+            onClick={() => setFlowPaused((prev) => !prev)}
           >
-            {simRunning && !prefersReducedMotion ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
-            {simRunning && !prefersReducedMotion ? "暂停模拟流量" : "播放模拟流量"}
+            {!flowPaused && !prefersReducedMotion ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+            {prefersReducedMotion ? "已按减少动态停用" : flowPaused ? "恢复实时动效" : "暂停实时动效"}
           </Button>
         </div>
       </div>
@@ -1120,20 +1401,18 @@ export function RelayTopology({
       {/* 3-Card Concise KPI Strip (100% inventory-driven) */}
       <div className="gl-corridor-kpis" aria-label="拓扑总览统计">
         <div className="gl-corridor-kpi">
-          <span className="gl-corridor-kpi-label">主机与运行角色</span>
-          <strong className="gl-corridor-kpi-value">
-            {summary.uniqueHostCount} 台主机 / {summary.runtimeRoleCount} 个角色
-          </strong>
+          <span className="gl-corridor-kpi-label">节点主机</span>
+          <strong className="gl-corridor-kpi-value">{summary.uniqueHostCount} 台主机</strong>
           <span className="gl-corridor-kpi-sub">
-            {summary.entryRoleCount} 个入口 · {summary.landingRoleCount} 个落地{dualHostsSubtitle}
+            {summary.activeHostCount} 台已连线{summary.idleHostCount > 0 ? ` · ${summary.idleHostCount} 台未连线` : ""}
           </span>
         </div>
 
         <div className="gl-corridor-kpi">
-          <span className="gl-corridor-kpi-label">直连转发线路（无中转）</span>
+          <span className="gl-corridor-kpi-label">直连</span>
           <strong className="gl-corridor-kpi-value">{summary.directRouteCount} 条直连</strong>
           <span className="gl-corridor-kpi-sub">
-            {summary.directRouteCount > 0 ? "由入口直接转发至固定出口，不经三跳中转" : "当前未配置两跳直连线路"}
+            {summary.directRouteCount > 0 ? "入口直连固定出口" : "当前未配置直连线路"}
           </span>
         </div>
 
@@ -1213,19 +1492,7 @@ export function RelayTopology({
                   setSelection(null);
                 }}
               >
-                直连转发（{summary.directRouteCount}）
-              </button>
-            ) : null}
-            {summary.dualRoleHosts.length > 0 ? (
-              <button
-                type="button"
-                aria-pressed={filter === "dual"}
-                onClick={() => {
-                  setFilter("dual");
-                  setSelection(null);
-                }}
-              >
-                查看双角色主机（{summary.dualRoleHosts.map((h) => nodeTitle(h.landingId, h.name)).join("、")}）
+                直连（{summary.directRouteCount}）
               </button>
             ) : null}
           </div>
@@ -1246,7 +1513,7 @@ export function RelayTopology({
             {summary.directRouteCount > 0 ? (
               <span className="gl-corridor-legend-item">
                 <span className="gl-corridor-swatch-line" data-tone="direct" />
-                直连转发
+                直连
               </span>
             ) : null}
             {corridors.some((c) => c.paths.some((p) => p.tone === "blocked")) ? (
@@ -1261,12 +1528,14 @@ export function RelayTopology({
                 部分受阻 / 待核验
               </span>
             ) : null}
-            {hasFlowEligiblePaths ? (
-              <span className="gl-corridor-legend-item">
-                <span className="gl-corridor-swatch-dot" />
-                模拟流量圆点（{effectiveSimRunning ? "演示中" : "默认静止"}）
-              </span>
-            ) : null}
+            <span className="gl-corridor-legend-item">
+              <span className="gl-corridor-swatch-dot" data-direction="upload" />
+              上传（入口 → 出口）
+            </span>
+            <span className="gl-corridor-legend-item">
+              <span className="gl-corridor-swatch-dot" data-direction="download" />
+              下载（出口 → 入口）
+            </span>
           </div>
         </div>
 
@@ -1289,9 +1558,9 @@ export function RelayTopology({
           <div className="gl-empty gl-corridor-empty">
             <h3>暂无可绘制的转发路径</h3>
             <p>
-              {summary.runtimeRoleCount === 0
-                ? "当前尚无已登记的入口或落地节点。"
-                : "当前尚未配置转发线路；下方已列出所有在线/备选节点，点击顶部「新增线路」即可创建第一条线路。"}
+              {summary.uniqueHostCount === 0
+                ? "当前尚无已登记的节点主机。"
+                : "当前尚未配置转发线路；下方已列出所有可用主机，点击顶部「新增线路」即可创建第一条线路。"}
             </p>
           </div>
         ) : (
@@ -1301,7 +1570,7 @@ export function RelayTopology({
               className="gl-topology-svg gl-corridor-svg"
               viewBox={`0 0 ${layout.width} ${layout.height}`}
               role="group"
-              aria-label={`线路流向拓扑图：${summary.uniqueHostCount} 台主机，${summary.runtimeRoleCount} 个角色，${summary.totalRouteCount} 条转发线路`}
+              aria-label={`线路流向拓扑图：${summary.uniqueHostCount} 台主机，${summary.totalRouteCount} 条转发线路`}
               onClick={() => {
                 if (Date.now() - lastDragEndedAtRef.current < 120) return;
                 if (selection) setSelection(null);
@@ -1333,11 +1602,20 @@ export function RelayTopology({
                 ))}
                 {/* Clip paths for long node names */}
                 {corridors.flatMap((c) => [
-                  ...c.entries.map((entry) => (
-                    <clipPath key={`clip-${entry.key}`} id={`${svgId}-clip-${entry.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`}>
-                      <rect x={entry.x + 24} y={entry.y + 2} width={entry.width - (entry.rightLabel ? 104 : 36)} height={entry.height - 4} />
-                    </clipPath>
-                  )),
+                  ...c.entries.map((entry) => {
+                    const refH = entry.isHostRef ? Math.min(entry.height, 34) : entry.height;
+                    const refY = entry.isHostRef ? Math.round(entry.y + (entry.height - refH) / 2) : entry.y;
+                    return (
+                      <clipPath key={`clip-${entry.key}`} id={`${svgId}-clip-${entry.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`}>
+                        <rect
+                          x={entry.x + 24}
+                          y={refY + 2}
+                          width={entry.width - (entry.isHostRef ? 82 : entry.rightLabel ? 104 : 36)}
+                          height={refH - 4}
+                        />
+                      </clipPath>
+                    );
+                  }),
                   ...(c.hub
                     ? [
                         <clipPath key={`clip-hub-${c.hub.id}`} id={`${svgId}-clip-hub-${c.hub.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`}>
@@ -1345,11 +1623,20 @@ export function RelayTopology({
                         </clipPath>,
                       ]
                     : []),
-                  ...c.exits.map((ex) => (
-                    <clipPath key={`clip-${ex.key}`} id={`${svgId}-clip-${ex.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`}>
-                      <rect x={ex.x + 12} y={ex.y + 34} width={ex.width - 24} height={28} />
-                    </clipPath>
-                  )),
+                  ...c.exits.map((ex) => {
+                    const refH = 48;
+                    const refY = Math.round(ex.y + (ex.height - refH) / 2);
+                    return (
+                      <clipPath key={`clip-${ex.key}`} id={`${svgId}-clip-${ex.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`}>
+                        <rect
+                          x={ex.x + (ex.isHostRef ? 22 : 12)}
+                          y={ex.isHostRef ? refY + 2 : ex.y + 34}
+                          width={ex.width - (ex.isHostRef ? 34 : 24)}
+                          height={ex.isHostRef ? 24 : 28}
+                        />
+                      </clipPath>
+                    );
+                  }),
                 ])}
               </defs>
 
@@ -1357,7 +1644,7 @@ export function RelayTopology({
               <g className="gl-corridor-col-guides" aria-hidden="true">
                 <rect x={20} y={6} width={328} height={36} rx={9} className="gl-corridor-guide-box" />
                 <text x={36} y={29} className="gl-corridor-guide-text">
-                  ① 从哪进 · 入口（{summary.activeEntryCount} 转发{summary.nativeOnlyEntryCount > 0 ? ` + ${summary.nativeOnlyEntryCount} 下方直连` : ""}）
+                  ① 从哪进 · 入口
                 </text>
 
                 <rect x={430} y={6} width={444} height={36} rx={9} className="gl-corridor-guide-box" />
@@ -1367,7 +1654,7 @@ export function RelayTopology({
 
                 <rect x={1012} y={6} width={328} height={36} rx={9} className="gl-corridor-guide-box" />
                 <text x={1028} y={29} className="gl-corridor-guide-text">
-                  ③ 到哪出 · 固定出口（{summary.activeLandingCount} 在用{summary.standbyLandingCount > 0 ? ` + ${summary.standbyLandingCount} 备选` : ""}）
+                  ③ 到哪出 · 固定出口
                 </text>
 
                 <line x1={378} y1={48} x2={378} y2={layout.height - 8} className="gl-corridor-col-divider" />
@@ -1430,6 +1717,7 @@ export function RelayTopology({
                         data-path-kind={edge.kind}
                         data-tone={edge.tone}
                         data-flow-eligible={edge.flowEligible ? "true" : "false"}
+                        data-traffic-state={edge.traffic.state}
                         data-blocked={edge.tone === "blocked" ? "true" : undefined}
                         data-dimmed={(isFilteringOrFocused && !matched) || undefined}
                         data-highlighted={(isFilteringOrFocused && matched && edge.flowEligible) || undefined}
@@ -1442,7 +1730,7 @@ export function RelayTopology({
                   {/* Direct center highway badge */}
                   {corridor.directBadge ? (() => {
                     const b = corridor.directBadge;
-                    const w = Math.max(150, Math.ceil(estimateSvgTextWidth(b.text, 11.5) + 26));
+                    const w = Math.max(96, Math.ceil(estimateSvgTextWidth(b.text, 11.5) + 26));
                     const anyPathMatched = corridor.paths.some(isPathMatched);
                     return (
                       <g
@@ -1482,78 +1770,117 @@ export function RelayTopology({
                       );
                     })}
 
-                  {/* Simulated Traffic Particles ONLY on flowEligible paths */}
+                  {/* Real-Time Directional Traffic Particles ONLY on attributable paths with fresh positive rates */}
                   {particleTracks
                     .filter((t) => corridor.paths.some((p) => p.id === t.pathId))
                     .map((track) => {
                       const matched = isPathMatched(track.path);
-                      const fallback = parseCubicFallbackPoint(track.d, track.phase);
+                      const memberUnsplit = isMemberVisualFocus && track.kind === "pooled";
+                      const initialT = track.direction === "upload" ? track.phase : 1 - track.phase;
+                      const fallback = samplePathFallback(track.d, initialT);
                       return (
                         <g
                           key={track.key}
-                          className="gl-topo-sim-particle"
+                          className="gl-topo-flow-particle"
                           data-path-id={track.pathId}
                           data-flow-kind={track.kind}
+                          data-flow-direction={track.direction}
                           data-tone={track.tone}
-                          data-dimmed={(isFilteringOrFocused && !matched) || undefined}
+                          data-member-unsplit={memberUnsplit ? "true" : undefined}
+                          data-dimmed={((isFilteringOrFocused && !matched) || memberUnsplit) || undefined}
                           pointerEvents="none"
                         >
                           <circle
                             ref={(el) => {
-                              const prev = particleDomRef.current.get(track.key) ?? { halo: null, tail: null, head: null };
-                              prev.halo = el;
-                              particleDomRef.current.set(track.key, prev);
+                              if (el) {
+                                const prev = particleDomRef.current.get(track.key) ?? { halo: null, tail: null, head: null };
+                                prev.halo = el;
+                                particleDomRef.current.set(track.key, prev);
+                              } else {
+                                const prev = particleDomRef.current.get(track.key);
+                                if (prev) {
+                                  prev.halo = null;
+                                  if (!prev.halo && !prev.tail && !prev.head) particleDomRef.current.delete(track.key);
+                                }
+                              }
                             }}
                             cx={fallback.x}
                             cy={fallback.y}
                             r={7.5}
-                            className="gl-sim-dot-halo"
+                            className="gl-flow-dot-halo"
                           />
                           <circle
                             ref={(el) => {
-                              const prev = particleDomRef.current.get(track.key) ?? { halo: null, tail: null, head: null };
-                              prev.tail = el;
-                              particleDomRef.current.set(track.key, prev);
+                              if (el) {
+                                const prev = particleDomRef.current.get(track.key) ?? { halo: null, tail: null, head: null };
+                                prev.tail = el;
+                                particleDomRef.current.set(track.key, prev);
+                              } else {
+                                const prev = particleDomRef.current.get(track.key);
+                                if (prev) {
+                                  prev.tail = null;
+                                  if (!prev.halo && !prev.tail && !prev.head) particleDomRef.current.delete(track.key);
+                                }
+                              }
                             }}
                             cx={fallback.x}
                             cy={fallback.y}
                             r={2.2}
-                            className="gl-sim-dot-tail"
+                            className="gl-flow-dot-tail"
                           />
                           <circle
                             ref={(el) => {
-                              const prev = particleDomRef.current.get(track.key) ?? { halo: null, tail: null, head: null };
-                              prev.head = el;
-                              particleDomRef.current.set(track.key, prev);
+                              if (el) {
+                                const prev = particleDomRef.current.get(track.key) ?? { halo: null, tail: null, head: null };
+                                prev.head = el;
+                                particleDomRef.current.set(track.key, prev);
+                              } else {
+                                const prev = particleDomRef.current.get(track.key);
+                                if (prev) {
+                                  prev.head = null;
+                                  if (!prev.halo && !prev.tail && !prev.head) particleDomRef.current.delete(track.key);
+                                }
+                              }
                             }}
                             cx={fallback.x}
                             cy={fallback.y}
                             r={4}
-                            className="gl-sim-dot-head"
+                            className="gl-flow-dot-head"
                           />
                         </g>
                       );
                     })}
 
-                  {/* Left Entry Cards */}
+                  {/* Left Entry Cards (primary card or compact same-node reference) */}
                   {corridor.entries.map((entry: CorridorEntryCard) => {
-                    const selected = selection?.kind === "entry" && selection.id === entry.entryId;
+                    const directSelected = selection?.kind === "entry" && selection.id === entry.entryId;
+                    const sameHostSelected = Boolean(selectedHostId && entry.hostId === selectedHostId);
+                    const selected = directSelected || sameHostSelected;
                     const matched = !isFilteringOrFocused || matchedCorridorSet.entryMatch.has(entry.entryId);
                     const clipId = `${svgId}-clip-${entry.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
                     const singleLine = !entry.sublabel;
+                    const entryDisplayName = nodeTitle(entry.hostId, entry.name);
+                    const cy = entry.y + entry.height / 2;
+                    const isRef = Boolean(entry.isHostRef);
+                    const refH = Math.min(entry.height, 34);
+                    const refY = Math.round(cy - refH / 2);
+                    const refTagText = "同节点";
+                    const refTagW = 46;
                     return (
                       <g
                         key={entry.key}
-                        className="gl-corridor-node gl-topo-card"
+                        className={`gl-corridor-node gl-topo-card${isRef ? " gl-corridor-host-ref" : ""}`}
                         data-node-kind="entry"
                         data-node-id={entry.entryId}
+                        data-host-id={entry.hostId}
+                        data-host-ref={isRef ? "true" : undefined}
                         data-tone={entry.tone}
                         data-selected={selected || undefined}
                         data-dimmed={!matched || undefined}
                         role="button"
                         tabIndex={0}
-                        aria-pressed={selected}
-                        aria-label={`入口 ${entry.name}${entry.sublabel ? ` · ${entry.sublabel}` : ""}`}
+                        aria-pressed={directSelected}
+                        aria-label={`入口 ${entry.name}${isRef ? "（同节点引用）" : ""}${entry.sublabel ? ` · ${entry.sublabel}` : ""}`}
                         onMouseEnter={() => setHovered({ kind: "entry", id: entry.entryId })}
                         onMouseLeave={() => setHovered((prev) => (prev?.kind === "entry" && prev.id === entry.entryId ? null : prev))}
                         onClick={(ev) => {
@@ -1562,48 +1889,97 @@ export function RelayTopology({
                         }}
                         onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection({ kind: "entry", id: entry.entryId }))}
                       >
-                        <title>{nodeTitle(entry.entryId, entry.name)}</title>
-                        <rect
-                          x={entry.x}
-                          y={entry.y}
-                          width={entry.width}
-                          height={entry.height}
-                          rx={9}
-                          className="gl-corridor-node-box"
-                        />
-                        <circle
-                          cx={entry.x + 14}
-                          cy={entry.y + entry.height / 2}
-                          r={3.8}
-                          className="gl-corridor-status-dot"
-                          data-tone={entry.suspended ? "warning" : entry.ready ? "good" : "muted"}
-                        />
-                        <text
-                          x={entry.x + 26}
-                          y={singleLine ? entry.y + entry.height / 2 + 4 : entry.y + 18}
-                          clipPath={`url(#${clipId})`}
-                          className="gl-corridor-node-title gl-topo-card-title"
-                        >
-                          {truncateSvgText(nodeTitle(entry.entryId, entry.name), entry.width - (entry.rightLabel ? 106 : 38), 12.5)}
-                        </text>
-                        {entry.sublabel ? (
-                          <text x={entry.x + 26} y={entry.y + 33} className="gl-corridor-node-sub">
-                            {truncateSvgText(entry.sublabel, entry.width - 38, 10.5)}
-                          </text>
-                        ) : null}
-                        {entry.rightLabel ? (
-                          <text
-                            x={entry.x + entry.width - 12}
-                            y={entry.y + entry.height / 2 + 4}
-                            textAnchor="end"
-                            className="gl-corridor-node-sub"
-                          >
-                            {entry.rightLabel}
-                          </text>
-                        ) : null}
+                        <title>{isRef ? `${entryDisplayName}（同节点入口引用${entry.sublabel ? ` · ${entry.sublabel}` : ""}）` : entryDisplayName}</title>
+                        {isRef ? (
+                          <>
+                            <rect
+                              x={entry.x}
+                              y={refY}
+                              width={entry.width}
+                              height={refH}
+                              rx={8}
+                              className="gl-corridor-ref-box"
+                              data-tone={entry.tone}
+                            />
+                            <circle
+                              cx={entry.x + 14}
+                              cy={cy}
+                              r={3.4}
+                              className="gl-corridor-status-dot"
+                              data-tone={entry.suspended ? "warning" : entry.ready ? "good" : "muted"}
+                            />
+                            <text
+                              x={entry.x + 25}
+                              y={cy + 4}
+                              clipPath={`url(#${clipId})`}
+                              className="gl-corridor-ref-title gl-topo-card-title"
+                            >
+                              {truncateSvgText(entryDisplayName, entry.width - refTagW - 40, 12)}
+                            </text>
+                            <rect
+                              x={entry.x + entry.width - refTagW - 10}
+                              y={Math.round(cy - 9)}
+                              width={refTagW}
+                              height={18}
+                              rx={9}
+                              className="gl-corridor-ref-tag"
+                              data-tone={entry.tone}
+                            />
+                            <text
+                              x={entry.x + entry.width - refTagW / 2 - 10}
+                              y={cy + 3.5}
+                              textAnchor="middle"
+                              className="gl-corridor-ref-tag-text"
+                              data-tone={entry.tone}
+                            >
+                              {refTagText}
+                            </text>
+                          </>
+                        ) : (
+                          <>
+                            <rect
+                              x={entry.x}
+                              y={entry.y}
+                              width={entry.width}
+                              height={entry.height}
+                              rx={9}
+                              className="gl-corridor-node-box"
+                            />
+                            <circle
+                              cx={entry.x + 14}
+                              cy={cy}
+                              r={3.8}
+                              className="gl-corridor-status-dot"
+                              data-tone={entry.suspended ? "warning" : entry.ready ? "good" : "muted"}
+                            />
+                            <text
+                              x={entry.x + 26}
+                              y={singleLine ? cy + 4 : entry.y + 18}
+                              clipPath={`url(#${clipId})`}
+                              className="gl-corridor-node-title gl-topo-card-title"
+                            >
+                              {truncateSvgText(entryDisplayName, entry.width - (entry.rightLabel ? 106 : 38), 12.5)}
+                            </text>
+                            {entry.sublabel ? (
+                              <text x={entry.x + 26} y={entry.y + 33} className="gl-corridor-node-sub">
+                                {truncateSvgText(entry.sublabel, entry.width - 38, 10.5)}
+                              </text>
+                            ) : null}
+                            {entry.rightLabel ? (
+                              <text
+                                x={entry.x + entry.width - 12}
+                                y={cy + 4}
+                                textAnchor="end"
+                                className="gl-corridor-node-sub"
+                              >
+                                {entry.rightLabel}
+                              </text>
+                            ) : null}
+                          </>
+                        )}
                         <circle
                           cx={entry.x + entry.width}
-                          cy={entry.y + entry.height / 2}
+                          cy={cy}
                           r={3.2}
                           className="gl-corridor-port-dot"
                           data-tone={entry.tone}
@@ -1650,7 +2026,7 @@ export function RelayTopology({
                     const isDraggingHub = !isPool && activeDrag?.sourceKind === "legacy-relay" && activeDrag.nodeId === hub.id;
                     const hubHandleX = hub.x + hub.width - 30;
                     const hubHandleY = hub.y + 14;
-                    const hubDisplayName = isPool ? hub.name : nodeTitle(hub.id, hub.name);
+                    const hubDisplayName = isPool ? hub.name : nodeTitle(hub.hostId ?? hub.id, hub.name);
                     const hubInnerBody = (
                       <>
                         <title>{hubDisplayName}</title>
@@ -1759,6 +2135,7 @@ export function RelayTopology({
                           className="gl-corridor-node gl-topo-card"
                           data-node-kind="legacy-relay"
                           data-node-id={hub.id}
+                          data-host-id={hub.hostId}
                           data-selected={selected || undefined}
                           data-dragging={isDraggingHub || undefined}
                           data-dimmed={(!matched && !activeDrag) || undefined}
@@ -1870,11 +2247,12 @@ export function RelayTopology({
                             selection?.kind === "member" &&
                             selection.poolId === m.poolId &&
                             selection.nodeId === m.nodeId;
-                          const memberDisplayName = nodeTitle(m.nodeId, m.name);
+                          const memberDisplayName = nodeTitle(m.hostId, m.name);
                           return (
                             <g
                               key={`${m.poolId}:${m.nodeId}`}
                               className="gl-topo-member-pill gl-corridor-member-pill"
+                              data-host-id={m.hostId}
                               data-selected={mSelected || undefined}
                               data-tone={m.tone}
                               role="button"
@@ -1907,31 +2285,45 @@ export function RelayTopology({
                     );
                   })() : null}
 
-                  {/* Right Fixed Exit Cards */}
+                  {/* Right Fixed Exit Cards (primary card or compact same-node reference) */}
                   {corridor.exits.map((ex: CorridorExitCard) => {
-                    const selected = selection?.kind === "landing" && selection.id === ex.landingId;
+                    const directSelected = selection?.kind === "landing" && selection.id === ex.landingId;
+                    const sameHostSelected = Boolean(
+                      !ex.sameHostDirectOut && selectedHostId && ex.hostId === selectedHostId,
+                    );
+                    const selected = directSelected || sameHostSelected;
                     const matched = !isFilteringOrFocused || matchedCorridorSet.landingMatch.has(ex.landingId);
                     const clipId = `${svgId}-clip-${ex.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
                     const badgeW = Math.min(132, Math.max(66, Math.ceil(estimateSvgTextWidth(ex.badgeText, 10.5) + 18)));
                     const secW = ex.secondaryBadge
                       ? Math.min(144, Math.max(58, Math.ceil(estimateSvgTextWidth(ex.secondaryBadge, 10.5) + 18)))
                       : 0;
+                    const isRef = Boolean(ex.isHostRef);
                     const exitRt = inventory.runtimes.find((r) => r.id === ex.landingId);
                     const exitDraggable =
-                      !ex.sameHostDirectOut && canDragToPool && isRelayPoolCandidateRuntime(exitRt);
+                      !isRef && !ex.sameHostDirectOut && canDragToPool && isRelayPoolCandidateRuntime(exitRt);
                     const isDraggingExit =
                       exitDraggable && activeDrag?.sourceKind === "landing" && activeDrag.nodeId === ex.landingId;
                     const exitHandleX = ex.x + ex.width - 28;
                     const exitHandleY = ex.y + 8;
-                    const exitDisplayName = ex.sameHostDirectOut ? ex.name : nodeTitle(ex.landingId, ex.name);
+                    const exitDisplayName = nodeTitle(ex.hostId, ex.name);
+                    const cy = ex.y + ex.height / 2;
+                    const refH = 48;
+                    const refY = Math.round(cy - refH / 2);
+                    const refTagText = ex.sameHostDirectOut ? ex.badgeText : "同节点";
+                    const refTagW = Math.min(116, Math.max(48, Math.ceil(estimateSvgTextWidth(refTagText, 10) + 16)));
+                    const refSubText = ex.sameHostDirectOut
+                      ? ex.subtitle
+                      : `${ex.badgeText}${ex.secondaryBadge ? ` · ${ex.secondaryBadge}` : ""}`;
                     return (
                       <g
                         key={ex.key}
-                        className="gl-corridor-node gl-topo-card"
+                        className={`gl-corridor-node gl-topo-card${isRef ? " gl-corridor-host-ref" : ""}`}
                         data-node-kind="landing"
                         data-node-id={ex.landingId}
+                        data-host-id={ex.hostId}
+                        data-host-ref={isRef ? "true" : undefined}
                         data-same-host-direct={ex.sameHostDirectOut ? "true" : undefined}
-                        data-dual-role={ex.dualEntryId ? "true" : undefined}
                         data-tone={ex.tone}
                         data-blocked={ex.blocked ? "true" : undefined}
                         data-selected={selected || undefined}
@@ -1939,8 +2331,8 @@ export function RelayTopology({
                         data-dimmed={(!matched && !activeDrag) || undefined}
                         role="button"
                         tabIndex={0}
-                        aria-pressed={selected}
-                        aria-label={`固定出口 ${ex.sameHostDirectOut ? nodeName(ex.landingId) : ex.name} · ${ex.badgeText}`}
+                        aria-pressed={directSelected}
+                        aria-label={`固定出口 ${ex.name}${isRef ? "（同节点引用）" : ""} · ${ex.badgeText}`}
                         onMouseEnter={() => setHovered({ kind: "landing", id: ex.landingId })}
                         onMouseLeave={() => setHovered((prev) => (prev?.kind === "landing" && prev.id === ex.landingId ? null : prev))}
                         onClick={(ev) => {
@@ -1949,90 +2341,143 @@ export function RelayTopology({
                         }}
                         onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection({ kind: "landing", id: ex.landingId }))}
                       >
-                        <title>{ex.sameHostDirectOut ? `${nodeTitle(ex.landingId)}（本机直出）` : exitDisplayName}</title>
-                        <rect
-                          x={ex.x}
-                          y={ex.y}
-                          width={ex.width}
-                          height={ex.height}
-                          rx={11}
-                          className="gl-corridor-exit-box"
-                          data-tone={ex.dualEntryId ? "dual" : ex.tone}
-                          data-same-host-direct={ex.sameHostDirectOut ? "true" : undefined}
-                          strokeDasharray={ex.blocked ? "6 4" : undefined}
-                        />
-                        <rect x={ex.x + 12} y={ex.y + 11} width={badgeW} height={20} rx={10} className="gl-corridor-exit-badge" data-tone={ex.tone} />
-                        <text x={ex.x + 12 + badgeW / 2} y={ex.y + 25} textAnchor="middle" className="gl-corridor-exit-badge-text" data-tone={ex.tone}>
-                          {ex.badgeText}
-                        </text>
-                        {ex.secondaryBadge ? (
+                        <title>{ex.sameHostDirectOut ? `${exitDisplayName}（${ex.badgeText}）` : isRef ? `${exitDisplayName}（同节点引用 · ${refSubText}）` : exitDisplayName}</title>
+                        {isRef ? (
                           <>
                             <rect
-                              x={ex.x + 18 + badgeW}
-                              y={ex.y + 11}
-                              width={secW}
-                              height={20}
+                              x={ex.x}
+                              y={refY}
+                              width={ex.width}
+                              height={refH}
                               rx={10}
-                              className="gl-corridor-exit-badge"
-                              data-tone={ex.secondaryBadgeTone ?? ex.tone}
+                              className="gl-corridor-ref-box"
+                              data-tone={ex.tone}
+                              data-same-host-direct={ex.sameHostDirectOut ? "true" : undefined}
+                              strokeDasharray={ex.blocked ? "6 4" : "4 3"}
+                            />
+                            <circle
+                              cx={ex.x + 14}
+                              cy={refY + 17}
+                              r={3.5}
+                              className="gl-corridor-status-dot"
+                              data-tone={ex.suspended ? "warning" : ex.ready ? "good" : "muted"}
                             />
                             <text
-                              x={ex.x + 18 + badgeW + secW / 2}
-                              y={ex.y + 25}
-                              textAnchor="middle"
-                              className="gl-corridor-exit-badge-text"
-                              data-tone={ex.secondaryBadgeTone ?? ex.tone}
+                              x={ex.x + 25}
+                              y={refY + 21}
+                              clipPath={`url(#${clipId})`}
+                              className="gl-corridor-ref-title gl-topo-card-title"
                             >
-                              {ex.secondaryBadge}
+                              {truncateSvgText(exitDisplayName, ex.width - refTagW - 42, 12.5)}
+                            </text>
+                            <rect
+                              x={ex.x + ex.width - refTagW - 10}
+                              y={refY + 8}
+                              width={refTagW}
+                              height={18}
+                              rx={9}
+                              className="gl-corridor-ref-tag"
+                              data-tone={ex.tone}
+                            />
+                            <text
+                              x={ex.x + ex.width - refTagW / 2 - 10}
+                              y={refY + 20.5}
+                              textAnchor="middle"
+                              className="gl-corridor-ref-tag-text"
+                              data-tone={ex.tone}
+                            >
+                              {refTagText}
+                            </text>
+                            <text x={ex.x + 25} y={refY + 38} className="gl-corridor-node-sub">
+                              {truncateSvgText(refSubText, ex.width - 36, 10.5)}
                             </text>
                           </>
-                        ) : null}
-                        <text
-                          x={ex.x + 12}
-                          y={ex.y + 52}
-                          clipPath={`url(#${clipId})`}
-                          className="gl-corridor-exit-title gl-topo-card-title"
-                        >
-                          {truncateSvgText(exitDisplayName, ex.width - (exitDraggable ? 48 : 24), 14)}
-                        </text>
-                        <text x={ex.x + 12} y={ex.y + 69} className="gl-corridor-node-sub">
-                          {truncateSvgText(ex.subtitle, ex.width - 24, 11)}
-                        </text>
-                        {ex.height >= 96 ? (
-                          <text x={ex.x + 12} y={ex.y + 87} className="gl-corridor-exit-meta" data-tone={ex.ready ? "good" : "muted"}>
-                            {truncateSvgText(ex.metaText, ex.width - 24, 11)}
-                          </text>
-                        ) : null}
-                        {exitDraggable ? (
-                          <g
-                            className="gl-topo-drag-handle"
-                            data-drag-handle="landing"
-                            data-node-id={ex.landingId}
-                            aria-hidden="true"
-                            onClick={(ev) => ev.stopPropagation()}
-                            onPointerDown={(ev) =>
-                              startCandidateDrag(ev, {
-                                nodeId: ex.landingId,
-                                nodeName: ex.name,
-                                sourceKind: "landing",
-                                originX: exitHandleX + 11,
-                                originY: exitHandleY + 11,
-                              })
-                            }
-                            onLostPointerCapture={() => {
-                              if (dragRef.current) cancelDrag();
-                            }}
-                          >
-                            <title>{`拖动「${ex.name}」加入现有中转池`}</title>
-                            <rect x={exitHandleX} y={exitHandleY} width={22} height={22} rx={5} className="gl-topo-drag-handle-box" />
-                            <circle cx={exitHandleX + 8} cy={exitHandleY + 7} r={1.25} className="gl-topo-drag-handle-dot" />
-                            <circle cx={exitHandleX + 14} cy={exitHandleY + 7} r={1.25} className="gl-topo-drag-handle-dot" />
-                            <circle cx={exitHandleX + 8} cy={exitHandleY + 11} r={1.25} className="gl-topo-drag-handle-dot" />
-                            <circle cx={exitHandleX + 14} cy={exitHandleY + 11} r={1.25} className="gl-topo-drag-handle-dot" />
-                            <circle cx={exitHandleX + 8} cy={exitHandleY + 15} r={1.25} className="gl-topo-drag-handle-dot" />
-                            <circle cx={exitHandleX + 14} cy={exitHandleY + 15} r={1.25} className="gl-topo-drag-handle-dot" />
-                          </g>
-                        ) : null}
+                        ) : (
+                          <>
+                            <rect
+                              x={ex.x}
+                              y={ex.y}
+                              width={ex.width}
+                              height={ex.height}
+                              rx={11}
+                              className="gl-corridor-exit-box"
+                              data-tone={ex.tone}
+                              strokeDasharray={ex.blocked ? "6 4" : undefined}
+                            />
+                            <rect x={ex.x + 12} y={ex.y + 11} width={badgeW} height={20} rx={10} className="gl-corridor-exit-badge" data-tone={ex.tone} />
+                            <text x={ex.x + 12 + badgeW / 2} y={ex.y + 25} textAnchor="middle" className="gl-corridor-exit-badge-text" data-tone={ex.tone}>
+                              {ex.badgeText}
+                            </text>
+                            {ex.secondaryBadge ? (
+                              <>
+                                <rect
+                                  x={ex.x + 18 + badgeW}
+                                  y={ex.y + 11}
+                                  width={secW}
+                                  height={20}
+                                  rx={10}
+                                  className="gl-corridor-exit-badge"
+                                  data-tone={ex.secondaryBadgeTone ?? ex.tone}
+                                />
+                                <text
+                                  x={ex.x + 18 + badgeW + secW / 2}
+                                  y={ex.y + 25}
+                                  textAnchor="middle"
+                                  className="gl-corridor-exit-badge-text"
+                                  data-tone={ex.secondaryBadgeTone ?? ex.tone}
+                                >
+                                  {ex.secondaryBadge}
+                                </text>
+                              </>
+                            ) : null}
+                            <text
+                              x={ex.x + 12}
+                              y={ex.y + 52}
+                              clipPath={`url(#${clipId})`}
+                              className="gl-corridor-exit-title gl-topo-card-title"
+                            >
+                              {truncateSvgText(exitDisplayName, ex.width - (exitDraggable ? 48 : 24), 14)}
+                            </text>
+                            <text x={ex.x + 12} y={ex.y + 69} className="gl-corridor-node-sub">
+                              {truncateSvgText(ex.subtitle, ex.width - 24, 11)}
+                            </text>
+                            {ex.height >= 96 ? (
+                              <text x={ex.x + 12} y={ex.y + 87} className="gl-corridor-exit-meta" data-tone={ex.ready ? "good" : "muted"}>
+                                {truncateSvgText(ex.metaText, ex.width - 24, 11)}
+                              </text>
+                            ) : null}
+                            {exitDraggable ? (
+                              <g
+                                className="gl-topo-drag-handle"
+                                data-drag-handle="landing"
+                                data-node-id={ex.landingId}
+                                aria-hidden="true"
+                                onClick={(ev) => ev.stopPropagation()}
+                                onPointerDown={(ev) =>
+                                  startCandidateDrag(ev, {
+                                    nodeId: ex.landingId,
+                                    nodeName: ex.name,
+                                    sourceKind: "landing",
+                                    originX: exitHandleX + 11,
+                                    originY: exitHandleY + 11,
+                                  })
+                                }
+                                onLostPointerCapture={() => {
+                                  if (dragRef.current) cancelDrag();
+                                }}
+                              >
+                                <title>{`拖动「${ex.name}」加入现有中转池`}</title>
+                                <rect x={exitHandleX} y={exitHandleY} width={22} height={22} rx={5} className="gl-topo-drag-handle-box" />
+                                <circle cx={exitHandleX + 8} cy={exitHandleY + 7} r={1.25} className="gl-topo-drag-handle-dot" />
+                                <circle cx={exitHandleX + 14} cy={exitHandleY + 7} r={1.25} className="gl-topo-drag-handle-dot" />
+                                <circle cx={exitHandleX + 8} cy={exitHandleY + 11} r={1.25} className="gl-topo-drag-handle-dot" />
+                                <circle cx={exitHandleX + 14} cy={exitHandleY + 11} r={1.25} className="gl-topo-drag-handle-dot" />
+                                <circle cx={exitHandleX + 8} cy={exitHandleY + 15} r={1.25} className="gl-topo-drag-handle-dot" />
+                                <circle cx={exitHandleX + 14} cy={exitHandleY + 15} r={1.25} className="gl-topo-drag-handle-dot" />
+                              </g>
+                            ) : null}
+                          </>
+                        )}
                       </g>
                     );
                   })}
@@ -2075,89 +2520,44 @@ export function RelayTopology({
           </div>
         )}
 
-        {/* Quiet Bottom Docks: Nodes without active forwarding routes */}
-        {nativeOnlyEntries.length > 0 || standbyLandings.length > 0 ? (
-          <div className="gl-corridor-dock-grid" aria-label="未配置转发路径的节点">
+        {/* Unified Quiet Bottom Dock: Physical hosts not participating in any active forwarding corridor */}
+        {idleHosts.length > 0 ? (
+          <div className="gl-corridor-dock-single" aria-label="未参与转发路径的主机">
             <div className="gl-corridor-dock-box">
               <div className="gl-corridor-dock-head">
-                <h3>仅入口直连 · 无转发线路（{nativeOnlyEntries.length} 个入口角色）</h3>
-                <span>客户端可直连本机出站，未绑定转发目标</span>
+                <h3>未参与转发路径的主机（{idleHosts.length} 台）</h3>
+                <span>当前未配置转发线路，点击可查看详情或用于新建线路</span>
               </div>
-              {nativeOnlyEntries.length === 0 ? (
-                <p className="gl-context-copy">全部入口均已配置转发线路。</p>
-              ) : (
-                <div className="gl-corridor-dock-chips">
-                  {nativeOnlyEntries.map((entry) => {
-                    const selected = selection?.kind === "entry" && selection.id === entry.id;
-                    const linkedSelected =
-                      Boolean(entry.dualLandingId) &&
-                      ((selection?.kind === "landing" && selection.id === entry.dualLandingId) ||
-                        (hovered?.kind === "landing" && hovered.id === entry.dualLandingId));
-                    const matched = !isFilteringOrFocused || matchedCorridorSet.entryMatch.has(entry.id);
-                    return (
-                      <button
-                        key={entry.id}
-                        type="button"
-                        className="gl-corridor-dock-chip"
-                        data-node-kind="entry"
-                        data-node-id={entry.id}
-                        data-dual-role={entry.dualLandingId ? "true" : undefined}
-                        data-selected={selected || linkedSelected || undefined}
-                        data-dimmed={!matched || undefined}
-                        aria-pressed={selected}
-                        onMouseEnter={() => setHovered({ kind: "entry", id: entry.id })}
-                        onMouseLeave={() => setHovered((prev) => (prev?.kind === "entry" && prev.id === entry.id ? null : prev))}
-                        onClick={() => toggleSelection({ kind: "entry", id: entry.id })}
-                      >
-                        <span className="gl-corridor-dot" data-tone={entry.suspended ? "warning" : entry.ready ? "good" : "muted"} />
-                        <span><NodeLabel name={entry.name} regionCode={regions?.get(entry.id)} /></span>
-                        <span className="gl-corridor-dock-tag">
-                          {entry.dualLandingId ? "同主机双角色 ↗ 出口" : entry.ready ? "入口就绪" : "未就绪"}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            <div className="gl-corridor-dock-box">
-              <div className="gl-corridor-dock-head">
-                <h3>未绑线落地节点（{standbyLandings.length} 个落地角色）</h3>
-                <span>当前未承载转发线路，可用于新建线路</span>
+              <div className="gl-corridor-dock-chips">
+                {idleHosts.map((host) => {
+                  const selPayload: Exclude<TopologySelection, null> = { kind: host.primaryKind, id: host.primaryId };
+                  const selected = Boolean(selectedHostId && selectedHostId === host.hostId);
+                  const matched =
+                    !isFilteringOrFocused ||
+                    (host.entryId ? matchedCorridorSet.entryMatch.has(host.entryId) : false) ||
+                    (host.landingId ? matchedCorridorSet.landingMatch.has(host.landingId) : false);
+                  return (
+                    <button
+                      key={host.hostId}
+                      type="button"
+                      className="gl-corridor-dock-chip"
+                      data-node-kind={host.primaryKind}
+                      data-node-id={host.primaryId}
+                      data-host-id={host.hostId}
+                      data-selected={selected || undefined}
+                      data-dimmed={!matched || undefined}
+                      aria-pressed={selected}
+                      onMouseEnter={() => setHovered(selPayload)}
+                      onMouseLeave={() => setHovered((prev) => (JSON.stringify(prev) === JSON.stringify(selPayload) ? null : prev))}
+                      onClick={() => toggleSelection(selPayload)}
+                    >
+                      <span className="gl-corridor-dot" data-tone={host.statusTone} />
+                      <span><NodeLabel name={host.name} regionCode={nodeRegion(host.hostId)} /></span>
+                      <span className="gl-corridor-dock-tag">{host.statusLabel}</span>
+                    </button>
+                  );
+                })}
               </div>
-              {standbyLandings.length === 0 ? (
-                <p className="gl-context-copy">全部落地均已在上方走廊中使用。</p>
-              ) : (
-                <div className="gl-corridor-dock-chips">
-                  {standbyLandings.map((landing) => {
-                    const selected = selection?.kind === "landing" && selection.id === landing.id;
-                    const matched = !isFilteringOrFocused || matchedCorridorSet.landingMatch.has(landing.id);
-                    return (
-                      <button
-                        key={landing.id}
-                        type="button"
-                        className="gl-corridor-dock-chip"
-                        data-node-kind="landing"
-                        data-node-id={landing.id}
-                        data-dual-role={landing.dualEntryId ? "true" : undefined}
-                        data-selected={selected || undefined}
-                        data-dimmed={!matched || undefined}
-                        aria-pressed={selected}
-                        onMouseEnter={() => setHovered({ kind: "landing", id: landing.id })}
-                        onMouseLeave={() => setHovered((prev) => (prev?.kind === "landing" && prev.id === landing.id ? null : prev))}
-                        onClick={() => toggleSelection({ kind: "landing", id: landing.id })}
-                      >
-                        <span className="gl-corridor-dot" data-tone={landing.suspended ? "warning" : landing.ready ? "good" : "muted"} />
-                        <span><NodeLabel name={landing.name} regionCode={regions?.get(landing.id)} /></span>
-                        <span className="gl-corridor-dock-tag">
-                          {landing.dualEntryId ? "同主机双角色" : landing.ready ? "备选就绪" : "未就绪"}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
             </div>
           </div>
         ) : null}
@@ -2192,7 +2592,7 @@ export function RelayTopology({
               <h3 ref={focusHeadingRef} tabIndex={-1}>
                 {focusContent.heading}
               </h3>
-              <span className="gl-status" data-tone={focusContent.badgeTone === "dual" ? "good" : focusContent.badgeTone}>
+              <span className="gl-status" data-tone={focusContent.badgeTone}>
                 {focusContent.badge}
               </span>
             </div>
@@ -2239,21 +2639,63 @@ export function RelayTopology({
 
           {focusContent.directRoutes.length > 0 ? (
             <div className="gl-corridor-focus-list">
-              <h4>直连转发线路（{focusContent.directRoutes.length} 条）</h4>
+              <h4>直连线路（{focusContent.directRoutes.length} 条）</h4>
               <ul>
                 {focusContent.directRoutes.map((edge) => {
                   const st = twoHopStatusText(edge);
+                  const rate = formatRouteTrafficBadge(
+                    resolvedRouteTraffic.get(edge.route.id),
+                    Boolean(edge.route.ipv4EgressId),
+                  );
                   return (
                     <li key={edge.id}>
                       <span>
-                        <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={regions?.get(edge.entryId)} /></strong> →{" "}
-                        <strong><NodeLabel name={nodeName(edge.landingId)} regionCode={regions?.get(edge.landingId)} /></strong>
+                        <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={nodeRegion(edge.entryId)} /></strong> →{" "}
+                        <strong><NodeLabel name={nodeName(edge.landingId)} regionCode={nodeRegion(edge.landingId)} /></strong>
                         {edge.isIpv4Split ? "（IPv4 分流）" : ""}
                         {inventory.accounts.length > 1 ? ` · ${accountName(edge.route.accountId)} · #${edge.route.id}` : ""}
                       </span>
-                      <span className="gl-status" data-tone={st.tone}>
-                        {st.text}
+                      <span className="gl-corridor-focus-meta">
+                        {rate ? (
+                          <span className="gl-corridor-rate-tag" data-state={rate.state}>
+                            {rate.text}
+                          </span>
+                        ) : null}
+                        <span className="gl-status" data-tone={st.tone}>
+                          {st.text}
+                        </span>
                       </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
+
+          {directLatencyTrends.length > 0 ? (
+            <div className="gl-corridor-focus-list gl-corridor-latency-trends">
+              <h4>近期 TCP 延迟趋势（最近 10 轮）</h4>
+              {directLatencyTrends.some((item) => item.latency.historyUnavailable) ? (
+                <p className="gl-context-copy">部分路径的延迟历史暂时不可用；当前探测结果仍按实测展示。</p>
+              ) : null}
+              <ul>
+                {directLatencyTrends.map((item) => {
+                  const pairKey = `${item.entryId}->${item.landingId}`;
+                  const showAddr = (directTrendPairCounts.get(pairKey) ?? 0) > 1 && Boolean(item.latency.address);
+                  return (
+                    <li
+                      key={item.probeKey}
+                      className="gl-corridor-latency-trend-row"
+                      data-probe-key={item.probeKey}
+                    >
+                      <span className="gl-corridor-latency-trend-label">
+                        <strong><NodeLabel name={nodeName(item.entryId)} regionCode={nodeRegion(item.entryId)} /></strong> →{" "}
+                        <strong><NodeLabel name={nodeName(item.landingId)} regionCode={nodeRegion(item.landingId)} /></strong>
+                        {item.isIpv4Split ? "（IPv4 分流）" : ""}
+                        {item.routeCount > 1 ? ` · 共用探测（${item.routeCount} 条线路）` : ""}
+                        {showAddr ? ` · ${item.latency.address}` : ""}
+                      </span>
+                      <LatencyCell value={item.latency} now={now} failed={latencyFailed} />
                     </li>
                   );
                 })}
@@ -2285,20 +2727,48 @@ export function RelayTopology({
                             : readiness === "unverified"
                               ? "待核验"
                               : "已核验启用（无独立 RTT 探测）";
+                  const rate = formatRouteTrafficBadge(resolvedRouteTraffic.get(edge.route.id));
                   return (
                     <li key={edge.id}>
                       <span>
-                        <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={regions?.get(edge.entryId)} /></strong> →{" "}
-                        <NodeLabel name={nodeName(edge.relayNodeId)} regionCode={regions?.get(edge.relayNodeId)} /> →{" "}
-                        <strong><NodeLabel name={nodeName(edge.landingId)} regionCode={regions?.get(edge.landingId)} /></strong>
+                        <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={nodeRegion(edge.entryId)} /></strong> →{" "}
+                        <NodeLabel name={nodeName(edge.relayNodeId)} regionCode={nodeRegion(edge.relayNodeId)} /> →{" "}
+                        <strong><NodeLabel name={nodeName(edge.landingId)} regionCode={nodeRegion(edge.landingId)} /></strong>
                         {inventory.accounts.length > 1 ? ` · ${accountName(edge.route.accountId)} · #${edge.route.id}` : ""}
                       </span>
-                      <span className="gl-status" data-tone={tone}>
-                        {label}
+                      <span className="gl-corridor-focus-meta">
+                        {rate ? (
+                          <span className="gl-corridor-rate-tag" data-state={rate.state}>
+                            {rate.text}
+                          </span>
+                        ) : null}
+                        <span className="gl-status" data-tone={tone}>
+                          {label}
+                        </span>
                       </span>
                     </li>
                   );
                 })}
+              </ul>
+            </div>
+          ) : null}
+
+          {pooledFocusRouteRates.length > 0 ? (
+            <div className="gl-corridor-focus-list">
+              <h4>池化线路实时上下行（线路级 · 未按单成员拆分）</h4>
+              <ul>
+                {pooledFocusRouteRates.map((item) => (
+                  <li key={`pool-rate-${item.routeId}`}>
+                    <span>
+                      <strong><NodeLabel name={nodeName(item.entryId)} regionCode={nodeRegion(item.entryId)} /></strong> →{" "}
+                      <strong><NodeLabel name={nodeName(item.egressId)} regionCode={nodeRegion(item.egressId)} /></strong>
+                      {inventory.accounts.length > 1 ? ` · #${item.routeId}` : ""}
+                    </span>
+                    <span className="gl-corridor-rate-tag" data-state={item.badge.state}>
+                      {item.badge.text}
+                    </span>
+                  </li>
+                ))}
               </ul>
             </div>
           ) : null}
@@ -2312,9 +2782,9 @@ export function RelayTopology({
                   return (
                     <li key={path.id}>
                       <span>
-                        <strong><NodeLabel name={nodeName(path.entryId)} regionCode={regions?.get(path.entryId)} /></strong> → #{path.memberOrder}{" "}
-                        <NodeLabel name={nodeName(path.relayNodeId)} regionCode={regions?.get(path.relayNodeId)} /> →{" "}
-                        <strong><NodeLabel name={nodeName(path.egressId)} regionCode={regions?.get(path.egressId)} /></strong>
+                        <strong><NodeLabel name={nodeName(path.entryId)} regionCode={nodeRegion(path.entryId)} /></strong> → #{path.memberOrder}{" "}
+                        <NodeLabel name={nodeName(path.relayNodeId)} regionCode={nodeRegion(path.relayNodeId)} /> →{" "}
+                        <strong><NodeLabel name={nodeName(path.egressId)} regionCode={nodeRegion(path.egressId)} /></strong>
                       </span>
                       <span className="gl-status" data-tone={st.tone}>
                         {st.text}
@@ -2330,7 +2800,7 @@ export function RelayTopology({
       ) : null}
 
       <p className="gl-corridor-footnote">
-        说明：模拟流量圆点仅按已启用且核验通过的配置路径示意方向，不代表实时流量大小或带宽；已停用、待核验或池空阻断路径不会展示流动圆点。
+        说明：实时光点每 15 秒刷新，仅在已采样且有上下行流量的可用路径显示（上传入口 → 出口，下载反向）；空闲、过期、停用或阻断路径不流动，IPv4 分流与中转池单成员不拆分速率。
       </p>
     </section>
   );

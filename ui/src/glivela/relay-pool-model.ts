@@ -1,5 +1,12 @@
 import { latencyKey, type RouteLatency } from "./RouteLatency";
-import { isSuspensionActive } from "./control-format";
+import {
+  buildEndpointNodeMap,
+  groupRuntimesByPhysicalHost,
+  isSuspensionActive,
+  physicalHostDisplayName,
+  runtimePhysicalHostId,
+  summarizePhysicalHost,
+} from "./control-format";
 import type {
   EntryObservatoryPathView,
   EntryRelayConfig,
@@ -10,6 +17,7 @@ import type {
   RelayPoolStrategy,
   RelayPoolView,
   Route,
+  RouteTrafficSample,
   Runtime,
   SocketCutoverPlan,
 } from "./control-types";
@@ -195,6 +203,8 @@ export type TopologyTwoHopEdge = {
   latencyState: "ready" | "slow" | "unreachable" | "stale" | "no-sample" | "unavailable";
   latencyMs?: number;
   checkedAt?: string;
+  latency?: RouteLatency;
+  latencyProbeKey?: string;
   corridorY: number;
   corridorLeftX: number;
   corridorRightX: number;
@@ -1430,6 +1440,8 @@ export function buildTopologyModel(params: {
       latencyState,
       latencyMs: lat?.latencyMs,
       checkedAt: lat?.checkedAt,
+      latency: lat,
+      latencyProbeKey: lat ? latencyKey(lat.entryId, lat.landingId, lat.port, lat.source, lat.address) : undefined,
       corridorY,
       corridorLeftX: edgeCorridorLeftX,
       corridorRightX: edgeCorridorRightX,
@@ -2463,6 +2475,8 @@ export type CorridorSubBracket = {
 export type CorridorEntryCard = {
   key: string;
   entryId: string;
+  hostId: string;
+  isHostRef?: boolean;
   name: string;
   x: number;
   y: number;
@@ -2481,6 +2495,7 @@ export type CorridorEntryCard = {
 export type CorridorHubMemberRow = {
   poolId: string;
   nodeId: string;
+  hostId: string;
   name: string;
   order: number;
   x: number;
@@ -2494,6 +2509,7 @@ export type CorridorHubMemberRow = {
 export type CorridorHubCard = {
   kind: "pool" | "fixed-relay";
   id: string;
+  hostId?: string;
   runtimeId?: string;
   pool?: RelayPoolView;
   name: string;
@@ -2516,6 +2532,8 @@ export type CorridorHubCard = {
 export type CorridorExitCard = {
   key: string;
   landingId: string;
+  hostId: string;
+  isHostRef?: boolean;
   name: string;
   sameHostDirectOut: boolean;
   x: number;
@@ -2535,6 +2553,263 @@ export type CorridorExitCard = {
   routeIds: string[];
 };
 
+export const ROUTE_TRAFFIC_STALE_MS = 35_000;
+export const ROUTE_TRAFFIC_MAX_GAP_MS = 35_000;
+const ROUTE_TRAFFIC_FUTURE_TOLERANCE_MS = 15_000;
+
+export type RouteTrafficRateState = "active" | "idle" | "waiting" | "stale" | "unavailable";
+
+export type RouteLiveTraffic = {
+  state: RouteTrafficRateState;
+  uploadBytesPerSec: number;
+  downloadBytesPerSec: number;
+  sampledAt?: string;
+  windowMs?: number;
+};
+
+type ParsedRouteTrafficSample = {
+  startedAt: string;
+  sampledAt: string;
+  sampledAtMs: number;
+  revision: string;
+  uploadBytes: bigint;
+  downloadBytes: bigint;
+};
+
+type RouteTrafficMeasurement = {
+  uploadBytesPerSec: number;
+  downloadBytesPerSec: number;
+  windowMs: number;
+  sampledAt: string;
+  sampledAtMs: number;
+};
+
+export type RouteTrafficTrackerEntry = {
+  latest: ParsedRouteTrafficSample;
+  measurement?: RouteTrafficMeasurement;
+};
+
+export type RouteTrafficTrackerState = ReadonlyMap<string, RouteTrafficTrackerEntry>;
+
+export function createEmptyRouteTrafficTracker(): RouteTrafficTrackerState {
+  return new Map();
+}
+
+function parseDecimalBigInt(raw: string | undefined): bigint | null {
+  if (typeof raw !== "string" || !/^\d+$/.test(raw)) return null;
+  try {
+    return BigInt(raw);
+  } catch {
+    return null;
+  }
+}
+
+function parseRouteTrafficSample(
+  sample: RouteTrafficSample | undefined,
+  nowMs: number,
+): ParsedRouteTrafficSample | null {
+  if (!sample || typeof sample.startedAt !== "string" || typeof sample.sampledAt !== "string") return null;
+  const startedAtMs = Date.parse(sample.startedAt);
+  const sampledAtMs = Date.parse(sample.sampledAt);
+  if (!Number.isFinite(startedAtMs) || !Number.isFinite(sampledAtMs)) return null;
+  if (sampledAtMs < startedAtMs) return null;
+  if (sampledAtMs > nowMs + ROUTE_TRAFFIC_FUTURE_TOLERANCE_MS) return null;
+  const uploadBytes = parseDecimalBigInt(sample.uploadBytes);
+  const downloadBytes = parseDecimalBigInt(sample.downloadBytes);
+  if (uploadBytes === null || downloadBytes === null || uploadBytes < 0n || downloadBytes < 0n) return null;
+  return {
+    startedAt: sample.startedAt,
+    sampledAt: sample.sampledAt,
+    sampledAtMs,
+    revision: sample.revision ?? "",
+    uploadBytes,
+    downloadBytes,
+  };
+}
+
+export function advanceRouteTrafficTracker(
+  prev: RouteTrafficTrackerState,
+  routes: readonly Route[],
+  nowMs: number,
+): RouteTrafficTrackerState {
+  const next = new Map<string, RouteTrafficTrackerEntry>();
+  let changed = false;
+
+  for (const route of routes) {
+    const parsed = parseRouteTrafficSample(route.trafficSample, nowMs);
+    const existing = prev.get(route.id);
+    if (!parsed) {
+      if (existing) changed = true;
+      continue;
+    }
+    if (!existing) {
+      next.set(route.id, { latest: parsed });
+      changed = true;
+      continue;
+    }
+    const sameGeneration =
+      existing.latest.startedAt === parsed.startedAt && existing.latest.revision === parsed.revision;
+    if (!sameGeneration) {
+      next.set(route.id, { latest: parsed });
+      changed = true;
+      continue;
+    }
+    if (parsed.sampledAtMs < existing.latest.sampledAtMs) {
+      // Ignore out-of-order older sample without erasing newer measurement.
+      next.set(route.id, existing);
+      continue;
+    }
+    if (parsed.sampledAtMs === existing.latest.sampledAtMs) {
+      if (
+        parsed.uploadBytes === existing.latest.uploadBytes &&
+        parsed.downloadBytes === existing.latest.downloadBytes
+      ) {
+        // Exact duplicate sample preserves prior measurement until expiry.
+        next.set(route.id, existing);
+      } else {
+        // Conflicting counters at same timestamp: re-baseline cleanly.
+        next.set(route.id, { latest: parsed });
+        changed = true;
+      }
+      continue;
+    }
+    const dtMs = parsed.sampledAtMs - existing.latest.sampledAtMs;
+    if (
+      dtMs > ROUTE_TRAFFIC_MAX_GAP_MS ||
+      parsed.uploadBytes < existing.latest.uploadBytes ||
+      parsed.downloadBytes < existing.latest.downloadBytes
+    ) {
+      // Sampling gap or counter rollback: establish a fresh baseline.
+      next.set(route.id, { latest: parsed });
+      changed = true;
+      continue;
+    }
+    const upDelta = Number(parsed.uploadBytes - existing.latest.uploadBytes);
+    const downDelta = Number(parsed.downloadBytes - existing.latest.downloadBytes);
+    if (!Number.isFinite(upDelta) || !Number.isFinite(downDelta) || upDelta < 0 || downDelta < 0) {
+      next.set(route.id, { latest: parsed });
+      changed = true;
+      continue;
+    }
+    const dtSec = dtMs / 1000;
+    next.set(route.id, {
+      latest: parsed,
+      measurement: {
+        uploadBytesPerSec: upDelta / dtSec,
+        downloadBytesPerSec: downDelta / dtSec,
+        windowMs: dtMs,
+        sampledAt: parsed.sampledAt,
+        sampledAtMs: parsed.sampledAtMs,
+      },
+    });
+    changed = true;
+  }
+
+  if (!changed && next.size === prev.size) {
+    return prev;
+  }
+  return next;
+}
+
+export function resolveRouteTraffic(
+  tracker: RouteTrafficTrackerState,
+  routeId: string,
+  nowMs: number,
+): RouteLiveTraffic {
+  const entry = tracker.get(routeId);
+  if (!entry) {
+    return { state: "unavailable", uploadBytesPerSec: 0, downloadBytesPerSec: 0 };
+  }
+  if (
+    entry.latest.sampledAtMs > nowMs + ROUTE_TRAFFIC_FUTURE_TOLERANCE_MS ||
+    nowMs - entry.latest.sampledAtMs > ROUTE_TRAFFIC_STALE_MS
+  ) {
+    return {
+      state: "stale",
+      uploadBytesPerSec: 0,
+      downloadBytesPerSec: 0,
+      sampledAt: entry.latest.sampledAt,
+    };
+  }
+  if (!entry.measurement) {
+    return {
+      state: "waiting",
+      uploadBytesPerSec: 0,
+      downloadBytesPerSec: 0,
+      sampledAt: entry.latest.sampledAt,
+    };
+  }
+  if (nowMs - entry.measurement.sampledAtMs > ROUTE_TRAFFIC_STALE_MS) {
+    return {
+      state: "stale",
+      uploadBytesPerSec: 0,
+      downloadBytesPerSec: 0,
+      sampledAt: entry.measurement.sampledAt,
+    };
+  }
+  const { uploadBytesPerSec, downloadBytesPerSec, sampledAt, windowMs } = entry.measurement;
+  if (uploadBytesPerSec > 0 || downloadBytesPerSec > 0) {
+    return { state: "active", uploadBytesPerSec, downloadBytesPerSec, sampledAt, windowMs };
+  }
+  return { state: "idle", uploadBytesPerSec: 0, downloadBytesPerSec: 0, sampledAt, windowMs };
+}
+
+export function resolveAllRouteTraffic(
+  tracker: RouteTrafficTrackerState,
+  routes: readonly Route[],
+  nowMs: number,
+): Map<string, RouteLiveTraffic> {
+  const result = new Map<string, RouteLiveTraffic>();
+  for (const route of routes) {
+    result.set(route.id, resolveRouteTraffic(tracker, route.id, nowMs));
+  }
+  return result;
+}
+
+export function formatTrafficRate(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "0 B/s";
+  if (bytesPerSec < 1024) {
+    return `${bytesPerSec < 10 ? bytesPerSec.toFixed(1).replace(/\.0$/, "") : Math.round(bytesPerSec)} B/s`;
+  }
+  const kib = bytesPerSec / 1024;
+  if (kib < 1024) {
+    return `${kib < 10 ? kib.toFixed(1) : Math.round(kib)} KB/s`;
+  }
+  const mib = kib / 1024;
+  if (mib < 1024) {
+    return `${mib < 10 ? mib.toFixed(2) : mib < 100 ? mib.toFixed(1) : Math.round(mib)} MB/s`;
+  }
+  const gib = mib / 1024;
+  return `${gib.toFixed(2)} GB/s`;
+}
+
+export type CorridorPathTrafficState =
+  | "active"
+  | "idle"
+  | "waiting"
+  | "stale"
+  | "unattributable"
+  | "unavailable";
+
+export type CorridorPathTraffic = {
+  state: CorridorPathTrafficState;
+  uploadBytesPerSec: number;
+  downloadBytesPerSec: number;
+  sampledAt?: string;
+  windowMs?: number;
+  attributableRouteCount: number;
+  unattributableRouteCount: number;
+};
+
+export type CorridorTopologyTrafficSummary = {
+  state: CorridorPathTrafficState;
+  activePathCount: number;
+  uploadBytesPerSec: number;
+  downloadBytesPerSec: number;
+  sampledAt?: string;
+  unattributableRouteCount: number;
+};
+
 export type CorridorPathEdge = {
   id: string;
   d: string;
@@ -2542,6 +2817,7 @@ export type CorridorPathEdge = {
   tone: CorridorPathTone;
   dashed: boolean;
   flowEligible: boolean;
+  traffic: CorridorPathTraffic;
   arrowEnd: boolean;
   entryIds: string[];
   hubId?: string;
@@ -2591,8 +2867,24 @@ export type CorridorDockLanding = {
   dualEntryId?: string;
 };
 
+export type CorridorIdleHost = {
+  hostId: string;
+  primaryKind: "entry" | "landing";
+  primaryId: string;
+  entryId?: string;
+  landingId?: string;
+  name: string;
+  ready: boolean;
+  suspended: boolean;
+  statusLabel: string;
+  statusTone: "good" | "warning" | "muted";
+  poolCapable: boolean;
+};
+
 export type CorridorTopologySummary = {
   uniqueHostCount: number;
+  activeHostCount: number;
+  idleHostCount: number;
   runtimeRoleCount: number;
   entryRoleCount: number;
   landingRoleCount: number;
@@ -2607,6 +2899,7 @@ export type CorridorTopologySummary = {
   nativeOnlyEntryCount: number;
   activeLandingCount: number;
   standbyLandingCount: number;
+  traffic: CorridorTopologyTrafficSummary;
 };
 
 export type CorridorTopologyLayout = {
@@ -2614,6 +2907,7 @@ export type CorridorTopologyLayout = {
   height: number;
   summary: CorridorTopologySummary;
   corridors: CorridorBlock[];
+  idleHosts: CorridorIdleHost[];
   nativeOnlyEntries: CorridorDockEntry[];
   standbyLandings: CorridorDockLanding[];
   topologyModel: TopologyModel;
@@ -2694,14 +2988,101 @@ function admittedMemberIdsForSummaries(summaries: readonly PooledRouteSummary[])
   return [...ids];
 }
 
+function aggregateCorridorPathTraffic(
+  eligibleRoutes: readonly Route[],
+  routeTrafficById: ReadonlyMap<string, RouteLiveTraffic>,
+  options: { rejectIpv4Split: boolean },
+): CorridorPathTraffic {
+  const uniqueRoutes = new Map<string, Route>();
+  for (const route of eligibleRoutes) {
+    if (!uniqueRoutes.has(route.id)) uniqueRoutes.set(route.id, route);
+  }
+  if (uniqueRoutes.size === 0) {
+    return {
+      state: "unavailable",
+      uploadBytesPerSec: 0,
+      downloadBytesPerSec: 0,
+      attributableRouteCount: 0,
+      unattributableRouteCount: 0,
+    };
+  }
+  let attributableRouteCount = 0;
+  let unattributableRouteCount = 0;
+  let uploadBytesPerSec = 0;
+  let downloadBytesPerSec = 0;
+  let hasFreshMeasured = false;
+  let hasWaiting = false;
+  let hasStale = false;
+  let latestSampledAt: string | undefined;
+  let latestSampledAtMs = -Infinity;
+  let latestWindowMs: number | undefined;
+
+  const trackSampledAt = (live: RouteLiveTraffic) => {
+    if (!live.sampledAt) return;
+    const ms = Date.parse(live.sampledAt);
+    if (Number.isFinite(ms) && ms > latestSampledAtMs) {
+      latestSampledAtMs = ms;
+      latestSampledAt = live.sampledAt;
+      latestWindowMs = live.windowMs;
+    }
+  };
+
+  for (const route of uniqueRoutes.values()) {
+    if (options.rejectIpv4Split && route.ipv4EgressId) {
+      unattributableRouteCount += 1;
+      continue;
+    }
+    attributableRouteCount += 1;
+    const live = routeTrafficById.get(route.id);
+    if (!live) continue;
+    trackSampledAt(live);
+    if (live.state === "active" || live.state === "idle") {
+      hasFreshMeasured = true;
+      uploadBytesPerSec += live.uploadBytesPerSec;
+      downloadBytesPerSec += live.downloadBytesPerSec;
+    } else if (live.state === "waiting") {
+      hasWaiting = true;
+    } else if (live.state === "stale") {
+      hasStale = true;
+    }
+  }
+
+  let state: CorridorPathTrafficState;
+  if (attributableRouteCount === 0) {
+    state = unattributableRouteCount > 0 ? "unattributable" : "unavailable";
+  } else if (uploadBytesPerSec > 0 || downloadBytesPerSec > 0) {
+    state = "active";
+  } else if (hasWaiting) {
+    state = "waiting";
+  } else if (hasFreshMeasured) {
+    state = "idle";
+  } else if (hasStale) {
+    state = "stale";
+  } else {
+    state = "unavailable";
+  }
+
+  return {
+    state,
+    uploadBytesPerSec,
+    downloadBytesPerSec,
+    sampledAt: latestSampledAt,
+    windowMs: latestWindowMs,
+    attributableRouteCount,
+    unattributableRouteCount,
+  };
+}
+
 export function buildCorridorTopologyLayout(params: {
   inventory: Inventory;
   names: Map<string, string>;
   latencies: Map<string, RouteLatency>;
   now: number;
   latencyFailed: boolean;
+  routeTraffic?: ReadonlyMap<string, RouteLiveTraffic>;
 }): CorridorTopologyLayout {
   const { inventory, names, latencies, now, latencyFailed } = params;
+  const routeTrafficById = params.routeTraffic ?? new Map<string, RouteLiveTraffic>();
   const topologyModel = buildTopologyModel({
     inventory,
     names,
@@ -2710,42 +3091,50 @@ export function buildCorridorTopologyLayout(params: {
     latencyFailed,
     filter: "all",
   });
+  const attributableRoutesAll = new Map<string, Route>();
+  const unattributableRouteIdsAll = new Set<string>();
+  const recordPathEligibleRoutes = (eligibleRoutes: readonly Route[]) => {
+    for (const route of eligibleRoutes) {
+      if (route.ipv4EgressId) {
+        unattributableRouteIdsAll.add(route.id);
+      } else if (!attributableRoutesAll.has(route.id)) {
+        attributableRoutesAll.set(route.id, route);
+      }
+    }
+  };
 
-  const nodeName = (id: string) => names.get(id) ?? id;
   const runtimesById = new Map(inventory.runtimes.map((rt) => [rt.id, rt]));
-  const epByEntryId = new Map(inventory.endpoints.map((ep) => [ep.entryId, ep]));
+  const endpointNodes = buildEndpointNodeMap(inventory.endpoints);
   const isSuspended = (id: string) => isSuspensionActive(inventory.availability?.nodes[id], now);
 
-  // Accurate unique host & dual-role host detection via hostId / endpoint.nodeId (never double-counting)
-  const hostRoles = new Map<string, { entryId?: string; landingId?: string }>();
-  const hostKeyOf = (rt: Runtime): string => {
-    if (rt.hostId) return rt.hostId;
-    if (rt.role === "entry") {
-      const ep = epByEntryId.get(rt.id);
-      if (ep?.nodeId) return ep.nodeId;
-    }
-    return rt.id;
+  // Verified physical-host grouping (runtime.hostId -> entry endpoint.nodeId -> runtime.id)
+  const hostGroups = groupRuntimesByPhysicalHost(inventory);
+  const hostGroupById = new Map(hostGroups.map((group) => [group.id, group]));
+  const hostIdOf = (id: string): string => {
+    const rt = runtimesById.get(id);
+    if (rt) return runtimePhysicalHostId(rt, endpointNodes);
+    return endpointNodes.get(id) ?? id;
   };
-  for (const rt of inventory.runtimes) {
-    const key = hostKeyOf(rt);
-    const slot = hostRoles.get(key) ?? {};
-    if (rt.role === "entry") slot.entryId = rt.id;
-    else if (rt.role === "landing") slot.landingId = rt.id;
-    hostRoles.set(key, slot);
-  }
+  const nodeName = (id: string): string => {
+    const hostId = hostIdOf(id);
+    const group = hostGroupById.get(hostId);
+    if (group) return physicalHostDisplayName(hostId, group.runtimes, names);
+    return names.get(hostId) ?? names.get(id) ?? id;
+  };
+
   const dualRoleHosts: CorridorDualRoleHost[] = [];
   const dualLandingByEntry = new Map<string, string>();
   const dualEntryByLanding = new Map<string, string>();
-  for (const [hostKey, slot] of hostRoles.entries()) {
-    if (slot.entryId && slot.landingId) {
+  for (const group of hostGroups) {
+    if (group.entryRuntime && group.landingRuntime) {
       dualRoleHosts.push({
-        hostKey,
-        entryId: slot.entryId,
-        landingId: slot.landingId,
-        name: nodeName(slot.landingId),
+        hostKey: group.id,
+        entryId: group.entryRuntime.id,
+        landingId: group.landingRuntime.id,
+        name: nodeName(group.id),
       });
-      dualLandingByEntry.set(slot.entryId, slot.landingId);
-      dualEntryByLanding.set(slot.landingId, slot.entryId);
+      dualLandingByEntry.set(group.entryRuntime.id, group.landingRuntime.id);
+      dualEntryByLanding.set(group.landingRuntime.id, group.entryRuntime.id);
     }
   }
   dualRoleHosts.sort((a, b) => a.name.localeCompare(b.name));
@@ -2903,6 +3292,7 @@ export function buildCorridorTopologyLayout(params: {
       return {
         poolId: poolNode.id,
         nodeId: m.nodeId,
+        hostId: hostIdOf(m.nodeId),
         name: nodeName(m.nodeId),
         order: idx + 1,
         x: HUB_X + 14,
@@ -2974,6 +3364,7 @@ export function buildCorridorTopologyLayout(params: {
       entryCards.push({
         key: `${poolNode.id}:e:${entryId}`,
         entryId,
+        hostId: hostIdOf(entryId),
         name: nodeName(entryId),
         x: ENTRY_X,
         y,
@@ -2995,6 +3386,10 @@ export function buildCorridorTopologyLayout(params: {
       });
 
       const targetLandings = [...new Set(list.map((s) => s.route.egressId))];
+      const eligiblePoolInRoutes = list
+        .filter((s) => isPooledRouteFlowEligible(s, runtimesById, isSuspended))
+        .map((s) => s.route);
+      recordPathEligibleRoutes(eligiblePoolInRoutes);
       paths.push({
         id: `corridor-pool-in-${poolNode.id}-${entryId}`,
         d: corridorCubic(ENTRY_X + ENTRY_W, cy, HUB_X, hubPortY, 0.5),
@@ -3002,6 +3397,7 @@ export function buildCorridorTopologyLayout(params: {
         tone,
         dashed: !anyEligible,
         flowEligible: anyEligible,
+        traffic: aggregateCorridorPathTraffic(eligiblePoolInRoutes, routeTrafficById, { rejectIpv4Split: true }),
         arrowEnd: false,
         entryIds: [entryId],
         hubId: poolNode.id,
@@ -3044,6 +3440,7 @@ export function buildCorridorTopologyLayout(params: {
       exitCards.push({
         key: `${poolNode.id}:l:${landingId}`,
         landingId,
+        hostId: hostIdOf(landingId),
         name: nodeName(landingId),
         sameHostDirectOut: false,
         x: EXIT_X,
@@ -3051,12 +3448,10 @@ export function buildCorridorTopologyLayout(params: {
         width: EXIT_W,
         height: EXIT_H,
         badgeText: allEnabledBlocked ? "已阻断" : partiallyBlocked ? "部分受阻" : "池化固定出口",
-        secondaryBadge: dualEntryId
-          ? "同主机双角色 ↘ 入口"
-          : partiallyBlocked
-            ? `${list.length} 条 · ${branchBlockedCount} 条受阻`
-            : `${list.length} 条`,
-        secondaryBadgeTone: dualEntryId ? "dual" : exitTone,
+        secondaryBadge: partiallyBlocked
+          ? `${list.length} 条 · ${branchBlockedCount} 条受阻`
+          : `${list.length} 条`,
+        secondaryBadgeTone: exitTone,
         subtitle: allEnabledBlocked
           ? "中转池暂无可用候选（Fail-Closed 阻断）"
           : partiallyBlocked
@@ -3074,6 +3469,10 @@ export function buildCorridorTopologyLayout(params: {
       });
 
       const badgeY = hubPortY + (cy - hubPortY) * 0.58;
+      const eligiblePoolOutRoutes = list
+        .filter((s) => isPooledRouteFlowEligible(s, runtimesById, isSuspended))
+        .map((s) => s.route);
+      recordPathEligibleRoutes(eligiblePoolOutRoutes);
       paths.push({
         id: `corridor-pool-out-${poolNode.id}-${landingId}`,
         d: corridorCubic(HUB_X + HUB_W, hubPortY, EXIT_X - 4, cy, 0.45),
@@ -3081,6 +3480,7 @@ export function buildCorridorTopologyLayout(params: {
         tone,
         dashed: !anyEligible,
         flowEligible: anyEligible,
+        traffic: aggregateCorridorPathTraffic(eligiblePoolOutRoutes, routeTrafficById, { rejectIpv4Split: true }),
         arrowEnd: true,
         entryIds: branchEntries,
         hubId: poolNode.id,
@@ -3216,6 +3616,7 @@ export function buildCorridorTopologyLayout(params: {
     const hub: CorridorHubCard = {
       kind: "fixed-relay",
       id: relayId,
+      hostId: hostIdOf(relayId),
       runtimeId: relayId,
       name: nodeName(relayId),
       x: HUB_X,
@@ -3226,7 +3627,7 @@ export function buildCorridorTopologyLayout(params: {
       statusText: relayReady ? "● 节点就绪" : relaySuspended ? "节点暂停" : "节点未就绪",
       statusTone: relayReady ? "good" : relaySuspended ? "warning" : "muted",
       subtitle: hasDirectOut
-        ? `1 个落地角色同时承担本机直出（${hubDirectRouteCount} 条）与固定中转（${hubRelayRouteCount} 条）`
+        ? `同时承担直连出站（${hubDirectRouteCount} 条）与固定中转（${hubRelayRouteCount} 条）`
         : `经固定单中转转发至 ${exitIds.length} 个固定出口（${hubRelayRouteCount} 条）`,
       directCount: hubDirectRouteCount,
       transitCount: hubRelayRouteCount,
@@ -3266,6 +3667,7 @@ export function buildCorridorTopologyLayout(params: {
       entryCards.push({
         key: `${relayId}:e:${entryId}`,
         entryId,
+        hostId: hostIdOf(entryId),
         name: nodeName(entryId),
         x: ENTRY_X,
         y,
@@ -3281,6 +3683,8 @@ export function buildCorridorTopologyLayout(params: {
       });
 
       const rExits = [...new Set(rList.map((e) => e.landingId))];
+      const eligibleRelayInRoutes = rList.filter(isLegacyEdgeFlowEligible).map((e) => e.route);
+      recordPathEligibleRoutes(eligibleRelayInRoutes);
       paths.push({
         id: `corridor-relay-in-${relayId}-${entryId}`,
         d: corridorCubic(ENTRY_X + ENTRY_W, cy - (dList.length > 0 ? 2 : 0), HUB_X, hubPortY - (dList.length > 0 ? 1 : 0), 0.5),
@@ -3288,6 +3692,7 @@ export function buildCorridorTopologyLayout(params: {
         tone: relayTone,
         dashed: !relayEligible,
         flowEligible: relayEligible,
+        traffic: aggregateCorridorPathTraffic(eligibleRelayInRoutes, routeTrafficById, { rejectIpv4Split: true }),
         arrowEnd: false,
         entryIds: [entryId],
         hubId: relayId,
@@ -3297,6 +3702,8 @@ export function buildCorridorTopologyLayout(params: {
       });
 
       if (dList.length > 0) {
+        const eligibleRelayDirectInRoutes = dList.filter(isDirectEdgeFlowEligible).map((e) => e.route);
+        recordPathEligibleRoutes(eligibleRelayDirectInRoutes);
         paths.push({
           id: `corridor-relay-direct-in-${relayId}-${entryId}`,
           d: corridorCubic(ENTRY_X + ENTRY_W, cy + 3, HUB_X, hubPortY + 4, 0.5),
@@ -3304,6 +3711,7 @@ export function buildCorridorTopologyLayout(params: {
           tone: directTone,
           dashed: !directEligible,
           flowEligible: directEligible,
+          traffic: aggregateCorridorPathTraffic(eligibleRelayDirectInRoutes, routeTrafficById, { rejectIpv4Split: true }),
           arrowEnd: false,
           entryIds: [entryId],
           hubId: relayId,
@@ -3322,7 +3730,7 @@ export function buildCorridorTopologyLayout(params: {
         y: dStartY,
         width: 292,
         height: directOnlyGroupH,
-        label: "仅直出本机（无三跳中转）",
+        label: "直连本机",
         tone: "direct",
       });
 
@@ -3343,6 +3751,7 @@ export function buildCorridorTopologyLayout(params: {
         entryCards.push({
           key: `${relayId}:de:${entryId}`,
           entryId,
+          hostId: hostIdOf(entryId),
           name: nodeName(entryId),
           x: ENTRY_X,
           y,
@@ -3357,6 +3766,8 @@ export function buildCorridorTopologyLayout(params: {
           routeIds: dList.map((e) => e.route.id),
         });
 
+        const eligibleDirectOnlyRoutes = dList.filter(isDirectEdgeFlowEligible).map((e) => e.route);
+        recordPathEligibleRoutes(eligibleDirectOnlyRoutes);
         paths.push({
           id: `corridor-relay-direct-only-${relayId}-${entryId}`,
           d: corridorCubic(ENTRY_X + ENTRY_W, cy, HUB_X, hubBottomPortY, 0.5),
@@ -3364,6 +3775,7 @@ export function buildCorridorTopologyLayout(params: {
           tone,
           dashed: !directEligible,
           flowEligible: directEligible,
+          traffic: aggregateCorridorPathTraffic(eligibleDirectOnlyRoutes, routeTrafficById, { rejectIpv4Split: true }),
           arrowEnd: true,
           entryIds: [entryId],
           hubId: relayId,
@@ -3387,15 +3799,16 @@ export function buildCorridorTopologyLayout(params: {
       exitCards.push({
         key: `${relayId}:self-direct`,
         landingId: relayId,
-        name: "本机直出（同左侧中转主机）",
+        hostId: hostIdOf(relayId),
+        name: nodeName(relayId),
         sameHostDirectOut: true,
         x: EXIT_X,
         y: exitY,
         width: EXIT_W,
         height: DIRECT_OUT_H,
-        badgeText: `直连出口 · ${hubDirectRouteCount} 条`,
+        badgeText: `直出 · ${hubDirectRouteCount} 条`,
         subtitle: formatCorridorLatencyRange(directToHubEdges),
-        metaText: "同主机直接出站 · 不额外计主机",
+        metaText: "同节点直出",
         ready: relayReady,
         suspended: relaySuspended,
         blocked: false,
@@ -3404,6 +3817,8 @@ export function buildCorridorTopologyLayout(params: {
         routeIds: [...new Set(directToHubEdges.map((e) => e.route.id))],
       });
 
+      const eligibleSelfOutRoutes = directToHubEdges.filter(isDirectEdgeFlowEligible).map((e) => e.route);
+      recordPathEligibleRoutes(eligibleSelfOutRoutes);
       paths.push({
         id: `corridor-relay-self-out-${relayId}`,
         d: corridorCubic(HUB_X + HUB_W, hubOutY, EXIT_X - 4, cy, 0.45),
@@ -3411,6 +3826,7 @@ export function buildCorridorTopologyLayout(params: {
         tone: dTone,
         dashed: !directEligible,
         flowEligible: directEligible,
+        traffic: aggregateCorridorPathTraffic(eligibleSelfOutRoutes, routeTrafficById, { rejectIpv4Split: true }),
         arrowEnd: true,
         entryIds: directEntries,
         hubId: relayId,
@@ -3447,6 +3863,7 @@ export function buildCorridorTopologyLayout(params: {
       exitCards.push({
         key: `${relayId}:l:${landingId}`,
         landingId,
+        hostId: hostIdOf(landingId),
         name: nodeName(landingId),
         sameHostDirectOut: false,
         x: EXIT_X,
@@ -3454,11 +3871,9 @@ export function buildCorridorTopologyLayout(params: {
         width: EXIT_W,
         height: EXIT_H,
         badgeText: "固定出口",
-        secondaryBadge: dualEntryId ? "同主机双角色 ↘ 入口" : `${list.length} 条固定中转`,
-        secondaryBadgeTone: dualEntryId ? "dual" : tone,
-        subtitle: dualEntryId
-          ? `${list.length} 条经固定中转 · 同主机兼任下方入口`
-          : `来自 ${branchEntries.length} 个入口 · 经固定中转`,
+        secondaryBadge: `${list.length} 条固定中转`,
+        secondaryBadgeTone: tone,
+        subtitle: `来自 ${branchEntries.length} 个入口 · 经固定中转`,
         metaText: ready ? (allDisabled ? "线路已停用" : "● 节点就绪 · 已配置启用") : suspended ? "节点临时暂停" : "节点未就绪",
         ready,
         suspended,
@@ -3468,6 +3883,8 @@ export function buildCorridorTopologyLayout(params: {
         routeIds: [...new Set(list.map((e) => e.route.id))],
       });
 
+      const eligibleRelayOutRoutes = list.filter(isLegacyEdgeFlowEligible).map((e) => e.route);
+      recordPathEligibleRoutes(eligibleRelayOutRoutes);
       paths.push({
         id: `corridor-relay-out-${relayId}-${landingId}`,
         d: corridorCubic(HUB_X + HUB_W, hubOutY, EXIT_X - 4, cy, 0.45),
@@ -3475,6 +3892,7 @@ export function buildCorridorTopologyLayout(params: {
         tone,
         dashed: !eligible,
         flowEligible: eligible,
+        traffic: aggregateCorridorPathTraffic(eligibleRelayOutRoutes, routeTrafficById, { rejectIpv4Split: true }),
         arrowEnd: true,
         entryIds: branchEntries,
         hubId: relayId,
@@ -3566,6 +3984,7 @@ export function buildCorridorTopologyLayout(params: {
       entryCards.push({
         key: `direct:${landingId}:e:${entryId}`,
         entryId,
+        hostId: hostIdOf(entryId),
         name: nodeName(entryId),
         x: ENTRY_X,
         y,
@@ -3589,6 +4008,8 @@ export function buildCorridorTopologyLayout(params: {
       });
 
       const d = `M ${ENTRY_X + ENTRY_W} ${cy} C 435 ${cy}, 490 ${exitMidY}, ${DIRECT_MID_X} ${exitMidY} C 805 ${exitMidY}, 895 ${exitMidY}, ${EXIT_X - 4} ${exitMidY}`;
+      const eligibleDirectRoutes = list.filter(isDirectEdgeFlowEligible).map((e) => e.route);
+      recordPathEligibleRoutes(eligibleDirectRoutes);
       paths.push({
         id: `corridor-direct-${landingId}-${entryId}`,
         d,
@@ -3596,6 +4017,7 @@ export function buildCorridorTopologyLayout(params: {
         tone,
         dashed: !eligible,
         flowEligible: eligible,
+        traffic: aggregateCorridorPathTraffic(eligibleDirectRoutes, routeTrafficById, { rejectIpv4Split: true }),
         arrowEnd: idx === midIdx,
         entryIds: [entryId],
         landingIds: [landingId],
@@ -3609,15 +4031,16 @@ export function buildCorridorTopologyLayout(params: {
       {
         key: `direct:${landingId}:exit`,
         landingId,
+        hostId: hostIdOf(landingId),
         name: nodeName(landingId),
         sameHostDirectOut: false,
         x: EXIT_X,
         y: exitY,
         width: EXIT_W,
         height: EXIT_H,
-        badgeText: "直连固定出口",
-        secondaryBadge: dualEntryId ? "同主机双角色 ↘ 入口" : `${uniqueRouteCount} 条直连`,
-        secondaryBadgeTone: dualEntryId ? "dual" : corridorTone,
+        badgeText: "直连",
+        secondaryBadge: `${uniqueRouteCount} 条直连`,
+        secondaryBadgeTone: corridorTone,
         subtitle: formatCorridorLatencyRange(edges),
         metaText: ready
           ? verifiedEnabledCount === edges.length
@@ -3642,14 +4065,14 @@ export function buildCorridorTopologyLayout(params: {
       y: cursorY,
       width: CORRIDOR_W,
       height: corridorH,
-      title: `直连走廊 · ${nodeName(landingId)}`,
-      subtitle: `${entryIds.length} 个入口直达固定出口 ${nodeName(landingId)}（无中转 · ${uniqueRouteCount} 条）`,
+      title: `直连 · ${nodeName(landingId)}`,
+      subtitle: `${entryIds.length} 个入口 → ${nodeName(landingId)}（${uniqueRouteCount} 条）`,
       brackets: [],
       entries: entryCards,
       directBadge: {
         x: DIRECT_MID_X,
         y: exitMidY,
-        text: `直连转发 · 无中转（${uniqueRouteCount} 条）`,
+        text: `直连（${uniqueRouteCount} 条）`,
         tone: corridorTone,
       },
       exits: exitCards,
@@ -3658,7 +4081,71 @@ export function buildCorridorTopologyLayout(params: {
     cursorY += corridorH + 16;
   }
 
-  // Quiet bottom docks for runtimes with 0 forwarding paths
+  // Pure presentation pass: keep one primary full host card per physical hostId;
+  // mark every additional geometric occurrence of the same physical host as a compact reference.
+  const primaryHostIds = new Set<string>();
+  for (const corridor of corridors) {
+    if (corridor.hub?.kind === "fixed-relay" && corridor.hub.hostId) {
+      primaryHostIds.add(corridor.hub.hostId);
+    }
+  }
+  for (const corridor of corridors) {
+    for (const ex of corridor.exits) {
+      if (ex.sameHostDirectOut || primaryHostIds.has(ex.hostId)) {
+        ex.isHostRef = true;
+      } else {
+        primaryHostIds.add(ex.hostId);
+        ex.isHostRef = false;
+      }
+    }
+  }
+  for (const corridor of corridors) {
+    for (const entry of corridor.entries) {
+      if (primaryHostIds.has(entry.hostId)) {
+        entry.isHostRef = true;
+      } else {
+        primaryHostIds.add(entry.hostId);
+        entry.isHostRef = false;
+      }
+    }
+  }
+
+  // Unified physical hosts participating vs idle (deduplicated strictly by verified hostId)
+  const activeHostIds = new Set<string>();
+  for (const entryId of activeEntryIds) activeHostIds.add(hostIdOf(entryId));
+  for (const landingId of activeLandingIds) activeHostIds.add(hostIdOf(landingId));
+
+  const idleHosts: CorridorIdleHost[] = hostGroups
+    .filter((group) => !activeHostIds.has(group.id))
+    .map((group) => {
+      const hostStatus = summarizePhysicalHost(group.runtimes, inventory.availability, now);
+      const statusLabel =
+        hostStatus.kind === "ready"
+          ? "节点就绪"
+          : hostStatus.kind === "paused"
+            ? "已停用"
+            : hostStatus.kind === "partial"
+              ? hostStatus.label
+              : "未就绪";
+      const primaryKind: "entry" | "landing" = group.landingRuntime ? "landing" : "entry";
+      const primaryId = group.landingRuntime?.id ?? group.entryRuntime?.id ?? group.runtimes[0]?.id ?? group.id;
+      return {
+        hostId: group.id,
+        primaryKind,
+        primaryId,
+        entryId: group.entryRuntime?.id,
+        landingId: group.landingRuntime?.id,
+        name: nodeName(group.id),
+        ready: hostStatus.kind === "ready",
+        suspended: hostStatus.kind === "paused",
+        statusLabel,
+        statusTone: hostStatus.tone,
+        poolCapable: Boolean(group.landingRuntime?.relayPoolCapable),
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  // Quiet bottom docks for runtimes with 0 forwarding paths (retained for internal model metadata)
   const entryRuntimes = inventory.runtimes.filter((rt) => rt.role === "entry");
   const landingRuntimes = inventory.runtimes.filter((rt) => rt.role === "landing");
 
@@ -3685,11 +4172,32 @@ export function buildCorridorTopologyLayout(params: {
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
+  const activePathCount = corridors.reduce(
+    (acc, corridor) => acc + corridor.paths.filter((p) => p.traffic.state === "active").length,
+    0,
+  );
+  const aggregatedAll = aggregateCorridorPathTraffic([...attributableRoutesAll.values()], routeTrafficById, {
+    rejectIpv4Split: false,
+  });
+  const trafficSummary: CorridorTopologyTrafficSummary = {
+    state:
+      attributableRoutesAll.size === 0 && unattributableRouteIdsAll.size > 0
+        ? "unattributable"
+        : aggregatedAll.state,
+    activePathCount,
+    uploadBytesPerSec: aggregatedAll.uploadBytesPerSec,
+    downloadBytesPerSec: aggregatedAll.downloadBytesPerSec,
+    sampledAt: aggregatedAll.sampledAt,
+    unattributableRouteCount: unattributableRouteIdsAll.size,
+  };
+
   return {
     width: SVG_WIDTH,
     height: Math.max(180, cursorY),
     summary: {
-      uniqueHostCount: hostRoles.size,
+      uniqueHostCount: hostGroups.length,
+      activeHostCount: hostGroups.length - idleHosts.length,
+      idleHostCount: idleHosts.length,
       runtimeRoleCount: entryRuntimes.length + landingRuntimes.length,
       entryRoleCount: entryRuntimes.length,
       landingRoleCount: landingRuntimes.length,
@@ -3704,8 +4212,10 @@ export function buildCorridorTopologyLayout(params: {
       nativeOnlyEntryCount: nativeOnlyEntries.length,
       activeLandingCount: activeLandingIds.size,
       standbyLandingCount: standbyLandings.length,
+      traffic: trafficSummary,
     },
     corridors,
+    idleHosts,
     nativeOnlyEntries,
     standbyLandings,
     topologyModel,

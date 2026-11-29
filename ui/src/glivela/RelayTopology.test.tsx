@@ -3,7 +3,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Inventory, Route } from "./control-types";
-import type { RouteLatency } from "./RouteLatency";
+import { latencyKey, type RouteLatency } from "./RouteLatency";
+import type { RouteLiveTraffic } from "./relay-pool-model";
 import { RelayTopology } from "./RelayTopology";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -15,14 +16,14 @@ function buildSyntheticCorridorInventory(): Inventory {
     return {
       id,
       nodeId: isDual ? "syn-l-sg" : id,
-      name: isDual ? "合成双角色主机 SG" : `合成入口 ${idx + 1}`,
+      name: isDual ? "合成共享主机 SG" : `合成入口 ${idx + 1}`,
     };
   });
   const landingSpecs = [
     { id: "syn-l-hk", name: "合成香港中转枢纽" },
     { id: "syn-l-la", name: "合成美西直连 A" },
     { id: "syn-l-sv", name: "合成美西直连 B" },
-    { id: "syn-l-sg", name: "合成双角色主机 SG" },
+    { id: "syn-l-sg", name: "合成共享主机 SG" },
     { id: "syn-l-tw", name: "合成台北出口" },
     { id: "syn-l-jp", name: "合成东京出口" },
     { id: "syn-l-sb1", name: "合成备选落地 1" },
@@ -187,7 +188,7 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders 29-host/30-role/34-route corridors with zero cutover UI, separates same-host direct-out from fixed-relay focus, and cross-highlights dual-role host", async () => {
+  it("renders 29 physical hosts with zero role/cutover clutter, renders compact same-host direct-out ref, separates direct-out from relay focus, and deduplicates idle hosts", async () => {
     const now = Date.parse("2026-11-29T00:00:00Z");
     const inv = buildSyntheticCorridorInventory();
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
@@ -205,10 +206,17 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
       );
     });
 
-    // Accurate host/role/route KPI counts and ZERO legacy-cutover / unbound-pool elements
-    expect(div.textContent).toContain("29 台主机 / 30 个角色");
+    // Accurate physical-host KPI counts, simplified direct wording, and ZERO role/dual-role/cutover/sim clutter
+    expect(div.textContent).toContain("29 台主机");
+    expect(div.textContent).toContain("22 台已连线 · 7 台未连线");
     expect(div.textContent).toContain("16 条直连");
     expect(div.textContent).toContain("18 条固定中转");
+    expect(div.textContent).not.toContain("个角色");
+    expect(div.textContent).not.toContain("双角色");
+    expect(div.textContent).not.toContain("直连转发");
+    expect(div.textContent).not.toContain("无中转");
+    expect(div.textContent).not.toContain("不经三跳中转");
+    expect(div.textContent).not.toContain("模拟流量");
     expect(div.textContent).not.toContain("待切换");
     expect(div.textContent).not.toContain("待迁移");
     expect(div.textContent).not.toContain("规划未绑定池");
@@ -216,11 +224,15 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     // Zero drag handles when no active bound pools exist on canvas
     expect(div.querySelectorAll("[data-drag-handle]")).toHaveLength(0);
 
-    // Selecting right-side "本机直出" (landing syn-l-hk) highlights ONLY direct-out paths, NOT fixed-relay transit paths!
+    // Right-side direct-out on HK is a compact same-node reference with consistent host name,
+    // and selecting it highlights ONLY direct-out paths, NOT fixed-relay transit paths!
     const selfDirectCard = div.querySelector(
       '[data-node-kind="landing"][data-node-id="syn-l-hk"][data-same-host-direct="true"]',
     ) as SVGGElement;
     expect(selfDirectCard).not.toBeNull();
+    expect(selfDirectCard.getAttribute("data-host-id")).toBe("syn-l-hk");
+    expect(selfDirectCard.getAttribute("data-host-ref")).toBe("true");
+    expect(selfDirectCard.textContent).toContain("合成香港中转枢纽");
     await act(async () => selfDirectCard.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     expect(
       div.querySelector('[data-path-id="corridor-relay-self-out-syn-l-hk"]')?.getAttribute("data-dimmed"),
@@ -240,11 +252,75 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     ).toBeNull();
     expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定中转枢纽：合成香港中转枢纽");
 
-    // Selecting dual-role exit SG cross-highlights its partner entry dock chip (syn-e19)
-    const dualExit = div.querySelector('[data-node-kind="landing"][data-node-id="syn-l-sg"]') as SVGGElement;
-    await act(async () => dualExit.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    const dualEntryDock = div.querySelector('.gl-corridor-dock-chip[data-node-id="syn-e19"]');
-    expect(dualEntryDock?.getAttribute("data-selected")).toBe("true");
+    // Physical host SG is active in the corridor and is NOT duplicated as an idle bottom-dock chip
+    const idleDockChips = div.querySelectorAll(".gl-corridor-dock-chip");
+    expect(idleDockChips).toHaveLength(7);
+    expect(div.querySelector('.gl-corridor-dock-chip[data-host-id="syn-l-sg"]')).toBeNull();
+    expect(div.querySelector('.gl-corridor-dock-chip[data-node-id="syn-e19"]')).toBeNull();
+  });
+
+  it("renders one primary card and one compact interactive same-node reference when the same physical host acts as both entry and exit across corridors", async () => {
+    const now = Date.parse("2026-11-29T00:00:00Z");
+    const inv: Inventory = {
+      state: "owned",
+      accounts: [{ account: { id: "a1", displayName: "A1", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } }, usage: [], schedule: { nextResetAt: "" }, traffic: {} }],
+      endpoints: [{ id: "ep-sg", entryId: "e-sg", nodeId: "host-sg", name: "新加坡主机", retired: false }],
+      nodes: [
+        { id: "e-in", name: "上海入口" },
+        { id: "host-sg", name: "新加坡主机" },
+        { id: "l-jp", name: "东京出口" },
+      ],
+      runtimes: [
+        { id: "e-in", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "e-sg", hostId: "host-sg", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "l-sg", hostId: "host-sg", role: "landing", certificateId: "a".repeat(64), revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "l-jp", role: "landing", certificateId: "b".repeat(64), revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+      ],
+      relayPools: [],
+      routes: [
+        { id: "rt-to-sg", accountId: "a1", entryId: "e-in", egressId: "l-sg", port: 1080, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-from-sg", accountId: "a1", entryId: "e-sg", egressId: "l-jp", port: 1080, enabled: true, hideNative: false, state: "verified" },
+      ],
+    };
+    const names = new Map([
+      ["e-in", "上海入口"],
+      ["host-sg", "新加坡主机"],
+      ["l-jp", "东京出口"],
+    ]);
+    const regions = new Map([["host-sg", "SG"]]);
+
+    await act(async () => {
+      root.render(
+        <RelayTopology
+          inventory={inv}
+          names={names}
+          regions={regions}
+          latencies={new Map()}
+          now={now}
+          latencyFailed={false}
+          active
+        />,
+      );
+    });
+
+    expect(div.textContent).toContain("3 台主机");
+    const primaryCards = div.querySelectorAll('.gl-corridor-node[data-host-id="host-sg"]:not([data-host-ref="true"])');
+    const refCards = div.querySelectorAll('.gl-corridor-node[data-host-id="host-sg"][data-host-ref="true"]');
+    expect(primaryCards).toHaveLength(1);
+    expect(refCards).toHaveLength(1);
+    expect(primaryCards[0].textContent).toContain("🇸🇬 新加坡主机");
+    expect(refCards[0].textContent).toContain("🇸🇬 新加坡主机");
+    expect(refCards[0].textContent).toContain("同节点");
+
+    // Clicking the compact entry reference cross-highlights the primary exit card and shows all routes on that physical host
+    await act(async () => refCards[0].dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(primaryCards[0].getAttribute("data-selected")).toBe("true");
+    expect(refCards[0].getAttribute("data-selected")).toBe("true");
+    expect(div.querySelector('[data-path-id="corridor-direct-l-sg-e-in"]')?.getAttribute("data-dimmed")).toBeNull();
+    expect(div.querySelector('[data-path-id="corridor-direct-l-jp-e-sg"]')?.getAttribute("data-dimmed")).toBeNull();
+    const focusText = div.querySelector(".gl-topology-focus-card")?.textContent ?? "";
+    expect(focusText).toContain("🇸🇬 新加坡主机");
+    expect(focusText).toContain("直连线路（2 条）");
   });
 
   it("handles Overview legacy-relay:<id> focusRequest accurately and falls back to h2 when target is missing", async () => {
@@ -291,9 +367,13 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     expect(document.activeElement?.tagName).toBe("H2");
   });
 
-  it("keeps simulated traffic stopped by default, skips blocked/unverified paths, respects prefers-reduced-motion, and stops rAF when inactive or hidden", async () => {
+  it("moves real upload/download particles in opposite directions along active paths, renders none on idle/blocked/unverified paths, and honors pause, inactive, hidden, and prefers-reduced-motion", async () => {
     const now = Date.parse("2026-11-29T00:00:00Z");
-    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 42);
+    const queuedFrames: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback) => {
+      queuedFrames.push(cb);
+      return queuedFrames.length;
+    });
     const cafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
 
     const inv: Inventory = {
@@ -321,44 +401,131 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     };
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
 
-    // Default stopped: 0 rAF calls on mount, verified direct path has particles, blocked & unverified paths have ZERO particles
+    // 1. Idle traffic -> ZERO particles and ZERO rAF calls
+    const idleTraffic = new Map<string, RouteLiveTraffic>([
+      ["r-ok", { state: "idle", uploadBytesPerSec: 0, downloadBytesPerSec: 0, sampledAt: new Date(now).toISOString(), windowMs: 15_000 }],
+    ]);
     await act(async () => {
-      root.render(<RelayTopology inventory={inv} names={names} latencies={new Map()} now={now} latencyFailed={false} active />);
+      root.render(
+        <RelayTopology
+          inventory={inv}
+          names={names}
+          latencies={new Map()}
+          now={now}
+          latencyFailed={false}
+          routeTraffic={idleTraffic}
+          active
+        />,
+      );
     });
-    const toggleBtn = div.querySelector(".gl-corridor-sim-btn") as HTMLButtonElement;
-    expect(toggleBtn).not.toBeNull();
-    expect(toggleBtn.textContent).toContain("播放模拟流量");
-    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(div.querySelector(".gl-corridor-pill")?.textContent).toContain("当前空闲");
+    expect(div.querySelectorAll(".gl-topo-flow-particle")).toHaveLength(0);
     expect(rafSpy).not.toHaveBeenCalled();
 
-    expect(div.querySelectorAll('.gl-topo-sim-particle[data-path-id="corridor-direct-l-ok-e-ok"]').length).toBeGreaterThan(0);
-    expect(div.querySelector('.gl-topo-sim-particle[data-path-id="corridor-direct-l-unv-e-ok"]')).toBeNull();
+    // 2. Fresh positive upload & download -> ONLY verified attributable path gets directional particles, and rAF advances cx in opposite directions
+    const activeTraffic = new Map<string, RouteLiveTraffic>([
+      ["r-ok", { state: "active", uploadBytesPerSec: 4096, downloadBytesPerSec: 16384, sampledAt: new Date(now).toISOString(), windowMs: 15_000 }],
+      ["r-unv", { state: "active", uploadBytesPerSec: 1024, downloadBytesPerSec: 1024, sampledAt: new Date(now).toISOString(), windowMs: 15_000 }],
+      ["r-blocked", { state: "active", uploadBytesPerSec: 1024, downloadBytesPerSec: 1024, sampledAt: new Date(now).toISOString(), windowMs: 15_000 }],
+    ]);
+    await act(async () => {
+      root.render(
+        <RelayTopology
+          inventory={inv}
+          names={names}
+          latencies={new Map()}
+          now={now}
+          latencyFailed={false}
+          routeTraffic={activeTraffic}
+          active
+        />,
+      );
+    });
+    expect(div.querySelector(".gl-corridor-pill")?.textContent).toContain("已采样上下行");
+    const uploadDot = div.querySelector('.gl-topo-flow-particle[data-path-id="corridor-direct-l-ok-e-ok"][data-flow-direction="upload"] .gl-flow-dot-head') as SVGCircleElement;
+    const downloadDot = div.querySelector('.gl-topo-flow-particle[data-path-id="corridor-direct-l-ok-e-ok"][data-flow-direction="download"] .gl-flow-dot-head') as SVGCircleElement;
+    expect(uploadDot).not.toBeNull();
+    expect(downloadDot).not.toBeNull();
+    expect(div.querySelector('.gl-topo-flow-particle[data-path-id="corridor-direct-l-unv-e-ok"]')).toBeNull();
     expect(div.querySelector('[data-path-id="corridor-pool-in-pool-empty-e-ok"]')?.getAttribute("data-blocked")).toBe("true");
-    expect(div.querySelector('.gl-topo-sim-particle[data-path-id="corridor-pool-in-pool-empty-e-ok"]')).toBeNull();
+    expect(div.querySelector('.gl-topo-flow-particle[data-path-id="corridor-pool-in-pool-empty-e-ok"]')).toBeNull();
+    expect(rafSpy).toHaveBeenCalled();
 
-    // Clicking play starts rAF; switching active=false cancels rAF immediately
+    // Attach SVG path length geometry via Object.defineProperties to avoid DOMPoint return-type mismatches in jsdom
+    const okPathEl = div.querySelector('path[data-path-id="corridor-direct-l-ok-e-ok"]') as SVGPathElement | null;
+    expect(okPathEl).not.toBeNull();
+    Object.defineProperties(okPathEl!, {
+      getTotalLength: { configurable: true, value: () => 600 },
+      getPointAtLength: { configurable: true, value: (len: number) => ({ x: 340 + len, y: 120 }) },
+    });
+
+    const runNextFrame = (ts: number) => {
+      const cb = queuedFrames.shift();
+      expect(cb).toBeDefined();
+      cb!(ts);
+    };
+    runNextFrame(1000);
+    runNextFrame(1050);
+    const upX1 = Number(uploadDot.getAttribute("cx"));
+    const downX1 = Number(downloadDot.getAttribute("cx"));
+    runNextFrame(1100);
+    const upX2 = Number(uploadDot.getAttribute("cx"));
+    const downX2 = Number(downloadDot.getAttribute("cx"));
+    expect(upX2).toBeGreaterThan(upX1);
+    expect(downX2).toBeLessThan(downX1);
+
+    // 3. Pause button cancels rAF and toggles aria-pressed; resuming restarts rAF
+    const toggleBtn = div.querySelector(".gl-corridor-flow-btn") as HTMLButtonElement;
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+    cafSpy.mockClear();
     await act(async () => toggleBtn.click());
-    expect(toggleBtn.textContent).toContain("暂停模拟流量");
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(toggleBtn.textContent).toContain("恢复实时动效");
+    expect(cafSpy).toHaveBeenCalled();
+
+    rafSpy.mockClear();
+    await act(async () => toggleBtn.click());
     expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
     expect(rafSpy).toHaveBeenCalled();
 
-    await act(async () => {
-      root.render(<RelayTopology inventory={inv} names={names} latencies={new Map()} now={now} latencyFailed={false} active={false} />);
-    });
-    expect(cafSpy).toHaveBeenCalledWith(42);
-
-    // Back active -> restarts rAF; document.hidden=true cancels rAF immediately
+    // 4. active=false cancels rAF; document.hidden=true cancels rAF
     cafSpy.mockClear();
     await act(async () => {
-      root.render(<RelayTopology inventory={inv} names={names} latencies={new Map()} now={now} latencyFailed={false} active />);
+      root.render(
+        <RelayTopology
+          inventory={inv}
+          names={names}
+          latencies={new Map()}
+          now={now}
+          latencyFailed={false}
+          routeTraffic={activeTraffic}
+          active={false}
+        />,
+      );
+    });
+    expect(cafSpy).toHaveBeenCalled();
+
+    cafSpy.mockClear();
+    await act(async () => {
+      root.render(
+        <RelayTopology
+          inventory={inv}
+          names={names}
+          latencies={new Map()}
+          now={now}
+          latencyFailed={false}
+          routeTraffic={activeTraffic}
+          active
+        />,
+      );
     });
     Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
     await act(async () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    expect(cafSpy).toHaveBeenCalledWith(42);
+    expect(cafSpy).toHaveBeenCalled();
 
-    // prefers-reduced-motion: reduce disables animation button and guarantees 0 rAF calls
+    // 5. prefers-reduced-motion: reduce disables toggle and guarantees 0 rAF calls
     await act(async () => root.unmount());
     rafSpy.mockClear();
     Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
@@ -371,15 +538,25 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
 
     root = createRoot(div);
     await act(async () => {
-      root.render(<RelayTopology inventory={inv} names={names} latencies={new Map()} now={now} latencyFailed={false} active />);
+      root.render(
+        <RelayTopology
+          inventory={inv}
+          names={names}
+          latencies={new Map()}
+          now={now}
+          latencyFailed={false}
+          routeTraffic={activeTraffic}
+          active
+        />,
+      );
     });
-    const reducedBtn = div.querySelector(".gl-corridor-sim-btn") as HTMLButtonElement;
+    const reducedBtn = div.querySelector(".gl-corridor-flow-btn") as HTMLButtonElement;
     expect(reducedBtn.disabled).toBe(true);
     expect(reducedBtn.getAttribute("aria-pressed")).toBe("false");
     expect(rafSpy).not.toHaveBeenCalled();
   });
 
-  it("highlights only branches actually admitting the selected pool member, renders mixed vs pure-blocked branches accurately, and keeps read-only simulation usable", async () => {
+  it("highlights only branches actually admitting the selected pool member, dims unsplit pool flow when inspecting a member, and keeps read-only flow toggle usable", async () => {
     const now = Date.parse("2026-11-29T00:00:00Z");
     const inv: Inventory = {
       state: "owned",
@@ -425,6 +602,10 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
       ],
     };
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+    const routeTraffic = new Map<string, RouteLiveTraffic>([
+      ["rt-a-ok", { state: "active", uploadBytesPerSec: 2048, downloadBytesPerSec: 0, sampledAt: new Date(now).toISOString(), windowMs: 15_000 }],
+      ["rt-blk", { state: "active", uploadBytesPerSec: 2048, downloadBytesPerSec: 0, sampledAt: new Date(now).toISOString(), windowMs: 15_000 }],
+    ]);
 
     await act(async () => {
       root.render(
@@ -434,6 +615,7 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
           latencies={new Map()}
           now={now}
           latencyFailed={false}
+          routeTraffic={routeTraffic}
           active
           disabled={true}
           onEditPool={vi.fn()}
@@ -442,31 +624,38 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
       );
     });
 
-    // Read-only mode hides drag handles while keeping simulated traffic button enabled
+    // Read-only mode hides drag handles while keeping live flow toggle enabled
     expect(div.querySelectorAll("[data-drag-handle]")).toHaveLength(0);
-    expect((div.querySelector(".gl-corridor-sim-btn") as HTMLButtonElement).disabled).toBe(false);
+    expect((div.querySelector(".gl-corridor-flow-btn") as HTMLButtonElement).disabled).toBe(false);
 
-    // Mixed branch (e-a -> l-a) renders pooled color + flow particles + "2 条 · 1 条受阻" (NOT red blocked);
+    // Mixed branch (e-a -> l-a) renders pooled color + active upload dot + "2 条 · 1 条受阻";
     // Pure blocked branch (e-blk -> l-blk) renders red blocked + ZERO flow particles.
     const mixedOut = div.querySelector('[data-path-id="corridor-pool-out-pool-shared-l-a"]');
     expect(mixedOut?.getAttribute("data-tone")).toBe("pooled");
     expect(mixedOut?.getAttribute("data-blocked")).toBeNull();
-    expect(div.querySelectorAll('.gl-topo-sim-particle[data-path-id="corridor-pool-out-pool-shared-l-a"]').length).toBeGreaterThan(0);
+    expect(div.querySelectorAll('.gl-topo-flow-particle[data-path-id="corridor-pool-out-pool-shared-l-a"]').length).toBe(1);
     expect(div.textContent).toContain("2 条 · 1 条受阻");
     expect(div.textContent).toContain("部分受阻");
 
     const pureBlockedOut = div.querySelector('[data-path-id="corridor-pool-out-pool-shared-l-blk"]');
     expect(pureBlockedOut?.getAttribute("data-blocked")).toBe("true");
     expect(pureBlockedOut?.getAttribute("data-flow-eligible")).toBe("false");
-    expect(div.querySelector('.gl-topo-sim-particle[data-path-id="corridor-pool-out-pool-shared-l-blk"]')).toBeNull();
+    expect(div.querySelector('.gl-topo-flow-particle[data-path-id="corridor-pool-out-pool-shared-l-blk"]')).toBeNull();
 
-    // Selecting member r-a highlights ONLY branch A (e-a / l-a) and dims branch B (e-b / l-b)
+    // Selecting member r-a highlights ONLY branch A (e-a / l-a), dims branch B (e-b / l-b),
+    // and marks aggregated pool particles as member-unsplit/dimmed without showing member rates
     const memberA = div.querySelector('.gl-topo-member-pill[aria-label*="中转甲"]') as SVGGElement;
     await act(async () => memberA.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     expect(div.querySelector('[data-path-id="corridor-pool-in-pool-shared-e-a"]')?.getAttribute("data-dimmed")).toBeNull();
     expect(div.querySelector('[data-path-id="corridor-pool-out-pool-shared-l-a"]')?.getAttribute("data-dimmed")).toBeNull();
     expect(div.querySelector('[data-path-id="corridor-pool-in-pool-shared-e-b"]')?.getAttribute("data-dimmed")).toBe("true");
     expect(div.querySelector('[data-path-id="corridor-pool-out-pool-shared-l-b"]')?.getAttribute("data-dimmed")).toBe("true");
+    const pooledDot = div.querySelector('.gl-topo-flow-particle[data-path-id="corridor-pool-out-pool-shared-l-a"]');
+    expect(pooledDot?.getAttribute("data-member-unsplit")).toBe("true");
+    expect(pooledDot?.getAttribute("data-dimmed")).toBe("true");
+    const memberCardText = div.querySelector(".gl-topology-focus-card")?.textContent ?? "";
+    expect(memberCardText).toContain("不代表单个中转成员的独立流量");
+    expect(memberCardText).not.toContain("2.0 KB/s");
 
     // Selecting un-admitted member r-none keeps pool hub + focus card visible while dimming ALL branches (0 highlighted paths)
     const memberIdle = div.querySelector('.gl-topo-member-pill[aria-label*="闲置中转丙"]') as SVGGElement;
@@ -476,5 +665,85 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     const allPaths = [...div.querySelectorAll(".gl-corridor-path")];
     expect(allPaths.length).toBeGreaterThan(0);
     expect(allPaths.every((p) => p.getAttribute("data-dimmed") === "true")).toBe(true);
+  });
+
+  it("shows deduplicated 10-round LatencyCell history in direct exit focus details and omits empty no-data latency blocks", async () => {
+    const now = Date.parse("2026-11-29T00:00:00Z");
+    const inv: Inventory = {
+      state: "owned",
+      accounts: [
+        { account: { id: "a1", displayName: "账户一", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } }, usage: [], schedule: { nextResetAt: "" }, traffic: {} },
+        { account: { id: "a2", displayName: "账户二", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } }, usage: [], schedule: { nextResetAt: "" }, traffic: {} },
+      ],
+      endpoints: [],
+      nodes: [
+        { id: "e-1", name: "上海入口" },
+        { id: "l-hist", name: "有历史出口" },
+        { id: "l-empty", name: "无采样出口" },
+      ],
+      runtimes: [
+        { id: "e-1", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "l-hist", certificateId: "a".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "l-empty", certificateId: "b".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+      ],
+      relayPools: [],
+      routes: [
+        { id: "rt-1", accountId: "a1", entryId: "e-1", egressId: "l-hist", port: 1080, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-2", accountId: "a2", entryId: "e-1", egressId: "l-hist", port: 1080, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-empty", accountId: "a1", entryId: "e-1", egressId: "l-empty", port: 1080, enabled: true, hideNative: false, state: "verified" },
+      ],
+    };
+    const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+    const history = Array.from({ length: 10 }, (_, idx) => ({
+      checkedAt: new Date(now - (10 - idx) * 60_000).toISOString(),
+      latencyMs: idx === 5 ? undefined : 24 + idx * 2,
+      samples: idx === 5 ? 0 : 3,
+    }));
+    const latKey = latencyKey("e-1", "l-hist", 1080);
+    const latencies = new Map<string, RouteLatency>([
+      [
+        latKey,
+        {
+          entryId: "e-1",
+          landingId: "l-hist",
+          port: 1080,
+          state: "ready",
+          latencyMs: 42,
+          checkedAt: new Date(now - 10_000).toISOString(),
+          samples: 3,
+          history,
+        },
+      ],
+    ]);
+
+    await act(async () => {
+      root.render(
+        <RelayTopology
+          inventory={inv}
+          names={names}
+          latencies={latencies}
+          now={now}
+          latencyFailed={false}
+          active
+        />,
+      );
+    });
+
+    // Clicking exit with shared exact probe path deduplicates 2 accounts into 1 LatencyCell with 10 rounds + failure bar
+    const histExit = div.querySelector('[data-node-kind="landing"][data-node-id="l-hist"]') as SVGGElement;
+    await act(async () => histExit.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    const trendRows = div.querySelectorAll(".gl-corridor-latency-trend-row");
+    expect(trendRows).toHaveLength(1);
+    expect(trendRows[0].getAttribute("data-probe-key")).toBe(latKey);
+    expect(trendRows[0].textContent).toContain("共用探测（2 条线路）");
+    expect(trendRows[0].querySelector(".gl-latency-summary")).not.toBeNull();
+    expect(trendRows[0].querySelectorAll('[aria-label="最近十轮 TCP 延迟，最旧到最新"] .gl-latency-cell')).toHaveLength(10);
+    expect(trendRows[0].querySelectorAll('[aria-label="最近十轮 TCP 建连失败率，最旧到最新"] .gl-latency-cell')).toHaveLength(10);
+    expect(trendRows[0].querySelector('[aria-label*="延迟 失败"]')).not.toBeNull();
+
+    // Clicking exit with no latency data renders ZERO latency trend block (no empty noise)
+    const emptyExit = div.querySelector('[data-node-kind="landing"][data-node-id="l-empty"]') as SVGGElement;
+    await act(async () => emptyExit.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(div.querySelector(".gl-corridor-latency-trends")).toBeNull();
   });
 });

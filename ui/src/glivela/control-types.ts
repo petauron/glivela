@@ -128,6 +128,14 @@ export type SocketCutoverView = {
   rolledBack?: boolean;
 };
 
+export type RouteTrafficSample = {
+  startedAt: string;
+  sampledAt: string;
+  revision?: string;
+  uploadBytes: string;
+  downloadBytes: string;
+};
+
 export type Route = {
   udp?: boolean;
   clientChainId?: string;
@@ -153,6 +161,7 @@ export type Route = {
   enabled: boolean;
   hideNative: boolean;
   state: string;
+  trafficSample?: RouteTrafficSample;
 };
 
 export type Runtime = {

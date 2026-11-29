@@ -16,8 +16,10 @@ import type {
 } from "./control-types";
 import {
   MAX_DRAIN_REASON_RUNES,
+  advanceRouteTrafficTracker,
   buildRelayPoolChangePayload,
   canStartSocketCutover,
+  createEmptyRouteTrafficTracker,
   cutoverConsumerKindLabel,
   cutoverPhaseLabel,
   effectiveEntryObservatory,
@@ -27,7 +29,9 @@ import {
   isValidDrainReason,
   isZeroTimestamp,
   normalizeRelayPoolMember,
+  resolveAllRouteTraffic,
   type InspectedCutoverState,
+  type RouteTrafficTrackerState,
   type TopologySelection,
 } from "./relay-pool-model";
 import { EntryObservatoryEditor, RelayPoolEditor } from "./RelayPoolForms";
@@ -122,6 +126,22 @@ export function RelayPoolWorkspace({
       refresh: latency.refresh ?? (async () => {}),
     }),
     [latency.busy, latency.error, latency.now, latency.refresh, latency.values],
+  );
+  const [routeTrafficTracker, setRouteTrafficTracker] = useState<RouteTrafficTrackerState>(() =>
+    advanceRouteTrafficTracker(createEmptyRouteTrafficTracker(), inventory.routes, latency.now),
+  );
+  const latestLatencyNowRef = useRef(latency.now);
+  useEffect(() => {
+    latestLatencyNowRef.current = latency.now;
+  }, [latency.now]);
+  useEffect(() => {
+    setRouteTrafficTracker((prev) =>
+      advanceRouteTrafficTracker(prev, inventory.routes, latestLatencyNowRef.current),
+    );
+  }, [inventory.routes]);
+  const routeTraffic = useMemo(
+    () => resolveAllRouteTraffic(routeTrafficTracker, inventory.routes, latency.now),
+    [routeTrafficTracker, inventory.routes, latency.now],
   );
   const [topologyFocus, setTopologyFocus] = useState<{ seq: number; selection: TopologySelection } | undefined>(undefined);
   const [subTab, setSubTab] = useState<SubTab>("pools");
@@ -487,6 +507,7 @@ export function RelayPoolWorkspace({
           latencies={latency.values}
           now={latency.now}
           latencyFailed={!!latency.error}
+          routeTraffic={routeTraffic}
           active={active && view === "topology"}
           disabled={effectiveDisabled}
           focusRequest={topologyFocus}
