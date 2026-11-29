@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/petauron/glivela/compare/v0.6.0...v0.7.0) (2026-11-29)
+
+
+### Features
+
+* **node:** support unified installation with on-demand roles ([ff36c66](https://github.com/petauron/glivela/commit/ff36c664617cd94906b32083e941c025915563e9))
+
 ## [0.6.0](https://github.com/petauron/glivela/compare/v0.5.0...v0.6.0) (2026-11-29)
 
 
