@@ -2602,13 +2602,13 @@ export type CorridorDualRoleHost = {
   name: string;
 };
 
-export type CorridorSubBracket = {
+export type CorridorEntryGroupBox = {
   x: number;
   y: number;
   width: number;
   height: number;
   label: string;
-  tone: "neutral" | "direct";
+  tone: "direct" | "relay" | "pooled";
 };
 
 export type CorridorEntryCard = {
@@ -2660,10 +2660,13 @@ export type CorridorHubCard = {
   statusText: string;
   statusTone: "good" | "warning" | "bad" | "muted";
   subtitle: string;
-  directCount: number;
   transitCount: number;
   blocked: boolean;
   observatoryText?: string;
+  pendingCutoverNote?: {
+    title: string;
+    detail: string;
+  };
   members: CorridorHubMemberRow[];
   routeIds: string[];
 };
@@ -2953,9 +2956,11 @@ export type CorridorPathEdge = {
   id: string;
   d: string;
   kind: "direct" | "relay" | "pooled";
+  segment?: "branch" | "trunk";
   tone: CorridorPathTone;
   dashed: boolean;
   flowEligible: boolean;
+  partial?: boolean;
   traffic: CorridorPathTraffic;
   arrowEnd: boolean;
   entryIds: string[];
@@ -2981,10 +2986,14 @@ export type CorridorBlock = {
   height: number;
   title: string;
   subtitle: string;
-  brackets: CorridorSubBracket[];
+  headerBadge?: {
+    text: string;
+    tone: CorridorPathTone;
+  };
+  entryGroup?: CorridorEntryGroupBox;
   entries: CorridorEntryCard[];
   hub?: CorridorHubCard;
-  directBadge?: { x: number; y: number; text: string; tone: CorridorPathTone };
+  directBadge?: { x: number; y: number; width?: number; text: string; tone: CorridorPathTone; partial?: boolean };
   exits: CorridorExitCard[];
   paths: CorridorPathEdge[];
 };
@@ -3314,25 +3323,54 @@ export function buildCorridorTopologyLayout(params: {
     twoHopByLandingId.set(edge.landingId, list);
   }
 
+  const directLandingsByHostId = new Map<string, string[]>();
+  for (const landingId of twoHopByLandingId.keys()) {
+    const hostId = hostIdOf(landingId);
+    const list = directLandingsByHostId.get(hostId) ?? [];
+    list.push(landingId);
+    directLandingsByHostId.set(hostId, list);
+  }
+  for (const list of directLandingsByHostId.values()) {
+    list.sort(
+      (a, b) =>
+        (twoHopByLandingId.get(b)?.length ?? 0) - (twoHopByLandingId.get(a)?.length ?? 0) ||
+        nodeName(a).localeCompare(nodeName(b)) ||
+        a.localeCompare(b),
+    );
+  }
+  const companionDirectRouteCount = (relayId: string): number =>
+    (directLandingsByHostId.get(hostIdOf(relayId)) ?? []).reduce(
+      (sum, lid) => sum + (twoHopByLandingId.get(lid)?.length ?? 0),
+      0,
+    );
+
   const fixedRelayIds = [...legacyByRelayId.keys()].sort((a, b) => {
-    const totalA = (legacyByRelayId.get(a)?.length ?? 0) + (twoHopByLandingId.get(a)?.length ?? 0);
-    const totalB = (legacyByRelayId.get(b)?.length ?? 0) + (twoHopByLandingId.get(b)?.length ?? 0);
-    return totalB - totalA || nodeName(a).localeCompare(nodeName(b));
+    const relayDiff = (legacyByRelayId.get(b)?.length ?? 0) - (legacyByRelayId.get(a)?.length ?? 0);
+    if (relayDiff !== 0) return relayDiff;
+    const directDiff = companionDirectRouteCount(b) - companionDirectRouteCount(a);
+    if (directDiff !== 0) return directDiff;
+    return nodeName(a).localeCompare(nodeName(b));
   });
-  const foldedDirectLandings = new Set<string>(fixedRelayIds);
+  const fixedRelayHostIds = new Set<string>(fixedRelayIds.map((id) => hostIdOf(id)));
+  const poolsById = new Map((inventory.relayPools ?? []).map((p) => [p.id, p]));
 
   const pureDirectLandingIds = [...twoHopByLandingId.keys()]
-    .filter((id) => !foldedDirectLandings.has(id))
+    .filter((id) => !fixedRelayHostIds.has(hostIdOf(id)))
     .sort(
       (a, b) =>
         (twoHopByLandingId.get(b)?.length ?? 0) - (twoHopByLandingId.get(a)?.length ?? 0) ||
         nodeName(a).localeCompare(nodeName(b)),
     );
+  const emittedDirectLandingIds = new Set<string>();
 
   // Geometry constants matching crisp B-draft proportions
   const SVG_WIDTH = 1360;
   const CORRIDOR_X = 20;
   const CORRIDOR_W = 1320;
+  const ENTRY_GROUP_X = 30;
+  const ENTRY_GROUP_W = 292;
+  const ENTRY_GROUP_HEADER_H = 34;
+  const ENTRY_GROUP_PAD_BOTTOM = 10;
   const ENTRY_X = 40;
   const ENTRY_W = 270;
   const HUB_X = 446;
@@ -3403,14 +3441,16 @@ export function buildCorridorTopologyLayout(params: {
     const MEMBER_GAP = 6;
     const memberCount = poolNode.pool.members.length;
     const hubH = Math.max(138, 108 + (memberCount > 0 ? memberCount * (MEMBER_ROW_H + MEMBER_GAP) + 8 : 30));
-    const entriesH = entryIds.length * ENTRY_H + Math.max(0, entryIds.length - 1) * ENTRY_GAP;
+    const entriesInnerH = entryIds.length * ENTRY_H + Math.max(0, entryIds.length - 1) * ENTRY_GAP;
+    const entryGroupH = ENTRY_GROUP_HEADER_H + entriesInnerH + ENTRY_GROUP_PAD_BOTTOM;
     const exitsH = exitIds.length * EXIT_H + Math.max(0, exitIds.length - 1) * EXIT_GAP;
-    const bodyH = Math.max(entriesH, hubH, exitsH);
+    const bodyH = Math.max(entryGroupH, hubH, exitsH);
     const corridorH = 46 + bodyH + 20;
     const bodyTop = cursorY + 42;
 
     const hubY = bodyTop + Math.round((bodyH - hubH) / 2);
-    const entriesTop = bodyTop + Math.round((bodyH - entriesH) / 2);
+    const entryGroupY = bodyTop + Math.round((bodyH - entryGroupH) / 2);
+    const entriesTop = entryGroupY + ENTRY_GROUP_HEADER_H;
     const exitsTop = bodyTop + Math.round((bodyH - exitsH) / 2);
 
     const memberRows: CorridorHubMemberRow[] = poolNode.pool.members.map((m, idx) => {
@@ -3461,7 +3501,6 @@ export function buildCorridorTopologyLayout(params: {
       statusText: `${poolNode.activeMemberCount}/${poolNode.pool.members.length} 成员可用`,
       statusTone: poolAllBlocked ? "bad" : blockedCount > 0 ? "warning" : poolNode.activeMemberCount > 0 ? "good" : "warning",
       subtitle: `${routes.length} 条已绑定池化线路${blockedCount > 0 && !poolAllBlocked ? `（${blockedCount} 条受阻）` : ""} · ${observatoryText}`,
-      directCount: 0,
       transitCount: routes.length,
       blocked: poolAllBlocked,
       observatoryText,
@@ -3650,7 +3689,14 @@ export function buildCorridorTopologyLayout(params: {
       height: corridorH,
       title: `中转池走廊 · ${poolNode.name}`,
       subtitle: `${entryIds.length} 个入口 → 经中转池「${poolNode.name}」转发至 ${exitIds.length} 个固定出口（${routes.length} 条）`,
-      brackets: [],
+      entryGroup: {
+        x: ENTRY_GROUP_X,
+        y: entryGroupY,
+        width: ENTRY_GROUP_W,
+        height: entryGroupH,
+        label: `经池入口 · ${entryIds.length} 台`,
+        tone: "pooled",
+      },
       entries: entryCards,
       hub,
       exits: exitCards,
@@ -3659,17 +3705,236 @@ export function buildCorridorTopologyLayout(params: {
     cursorY += corridorH + 16;
   }
 
-  // 2) Active Fixed-Relay Corridors (folding in direct routes terminating on the same relay host)
+  const pushDirectCorridor = (
+    landingId: string,
+    edges: readonly TopologyTwoHopEdge[],
+    options?: { sameHostRelayId?: string; sharedRelayEntryHostIds?: ReadonlySet<string> },
+  ) => {
+    if (edges.length === 0) return;
+    activeLandingIds.add(landingId);
+
+    const byEntry = new Map<string, TopologyTwoHopEdge[]>();
+    for (const e of edges) {
+      activeEntryIds.add(e.entryId);
+      const list = byEntry.get(e.entryId) ?? [];
+      list.push(e);
+      byEntry.set(e.entryId, list);
+    }
+    const sharedRelayEntryHostIds = options?.sharedRelayEntryHostIds;
+    const entryIds = [...byEntry.keys()].sort((a, b) => {
+      if (sharedRelayEntryHostIds) {
+        const aShared = sharedRelayEntryHostIds.has(hostIdOf(a)) ? 0 : 1;
+        const bShared = sharedRelayEntryHostIds.has(hostIdOf(b)) ? 0 : 1;
+        if (aShared !== bShared) return aShared - bShared;
+      }
+      return nodeName(a).localeCompare(nodeName(b));
+    });
+
+    const ENTRY_H = 40;
+    const ENTRY_GAP = 8;
+    const EXIT_H = 104;
+    const entriesInnerH = entryIds.length * ENTRY_H + Math.max(0, entryIds.length - 1) * ENTRY_GAP;
+    const entryGroupH = ENTRY_GROUP_HEADER_H + entriesInnerH + ENTRY_GROUP_PAD_BOTTOM;
+    const bodyH = Math.max(entryGroupH, EXIT_H + 12);
+    const corridorH = 44 + bodyH + 18;
+    const bodyTop = cursorY + 40;
+    const entryGroupY = bodyTop + Math.round((bodyH - entryGroupH) / 2);
+    const entriesTop = entryGroupY + ENTRY_GROUP_HEADER_H;
+    const exitY = bodyTop + Math.round((bodyH - EXIT_H) / 2);
+    const exitMidY = exitY + EXIT_H / 2;
+
+    const rt = runtimesById.get(landingId);
+    const suspended = isSuspended(landingId);
+    const ready = Boolean(rt?.runtimeReady) && !suspended;
+    const enabledEdges = edges.filter((e) => e.desiredEnabled);
+    const eligibleEdges = edges.filter(isDirectEdgeFlowEligible);
+    const anyEligible = eligibleEdges.length > 0;
+    const allDisabled = enabledEdges.length === 0;
+    const partialWarning = enabledEdges.length > 0 && anyEligible && eligibleEdges.length < enabledEdges.length;
+    const corridorTone: CorridorPathTone = allDisabled ? "muted" : anyEligible ? "direct" : "warning";
+    const uniqueRouteIds = [...new Set(edges.map((e) => e.route.id))];
+    const uniqueRouteCount = uniqueRouteIds.length;
+    const verifiedUniqueRouteCount = new Set(eligibleEdges.map((e) => e.route.id)).size;
+    const dualEntryId = dualEntryByLanding.get(landingId);
+    const sameHostDirectOut = Boolean(options?.sameHostRelayId);
+
+    const directBadgeText = partialWarning
+      ? `直连（${uniqueRouteCount} 条 · ${verifiedUniqueRouteCount} 可用）`
+      : `直连（${uniqueRouteCount} 条）`;
+    const directBadgeTone: CorridorPathTone = partialWarning ? "warning" : corridorTone;
+    const directBadgeW = Math.max(96, Math.ceil(estimateSvgTextWidth(directBadgeText, 11.5) + 26));
+    const mergeLeftX = Math.round(DIRECT_MID_X - directBadgeW / 2);
+    const mergeRightX = Math.round(DIRECT_MID_X + directBadgeW / 2);
+
+    const entryCards: CorridorEntryCard[] = [];
+    const paths: CorridorPathEdge[] = [];
+
+    entryIds.forEach((entryId, idx) => {
+      const list = byEntry.get(entryId) ?? [];
+      const ert = runtimesById.get(entryId);
+      const eSuspended = isSuspended(entryId);
+      const eReady = Boolean(ert?.runtimeReady) && !eSuspended;
+      const eligible = list.some(isDirectEdgeFlowEligible);
+      const eDisabled = list.every((e) => !e.desiredEnabled);
+      const tone: CorridorPathTone = eDisabled ? "muted" : eligible ? "direct" : "warning";
+      const latMs = list.find((e) => e.latencyMs != null)?.latencyMs;
+      const latStale = list.some((e) => e.latencyState === "stale");
+      const hasSplit = list.some((e) => e.isIpv4Split);
+      const hideNative = list.some((e) => e.route.hideNative);
+
+      const subParts: string[] = [];
+      if (list.length > 1) subParts.push(`${list.length} 条直连`);
+      if (hasSplit) subParts.push("IPv4 分流");
+      if (hideNative) subParts.push("隐藏直连");
+
+      const y = entriesTop + idx * (ENTRY_H + ENTRY_GAP);
+      const cy = y + ENTRY_H / 2;
+
+      entryCards.push({
+        key: `direct:${landingId}:e:${entryId}`,
+        entryId,
+        hostId: hostIdOf(entryId),
+        name: nodeName(entryId),
+        x: ENTRY_X,
+        y,
+        width: ENTRY_W,
+        height: ENTRY_H,
+        ready: eReady,
+        suspended: eSuspended,
+        sublabel: subParts.join(" · "),
+        rightLabel:
+          latMs != null
+            ? `${latStale ? "上次 " : ""}${formatCorridorMs(latMs)}`
+            : eDisabled
+              ? "已停用"
+              : !eligible
+                ? "待核验"
+                : undefined,
+        hideNative,
+        tone,
+        dualLandingId: dualLandingByEntry.get(entryId),
+        routeIds: [...new Set(list.map((e) => e.route.id))],
+      });
+
+      const eligibleDirectRoutes = list.filter(isDirectEdgeFlowEligible).map((e) => e.route);
+      recordPathEligibleRoutes(eligibleDirectRoutes);
+      paths.push({
+        id: `corridor-direct-${landingId}-${entryId}`,
+        d: corridorCubic(ENTRY_X + ENTRY_W, cy, mergeLeftX + 1, exitMidY, 0.48),
+        kind: "direct",
+        segment: "branch",
+        tone,
+        dashed: !eligible,
+        flowEligible: eligible,
+        traffic: aggregateCorridorPathTraffic(eligibleDirectRoutes, routeTrafficById, { rejectIpv4Split: true }),
+        arrowEnd: false,
+        entryIds: [entryId],
+        landingIds: [landingId],
+        routeIds: [...new Set(list.map((e) => e.route.id))],
+        dualHostMatched: Boolean(dualEntryId || dualLandingByEntry.has(entryId)),
+      });
+    });
+
+    // Exactly one merged right-side trunk + arrowhead entering the fixed direct landing card
+    const eligibleTrunkRoutes = eligibleEdges.map((e) => e.route);
+    recordPathEligibleRoutes(eligibleTrunkRoutes);
+    paths.push({
+      id: `corridor-direct-out-${landingId}`,
+      d: corridorCubic(mergeRightX - 1, exitMidY, EXIT_X - 4, exitMidY, 0.5),
+      kind: "direct",
+      segment: "trunk",
+      tone: corridorTone,
+      dashed: !anyEligible,
+      flowEligible: anyEligible,
+      partial: partialWarning || undefined,
+      traffic: aggregateCorridorPathTraffic(eligibleTrunkRoutes, routeTrafficById, { rejectIpv4Split: true }),
+      arrowEnd: true,
+      entryIds,
+      landingIds: [landingId],
+      routeIds: uniqueRouteIds,
+      dualHostMatched: Boolean(dualEntryId || entryIds.some((e) => dualLandingByEntry.has(e))),
+    });
+
+    const verifiedEnabledCount = eligibleEdges.length;
+    const exitCards: CorridorExitCard[] = [
+      {
+        key: `direct:${landingId}:exit`,
+        landingId,
+        hostId: hostIdOf(landingId),
+        name: nodeName(landingId),
+        sameHostDirectOut,
+        x: EXIT_X,
+        y: exitY,
+        width: EXIT_W,
+        height: EXIT_H,
+        badgeText: sameHostDirectOut ? "本机直出" : "直连",
+        secondaryBadge: partialWarning
+          ? `${uniqueRouteCount} 条 · ${verifiedUniqueRouteCount} 可用`
+          : `${uniqueRouteCount} 条直连`,
+        secondaryBadgeTone: partialWarning ? "warning" : corridorTone,
+        subtitle: formatCorridorLatencyRange(edges),
+        metaText: ready
+          ? verifiedEnabledCount === edges.length
+            ? sameHostDirectOut
+              ? `● 节点就绪 · 与中转枢纽同主机`
+              : `● 节点就绪 · 全部 ${uniqueRouteCount} 条已核验启用`
+            : `● 节点就绪 · ${verifiedEnabledCount}/${edges.length} 条可用`
+          : suspended
+            ? "节点临时暂停"
+            : "节点未就绪",
+        ready,
+        suspended,
+        blocked: false,
+        tone: corridorTone,
+        dualEntryId,
+        routeIds: uniqueRouteIds,
+      },
+    ];
+
+    corridors.push({
+      id: `corridor-direct-${landingId}`,
+      kind: "direct",
+      x: CORRIDOR_X,
+      y: cursorY,
+      width: CORRIDOR_W,
+      height: corridorH,
+      title: `直连 · ${nodeName(landingId)}`,
+      subtitle: `${entryIds.length} 个入口 → ${nodeName(landingId)}（${uniqueRouteCount} 条${sameHostDirectOut ? " · 同主机本机直出" : ""}）`,
+      entryGroup: {
+        x: ENTRY_GROUP_X,
+        y: entryGroupY,
+        width: ENTRY_GROUP_W,
+        height: entryGroupH,
+        label: sameHostDirectOut ? `直出入口 · ${entryIds.length} 台` : `直连入口 · ${entryIds.length} 台`,
+        tone: "direct",
+      },
+      entries: entryCards,
+      directBadge: {
+        x: DIRECT_MID_X,
+        y: exitMidY,
+        width: directBadgeW,
+        text: directBadgeText,
+        tone: directBadgeTone,
+        partial: partialWarning || undefined,
+      },
+      exits: exitCards,
+      paths,
+    });
+    cursorY += corridorH + 16;
+  };
+
+  // 2) Active Fixed-Relay Corridors (cleanly separated from any same-host direct-out corridor)
   for (const relayId of fixedRelayIds) {
     const relayEdges = legacyByRelayId.get(relayId) ?? [];
-    const directToHubEdges = twoHopByLandingId.get(relayId) ?? [];
     activeLandingIds.add(relayId);
 
     const relayByEntry = new Map<string, TopologyLegacyEdge[]>();
     const relayByExit = new Map<string, TopologyLegacyEdge[]>();
+    const uniqueRelayRoutesById = new Map<string, Route>();
     for (const e of relayEdges) {
       activeEntryIds.add(e.entryId);
       activeLandingIds.add(e.landingId);
+      if (!uniqueRelayRoutesById.has(e.route.id)) uniqueRelayRoutesById.set(e.route.id, e.route);
       const eg = relayByEntry.get(e.entryId) ?? [];
       eg.push(e);
       relayByEntry.set(e.entryId, eg);
@@ -3677,56 +3942,72 @@ export function buildCorridorTopologyLayout(params: {
       lg.push(e);
       relayByExit.set(e.landingId, lg);
     }
-    const directByEntry = new Map<string, TopologyTwoHopEdge[]>();
-    for (const e of directToHubEdges) {
-      activeEntryIds.add(e.entryId);
-      const eg = directByEntry.get(e.entryId) ?? [];
-      eg.push(e);
-      directByEntry.set(e.entryId, eg);
-    }
 
     const relayEntryIds = [...relayByEntry.keys()].sort((a, b) => nodeName(a).localeCompare(nodeName(b)));
-    const directOnlyEntryIds = [...directByEntry.keys()]
-      .filter((id) => !relayByEntry.has(id))
-      .sort((a, b) => nodeName(a).localeCompare(nodeName(b)));
     const exitIds = [...relayByExit.keys()].sort(
       (a, b) => (relayByExit.get(b)?.length ?? 0) - (relayByExit.get(a)?.length ?? 0) || nodeName(a).localeCompare(nodeName(b)),
     );
 
-    const hasDirectOut = directToHubEdges.length > 0;
+    const uniqueRelayRoutes = [...uniqueRelayRoutesById.values()];
+    const hubRelayRouteCount = uniqueRelayRoutes.length;
+    const pendingCutoverRoutes = uniqueRelayRoutes.filter((r) => Boolean(r.pendingLegacyCutover || r.pendingRelayPoolId));
+    const pendingPoolIds = [
+      ...new Set(uniqueRelayRoutes.map((r) => r.pendingRelayPoolId).filter((id): id is string => Boolean(id))),
+    ];
+    const pendingPools = pendingPoolIds
+      .map((id) => poolsById.get(id))
+      .filter((p): p is RelayPoolView => Boolean(p));
+    const pendingBoundCount = pendingPools.reduce((sum, p) => sum + (pooledByPoolId.get(p.id)?.length ?? 0), 0);
+
+    let headerBadge: CorridorBlock["headerBadge"];
+    let pendingCutoverNote: CorridorHubCard["pendingCutoverNote"];
+    if (pendingCutoverRoutes.length > 0) {
+      headerBadge = {
+        text:
+          pendingPools.length > 0
+            ? `${pendingCutoverRoutes.length} 条待切换 · 中转池当前 ${pendingBoundCount} 条接入`
+            : `${pendingCutoverRoutes.length} 条待切换`,
+        tone: "warning",
+      };
+      if (pendingPools.length === 1) {
+        const plannedPool = pendingPools[0];
+        const activeMembers = plannedPool.members.filter(
+          (m) => !m.drained && !m.nodeSuspended && m.runtimeReady,
+        ).length;
+        const boundCount = pooledByPoolId.get(plannedPool.id)?.length ?? 0;
+        pendingCutoverNote = {
+          title: `预置中转池 · ${plannedPool.name}`,
+          detail: `${activeMembers}/${plannedPool.members.length} 成员可用 · 当前 ${boundCount} 条接入（仍走固定中转）`,
+        };
+      } else if (pendingPools.length > 1) {
+        pendingCutoverNote = {
+          title: `已关联 ${pendingPools.length} 个预置中转池`,
+          detail: `${pendingCutoverRoutes.length} 条待切换 · 当前 ${pendingBoundCount} 条接入池化`,
+        };
+      } else {
+        pendingCutoverNote = {
+          title: `${pendingCutoverRoutes.length} 条固定中转待切换`,
+          detail: "当前仍按固定单中转运行，尚未接入中转池",
+        };
+      }
+    }
+
     const MULTI_H = 42;
     const MULTI_GAP = 10;
-    const DIRECT_ONLY_H = 38;
-    const DIRECT_ONLY_GAP = 8;
     const EXIT_H = 82;
     const EXIT_GAP = 16;
-    const DIRECT_OUT_H = 78;
-    const HUB_H = hasDirectOut ? 166 : 138;
+    const HUB_H = pendingCutoverNote ? 192 : 138;
 
-    const multiBracketPadTop = 28;
-    const multiBracketPadBottom = 12;
-    const multiGroupH =
-      multiBracketPadTop +
-      relayEntryIds.length * MULTI_H +
-      Math.max(0, relayEntryIds.length - 1) * MULTI_GAP +
-      multiBracketPadBottom;
+    const entriesInnerH = relayEntryIds.length * MULTI_H + Math.max(0, relayEntryIds.length - 1) * MULTI_GAP;
+    const entryGroupH = ENTRY_GROUP_HEADER_H + entriesInnerH + ENTRY_GROUP_PAD_BOTTOM;
+    const rightItemsH = exitIds.length * EXIT_H + Math.max(0, exitIds.length - 1) * EXIT_GAP;
 
-    const directOnlyGroupH =
-      directOnlyEntryIds.length > 0
-        ? 26 + directOnlyEntryIds.length * DIRECT_ONLY_H + Math.max(0, directOnlyEntryIds.length - 1) * DIRECT_ONLY_GAP + 12
-        : 0;
-    const leftTotalH = multiGroupH + (directOnlyGroupH > 0 ? 12 + directOnlyGroupH : 0);
-
-    const rightItemsH =
-      (hasDirectOut ? DIRECT_OUT_H + EXIT_GAP : 0) +
-      exitIds.length * EXIT_H +
-      Math.max(0, exitIds.length - 1) * EXIT_GAP;
-
-    const bodyH = Math.max(leftTotalH, HUB_H + 24, rightItemsH);
+    const bodyH = Math.max(entryGroupH, HUB_H + 20, rightItemsH);
     const corridorH = 44 + bodyH + 18;
     const bodyTop = cursorY + 40;
+    const entryGroupY = bodyTop + Math.round((bodyH - entryGroupH) / 2);
+    const entriesTop = entryGroupY + ENTRY_GROUP_HEADER_H;
 
-    const brackets: CorridorSubBracket[] = [];
     const entryCards: CorridorEntryCard[] = [];
     const exitCards: CorridorExitCard[] = [];
     const paths: CorridorPathEdge[] = [];
@@ -3734,24 +4015,7 @@ export function buildCorridorTopologyLayout(params: {
     const relayRt = runtimesById.get(relayId);
     const relaySuspended = isSuspended(relayId);
     const relayReady = Boolean(relayRt?.runtimeReady) && !relaySuspended;
-    const hubY = bodyTop + Math.max(12, Math.round((Math.min(multiGroupH, bodyH) - HUB_H) / 2));
-
-    // Bracket 1 around relay entries
-    const multiStartY = bodyTop;
-    const allMultiHaveDirect = relayEntryIds.length > 0 && relayEntryIds.every((id) => directByEntry.has(id));
-    brackets.push({
-      x: 30,
-      y: multiStartY,
-      width: 292,
-      height: multiGroupH,
-      label: allMultiHaveDirect
-        ? `${relayEntryIds.length} 个多路入口（兼走本机直出与经中转转发）`
-        : `${relayEntryIds.length} 个经固定中转入口`,
-      tone: "neutral",
-    });
-
-    const hubDirectRouteCount = new Set(directToHubEdges.map((e) => e.route.id)).size;
-    const hubRelayRouteCount = new Set(relayEdges.map((e) => e.route.id)).size;
+    const hubY = bodyTop + Math.round((bodyH - HUB_H) / 2);
 
     const hub: CorridorHubCard = {
       kind: "fixed-relay",
@@ -3763,45 +4027,35 @@ export function buildCorridorTopologyLayout(params: {
       y: hubY,
       width: HUB_W,
       height: HUB_H,
-      badgeText: hasDirectOut ? "当前运行 · 固定中转兼本机直出" : "当前运行 · 固定中转枢纽",
+      badgeText: "当前运行 · 固定中转枢纽",
       statusText: relayReady ? "● 节点就绪" : relaySuspended ? "节点暂停" : "节点未就绪",
       statusTone: relayReady ? "good" : relaySuspended ? "warning" : "muted",
-      subtitle: hasDirectOut
-        ? `同时承担直连出站（${hubDirectRouteCount} 条）与固定中转（${hubRelayRouteCount} 条）`
-        : `经固定单中转转发至 ${exitIds.length} 个固定出口（${hubRelayRouteCount} 条）`,
-      directCount: hubDirectRouteCount,
+      subtitle: `经固定单中转转发至 ${exitIds.length} 个固定出口（${hubRelayRouteCount} 条）`,
       transitCount: hubRelayRouteCount,
       blocked: false,
+      pendingCutoverNote,
       members: [],
-      routeIds: [...new Set([...relayEdges.map((e) => e.route.id), ...directToHubEdges.map((e) => e.route.id)])],
+      routeIds: uniqueRelayRoutes.map((r) => r.id),
     };
 
     relayEntryIds.forEach((entryId, idx) => {
       const rList = relayByEntry.get(entryId) ?? [];
-      const dList = directByEntry.get(entryId) ?? [];
       const rt = runtimesById.get(entryId);
       const suspended = isSuspended(entryId);
       const ready = Boolean(rt?.runtimeReady) && !suspended;
       const relayEligible = rList.some(isLegacyEdgeFlowEligible);
-      const directEligible = dList.some(isDirectEdgeFlowEligible);
       const relayDisabled = rList.every((e) => !e.desiredEnabled);
       const relayTone: CorridorPathTone = relayDisabled ? "muted" : relayEligible ? "relay" : "warning";
-      const directTone: CorridorPathTone = dList.every((e) => !e.desiredEnabled) ? "muted" : directEligible ? "direct" : "warning";
 
-      const y = multiStartY + multiBracketPadTop + idx * (MULTI_H + MULTI_GAP);
+      const y = entriesTop + idx * (MULTI_H + MULTI_GAP);
       const cy = y + MULTI_H / 2;
       const hubPortY =
         relayEntryIds.length === 1
           ? hubY + HUB_H / 2
-          : hubY + 34 + (idx / Math.max(1, relayEntryIds.length - 1)) * Math.max(24, HUB_H - 72);
+          : hubY + 34 + (idx / Math.max(1, relayEntryIds.length - 1)) * Math.max(24, HUB_H - 68);
 
-      const directLatMs = dList.find((e) => e.latencyMs != null)?.latencyMs;
-      const hideNative = [...rList, ...dList].some((e) => e.route.hideNative);
-      const subParts: string[] = [];
-      if (dList.length > 0) {
-        subParts.push(`${dList.length} 直出${directLatMs != null ? `(${formatCorridorMs(directLatMs)})` : ""}`);
-      }
-      subParts.push(`${rList.length} 经中转`);
+      const hideNative = rList.some((e) => e.route.hideNative);
+      const subParts: string[] = [`${rList.length} 条经固定中转`];
       if (hideNative) subParts.push("隐藏直连");
 
       entryCards.push({
@@ -3819,7 +4073,7 @@ export function buildCorridorTopologyLayout(params: {
         hideNative,
         tone: relayTone,
         dualLandingId: dualLandingByEntry.get(entryId),
-        routeIds: [...new Set([...rList.map((e) => e.route.id), ...dList.map((e) => e.route.id)])],
+        routeIds: [...new Set(rList.map((e) => e.route.id))],
       });
 
       const rExits = [...new Set(rList.map((e) => e.landingId))];
@@ -3827,7 +4081,7 @@ export function buildCorridorTopologyLayout(params: {
       recordPathEligibleRoutes(eligibleRelayInRoutes);
       paths.push({
         id: `corridor-relay-in-${relayId}-${entryId}`,
-        d: corridorCubic(ENTRY_X + ENTRY_W, cy - (dList.length > 0 ? 2 : 0), HUB_X, hubPortY - (dList.length > 0 ? 1 : 0), 0.5),
+        d: corridorCubic(ENTRY_X + ENTRY_W, cy, HUB_X, hubPortY, 0.5),
         kind: "relay",
         tone: relayTone,
         dashed: !relayEligible,
@@ -3837,152 +4091,12 @@ export function buildCorridorTopologyLayout(params: {
         entryIds: [entryId],
         hubId: relayId,
         landingIds: rExits,
-        routeIds: rList.map((e) => e.route.id),
+        routeIds: [...new Set(rList.map((e) => e.route.id))],
         dualHostMatched: Boolean(dualLandingByEntry.has(entryId) || rExits.some((l) => dualEntryByLanding.has(l))),
       });
-
-      if (dList.length > 0) {
-        const eligibleRelayDirectInRoutes = dList.filter(isDirectEdgeFlowEligible).map((e) => e.route);
-        recordPathEligibleRoutes(eligibleRelayDirectInRoutes);
-        paths.push({
-          id: `corridor-relay-direct-in-${relayId}-${entryId}`,
-          d: corridorCubic(ENTRY_X + ENTRY_W, cy + 3, HUB_X, hubPortY + 4, 0.5),
-          kind: "direct",
-          tone: directTone,
-          dashed: !directEligible,
-          flowEligible: directEligible,
-          traffic: aggregateCorridorPathTraffic(eligibleRelayDirectInRoutes, routeTrafficById, { rejectIpv4Split: true }),
-          arrowEnd: false,
-          entryIds: [entryId],
-          hubId: relayId,
-          landingIds: [relayId],
-          routeIds: dList.map((e) => e.route.id),
-          dualHostMatched: Boolean(dualLandingByEntry.has(entryId) || dualEntryByLanding.has(relayId)),
-        });
-      }
     });
 
-    // Bracket 2 around entries that only route directly to this hub host (no 3-hop transit)
-    if (directOnlyEntryIds.length > 0) {
-      const dStartY = multiStartY + multiGroupH + 12;
-      brackets.push({
-        x: 30,
-        y: dStartY,
-        width: 292,
-        height: directOnlyGroupH,
-        label: "直连本机",
-        tone: "direct",
-      });
-
-      directOnlyEntryIds.forEach((entryId, idx) => {
-        const dList = directByEntry.get(entryId) ?? [];
-        const rt = runtimesById.get(entryId);
-        const suspended = isSuspended(entryId);
-        const ready = Boolean(rt?.runtimeReady) && !suspended;
-        const directEligible = dList.some(isDirectEdgeFlowEligible);
-        const allDisabled = dList.every((e) => !e.desiredEnabled);
-        const tone: CorridorPathTone = allDisabled ? "muted" : directEligible ? "direct" : "warning";
-        const latMs = dList.find((e) => e.latencyMs != null)?.latencyMs;
-
-        const y = dStartY + 26 + idx * (DIRECT_ONLY_H + DIRECT_ONLY_GAP);
-        const cy = y + DIRECT_ONLY_H / 2;
-        const hubBottomPortY = Math.min(hubY + HUB_H - 18, hubY + HUB_H - 22 + idx * 8);
-
-        entryCards.push({
-          key: `${relayId}:de:${entryId}`,
-          entryId,
-          hostId: hostIdOf(entryId),
-          name: nodeName(entryId),
-          x: ENTRY_X,
-          y,
-          width: ENTRY_W,
-          height: DIRECT_ONLY_H,
-          ready,
-          suspended,
-          sublabel: `${dList.length} 条直连本机${latMs != null ? `（上次 ${formatCorridorMs(latMs)}）` : ""}`,
-          hideNative: dList.some((e) => e.route.hideNative),
-          tone,
-          dualLandingId: dualLandingByEntry.get(entryId),
-          routeIds: dList.map((e) => e.route.id),
-        });
-
-        const eligibleDirectOnlyRoutes = dList.filter(isDirectEdgeFlowEligible).map((e) => e.route);
-        recordPathEligibleRoutes(eligibleDirectOnlyRoutes);
-        paths.push({
-          id: `corridor-relay-direct-only-${relayId}-${entryId}`,
-          d: corridorCubic(ENTRY_X + ENTRY_W, cy, HUB_X, hubBottomPortY, 0.5),
-          kind: "direct",
-          tone,
-          dashed: !directEligible,
-          flowEligible: directEligible,
-          traffic: aggregateCorridorPathTraffic(eligibleDirectOnlyRoutes, routeTrafficById, { rejectIpv4Split: true }),
-          arrowEnd: true,
-          entryIds: [entryId],
-          hubId: relayId,
-          landingIds: [relayId],
-          routeIds: dList.map((e) => e.route.id),
-          dualHostMatched: Boolean(dualLandingByEntry.has(entryId) || dualEntryByLanding.has(relayId)),
-        });
-      });
-    }
-
-    // Right side exits for fixed-relay corridor
-    let exitY = bodyTop + Math.max(0, Math.round((bodyH - rightItemsH) / 2));
-    if (hasDirectOut) {
-      const directEligible = directToHubEdges.some(isDirectEdgeFlowEligible);
-      const allDisabled = directToHubEdges.every((e) => !e.desiredEnabled);
-      const dTone: CorridorPathTone = allDisabled ? "muted" : directEligible ? "direct" : "warning";
-      const cy = exitY + DIRECT_OUT_H / 2;
-      const hubOutY = hubY + 34;
-      const directEntries = [...new Set(directToHubEdges.map((e) => e.entryId))];
-
-      exitCards.push({
-        key: `${relayId}:self-direct`,
-        landingId: relayId,
-        hostId: hostIdOf(relayId),
-        name: nodeName(relayId),
-        sameHostDirectOut: true,
-        x: EXIT_X,
-        y: exitY,
-        width: EXIT_W,
-        height: DIRECT_OUT_H,
-        badgeText: `直出 · ${hubDirectRouteCount} 条`,
-        subtitle: formatCorridorLatencyRange(directToHubEdges),
-        metaText: "同节点直出",
-        ready: relayReady,
-        suspended: relaySuspended,
-        blocked: false,
-        tone: dTone,
-        dualEntryId: dualEntryByLanding.get(relayId),
-        routeIds: [...new Set(directToHubEdges.map((e) => e.route.id))],
-      });
-
-      const eligibleSelfOutRoutes = directToHubEdges.filter(isDirectEdgeFlowEligible).map((e) => e.route);
-      recordPathEligibleRoutes(eligibleSelfOutRoutes);
-      paths.push({
-        id: `corridor-relay-self-out-${relayId}`,
-        d: corridorCubic(HUB_X + HUB_W, hubOutY, EXIT_X - 4, cy, 0.45),
-        kind: "direct",
-        tone: dTone,
-        dashed: !directEligible,
-        flowEligible: directEligible,
-        traffic: aggregateCorridorPathTraffic(eligibleSelfOutRoutes, routeTrafficById, { rejectIpv4Split: true }),
-        arrowEnd: true,
-        entryIds: directEntries,
-        hubId: relayId,
-        landingIds: [relayId],
-        routeIds: [...new Set(directToHubEdges.map((e) => e.route.id))],
-        dualHostMatched: Boolean(dualEntryByLanding.has(relayId) || directEntries.some((e) => dualLandingByEntry.has(e))),
-        badge: {
-          x: RIGHT_BADGE_X,
-          y: hubOutY + (cy - hubOutY) * 0.45,
-          text: `${hubDirectRouteCount} 条直连`,
-          tone: dTone,
-        },
-      });
-      exitY += DIRECT_OUT_H + EXIT_GAP;
-    }
-
+    const exitY = bodyTop + Math.max(0, Math.round((bodyH - rightItemsH) / 2));
     exitIds.forEach((landingId, idx) => {
       const list = relayByExit.get(landingId) ?? [];
       const rt = runtimesById.get(landingId);
@@ -3997,8 +4111,8 @@ export function buildCorridorTopologyLayout(params: {
       const cy = y + EXIT_H / 2;
       const hubOutY =
         exitIds.length === 1
-          ? hubY + Math.round(HUB_H * 0.65)
-          : hubY + (hasDirectOut ? 80 : 38) + (idx / Math.max(1, exitIds.length - 1)) * Math.max(24, HUB_H - (hasDirectOut ? 110 : 76));
+          ? hubY + Math.round(HUB_H / 2)
+          : hubY + 38 + (idx / Math.max(1, exitIds.length - 1)) * Math.max(24, HUB_H - 76);
 
       exitCards.push({
         key: `${relayId}:l:${landingId}`,
@@ -4055,170 +4169,44 @@ export function buildCorridorTopologyLayout(params: {
       y: cursorY,
       width: CORRIDOR_W,
       height: corridorH,
-      title: hasDirectOut ? `中转与直出走廊 · ${nodeName(relayId)}` : `固定中转走廊 · ${nodeName(relayId)}`,
-      subtitle: hasDirectOut
-        ? `${relayEntryIds.length + directOnlyEntryIds.length} 个入口 → ${hubDirectRouteCount} 条本机直出 + ${hubRelayRouteCount} 条经固定中转去往 ${exitIds.length} 个固定出口`
-        : `${relayEntryIds.length} 个入口 → 经固定中转去往 ${exitIds.length} 个固定出口（${hubRelayRouteCount} 条）`,
-      brackets,
+      title: `固定中转走廊 · ${nodeName(relayId)}`,
+      subtitle: `${relayEntryIds.length} 个入口 → 经固定中转去往 ${exitIds.length} 个固定出口（${hubRelayRouteCount} 条）`,
+      headerBadge,
+      entryGroup: {
+        x: ENTRY_GROUP_X,
+        y: entryGroupY,
+        width: ENTRY_GROUP_W,
+        height: entryGroupH,
+        label: `中转入口 · ${relayEntryIds.length} 台`,
+        tone: "relay",
+      },
       entries: entryCards,
       hub,
       exits: exitCards,
       paths,
     });
     cursorY += corridorH + 16;
+
+    // Companion independent direct-out corridor(s) when the same physical host also terminates direct 2-hop routes
+    const companionDirectLandings = directLandingsByHostId.get(hostIdOf(relayId)) ?? [];
+    const sharedRelayEntryHostIds = new Set(relayEntryIds.map((id) => hostIdOf(id)));
+    for (const companionLandingId of companionDirectLandings) {
+      if (emittedDirectLandingIds.has(companionLandingId)) continue;
+      const sameHostDirectEdges = twoHopByLandingId.get(companionLandingId);
+      if (!sameHostDirectEdges || sameHostDirectEdges.length === 0) continue;
+      emittedDirectLandingIds.add(companionLandingId);
+      pushDirectCorridor(companionLandingId, sameHostDirectEdges, {
+        sameHostRelayId: relayId,
+        sharedRelayEntryHostIds,
+      });
+    }
   }
 
-  // 3) Pure Direct 2-Hop Corridors (one per direct landing not already folded into a fixed-relay hub)
+  // 3) Remaining Direct 2-Hop Corridors (one independent corridor per direct landing)
   for (const landingId of pureDirectLandingIds) {
-    const edges = twoHopByLandingId.get(landingId) ?? [];
-    activeLandingIds.add(landingId);
-
-    const byEntry = new Map<string, TopologyTwoHopEdge[]>();
-    for (const e of edges) {
-      activeEntryIds.add(e.entryId);
-      const list = byEntry.get(e.entryId) ?? [];
-      list.push(e);
-      byEntry.set(e.entryId, list);
-    }
-    const entryIds = [...byEntry.keys()].sort((a, b) => nodeName(a).localeCompare(nodeName(b)));
-
-    const ENTRY_H = 34;
-    const ENTRY_GAP = 7;
-    const EXIT_H = 104;
-    const entriesH = entryIds.length * ENTRY_H + Math.max(0, entryIds.length - 1) * ENTRY_GAP;
-    const bodyH = Math.max(entriesH, EXIT_H + 12);
-    const corridorH = 44 + bodyH + 18;
-    const bodyTop = cursorY + 40;
-    const entriesTop = bodyTop + Math.round((bodyH - entriesH) / 2);
-    const exitY = bodyTop + Math.round((bodyH - EXIT_H) / 2);
-    const exitMidY = exitY + EXIT_H / 2;
-
-    const rt = runtimesById.get(landingId);
-    const suspended = isSuspended(landingId);
-    const ready = Boolean(rt?.runtimeReady) && !suspended;
-    const anyEligible = edges.some(isDirectEdgeFlowEligible);
-    const allDisabled = edges.every((e) => !e.desiredEnabled);
-    const corridorTone: CorridorPathTone = allDisabled ? "muted" : anyEligible ? "direct" : "warning";
-    const uniqueRouteCount = new Set(edges.map((e) => e.route.id)).size;
-    const dualEntryId = dualEntryByLanding.get(landingId);
-
-    const entryCards: CorridorEntryCard[] = [];
-    const paths: CorridorPathEdge[] = [];
-    const midIdx = Math.floor(entryIds.length / 2);
-
-    entryIds.forEach((entryId, idx) => {
-      const list = byEntry.get(entryId) ?? [];
-      const ert = runtimesById.get(entryId);
-      const eSuspended = isSuspended(entryId);
-      const eReady = Boolean(ert?.runtimeReady) && !eSuspended;
-      const eligible = list.some(isDirectEdgeFlowEligible);
-      const eDisabled = list.every((e) => !e.desiredEnabled);
-      const tone: CorridorPathTone = eDisabled ? "muted" : eligible ? "direct" : "warning";
-      const latMs = list.find((e) => e.latencyMs != null)?.latencyMs;
-      const latStale = list.some((e) => e.latencyState === "stale");
-      const hasSplit = list.some((e) => e.isIpv4Split);
-
-      const y = entriesTop + idx * (ENTRY_H + ENTRY_GAP);
-      const cy = y + ENTRY_H / 2;
-
-      entryCards.push({
-        key: `direct:${landingId}:e:${entryId}`,
-        entryId,
-        hostId: hostIdOf(entryId),
-        name: nodeName(entryId),
-        x: ENTRY_X,
-        y,
-        width: ENTRY_W,
-        height: ENTRY_H,
-        ready: eReady,
-        suspended: eSuspended,
-        sublabel: list.length > 1 ? `${list.length} 条直连` : hasSplit ? "IPv4 分流" : "",
-        rightLabel:
-          latMs != null
-            ? `${latStale ? "上次 " : ""}${formatCorridorMs(latMs)}`
-            : eDisabled
-              ? "已停用"
-              : !eligible
-                ? "待核验"
-                : undefined,
-        hideNative: list.some((e) => e.route.hideNative),
-        tone,
-        dualLandingId: dualLandingByEntry.get(entryId),
-        routeIds: [...new Set(list.map((e) => e.route.id))],
-      });
-
-      const d = `M ${ENTRY_X + ENTRY_W} ${cy} C 435 ${cy}, 490 ${exitMidY}, ${DIRECT_MID_X} ${exitMidY} C 805 ${exitMidY}, 895 ${exitMidY}, ${EXIT_X - 4} ${exitMidY}`;
-      const eligibleDirectRoutes = list.filter(isDirectEdgeFlowEligible).map((e) => e.route);
-      recordPathEligibleRoutes(eligibleDirectRoutes);
-      paths.push({
-        id: `corridor-direct-${landingId}-${entryId}`,
-        d,
-        kind: "direct",
-        tone,
-        dashed: !eligible,
-        flowEligible: eligible,
-        traffic: aggregateCorridorPathTraffic(eligibleDirectRoutes, routeTrafficById, { rejectIpv4Split: true }),
-        arrowEnd: idx === midIdx,
-        entryIds: [entryId],
-        landingIds: [landingId],
-        routeIds: [...new Set(list.map((e) => e.route.id))],
-        dualHostMatched: Boolean(dualEntryId || dualLandingByEntry.has(entryId)),
-      });
-    });
-
-    const verifiedEnabledCount = edges.filter(isDirectEdgeFlowEligible).length;
-    const exitCards: CorridorExitCard[] = [
-      {
-        key: `direct:${landingId}:exit`,
-        landingId,
-        hostId: hostIdOf(landingId),
-        name: nodeName(landingId),
-        sameHostDirectOut: false,
-        x: EXIT_X,
-        y: exitY,
-        width: EXIT_W,
-        height: EXIT_H,
-        badgeText: "直连",
-        secondaryBadge: `${uniqueRouteCount} 条直连`,
-        secondaryBadgeTone: corridorTone,
-        subtitle: formatCorridorLatencyRange(edges),
-        metaText: ready
-          ? verifiedEnabledCount === edges.length
-            ? `● 节点就绪 · 全部 ${uniqueRouteCount} 条已核验启用`
-            : `● 节点就绪 · ${verifiedEnabledCount}/${edges.length} 条可用`
-          : suspended
-            ? "节点临时暂停"
-            : "节点未就绪",
-        ready,
-        suspended,
-        blocked: false,
-        tone: corridorTone,
-        dualEntryId,
-        routeIds: [...new Set(edges.map((e) => e.route.id))],
-      },
-    ];
-
-    corridors.push({
-      id: `corridor-direct-${landingId}`,
-      kind: "direct",
-      x: CORRIDOR_X,
-      y: cursorY,
-      width: CORRIDOR_W,
-      height: corridorH,
-      title: `直连 · ${nodeName(landingId)}`,
-      subtitle: `${entryIds.length} 个入口 → ${nodeName(landingId)}（${uniqueRouteCount} 条）`,
-      brackets: [],
-      entries: entryCards,
-      directBadge: {
-        x: DIRECT_MID_X,
-        y: exitMidY,
-        text: `直连（${uniqueRouteCount} 条）`,
-        tone: corridorTone,
-      },
-      exits: exitCards,
-      paths,
-    });
-    cursorY += corridorH + 16;
+    if (emittedDirectLandingIds.has(landingId)) continue;
+    emittedDirectLandingIds.add(landingId);
+    pushDirectCorridor(landingId, twoHopByLandingId.get(landingId) ?? []);
   }
 
   // Pure presentation pass: keep one primary full host card per physical hostId;

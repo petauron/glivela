@@ -42,6 +42,7 @@ import {
   evaluateRelayMemberCandidates,
   executeRouteCanvasSave,
   hasSavedProgress,
+  resolveInitialCanvasStep,
   suggestDraftPoolId,
   validateRouteCanvasDraft,
   type CandidateCardItem,
@@ -49,6 +50,7 @@ import {
   type IngressFamilyChoice,
   type RelayChoiceMode,
   type RouteCanvasDraft,
+  type RouteCanvasPreset,
   type SaveSessionState,
 } from "./route-canvas-model";
 
@@ -95,6 +97,7 @@ export function RouteCanvas({
   regions,
   now,
   busy,
+  initialPreset,
   onLockChange,
   executeBatch,
   onRefreshInventory,
@@ -109,6 +112,7 @@ export function RouteCanvas({
   regions?: Map<string, string>;
   now: number;
   busy: boolean;
+  initialPreset?: RouteCanvasPreset;
   onLockChange?: (locked: boolean) => void;
   executeBatch: (
     runner: (ops: {
@@ -124,9 +128,11 @@ export function RouteCanvas({
   onSwitchToClassicForm?: () => void;
 }) {
   const formId = useId();
-  const [draft, setDraft] = useState<RouteCanvasDraft>(() => createInitialCanvasDraft(inventory));
+  const [draft, setDraft] = useState<RouteCanvasDraft>(() =>
+    createInitialCanvasDraft(inventory, initialPreset ? { preset: initialPreset } : undefined),
+  );
   const [session, setSession] = useState<SaveSessionState>(() => createIdleSaveSession());
-  const [activeStep, setActiveStep] = useState<CanvasStep>("entry-group");
+  const [activeStep, setActiveStep] = useState<CanvasStep>(() => resolveInitialCanvasStep(initialPreset));
   const [search, setSearch] = useState("");
   const [dragState, setDragState] = useState<SidebarDragState | null>(null);
 
@@ -700,6 +706,18 @@ export function RouteCanvas({
         <p role="alert" className="gl-inline-error">
           当前控制端状态为「{inventory.state}」，未完成数据接管前仅可浏览草稿，无法保存。
         </p>
+      ) : null}
+
+      {initialPreset ? (
+        <div
+          className="gl-rc-preset-banner"
+          role="status"
+          data-preset-corridor={initialPreset.corridorId}
+          data-preset-kind={initialPreset.corridorKind}
+        >
+          <strong>{initialPreset.contextTitle}</strong>
+          <span>{initialPreset.contextNote}</span>
+        </div>
       ) : null}
 
       <div className="gl-rc-workspace">

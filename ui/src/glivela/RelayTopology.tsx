@@ -24,6 +24,7 @@ import {
 } from "./control-format";
 import type { Inventory, RelayPoolView, Runtime } from "./control-types";
 import { accountDisplayLabel } from "./route-delivery";
+import { buildCorridorAddEntryPreset, type RouteCanvasPreset } from "./route-canvas-model";
 import {
   buildCorridorTopologyLayout,
   estimateSvgTextWidth,
@@ -351,6 +352,7 @@ export function RelayTopology({
   onEditPool,
   onRequestAddNodeToPool,
   onEditEntryObservatory,
+  onAddEntryToCorridor,
 }: {
   inventory: Inventory;
   names: Map<string, string>;
@@ -365,6 +367,7 @@ export function RelayTopology({
   onEditPool?: (pool: RelayPoolView) => void;
   onRequestAddNodeToPool?: (poolId: string, nodeId: string) => void;
   onEditEntryObservatory?: (entry: Runtime) => void;
+  onAddEntryToCorridor?: (preset: RouteCanvasPreset) => void;
 }) {
   const svgId = useId().replace(/[^A-Za-z0-9_-]/g, "") || "corridor";
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -651,6 +654,7 @@ export function RelayTopology({
     [corridors],
   );
   const canDragToPool = !disabled && !!onRequestAddNodeToPool && displayedPoolHubs.length > 0;
+  const canAddEntry = !disabled && !!onAddEntryToCorridor && inventory.accounts.length > 0;
   const displayedPoolHubsRef = useRef<readonly CorridorHubCard[]>(displayedPoolHubs);
   const layoutSizeRef = useRef({ width: layout.width, height: layout.height });
   const inventoryPoolsRef = useRef<readonly RelayPoolView[]>(allInventoryPools);
@@ -912,7 +916,13 @@ export function RelayTopology({
           }
           case "legacy-relay": {
             const rawRelayId = normalizeLegacyRelayId(visualFocus.id);
-            return p.hubId === rawRelayId;
+            const relayHostId = hostIndex.hostIdOf(rawRelayId);
+            return (
+              p.hubId === rawRelayId ||
+              (p.kind === "direct" &&
+                !p.hubId &&
+                p.landingIds.some((lid) => hostIndex.hostIdOf(lid) === relayHostId))
+            );
           }
           case "pool":
             return p.hubId === visualFocus.id;
@@ -951,7 +961,7 @@ export function RelayTopology({
       if (filter === "direct") return p.kind === "direct";
       return true;
     },
-    [dualEntryByLanding, dualLandingByEntry, filter, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges, visualFocus],
+    [dualEntryByLanding, dualLandingByEntry, filter, hostIndex, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges, visualFocus],
   );
 
   const matchedCorridorSet = useMemo(() => {
@@ -961,7 +971,12 @@ export function RelayTopology({
     for (const c of corridors) {
       for (const p of c.paths) {
         if (!isPathMatched(p)) continue;
-        for (const e of p.entryIds) entryMatch.add(e);
+        const broadcastEntries =
+          p.segment !== "trunk" &&
+          !(visualFocus?.kind === "entry" && p.entryIds.length > 1 && p.entryIds.includes(visualFocus.id));
+        if (broadcastEntries) {
+          for (const e of p.entryIds) entryMatch.add(e);
+        }
         if (p.hubId) hubMatch.add(p.hubId);
         for (const l of p.landingIds) landingMatch.add(l);
       }
@@ -1083,7 +1098,7 @@ export function RelayTopology({
       const directOut = partnerEntry ? topologyModel.twoHopEdges.filter((e) => e.entryId === partnerEntry.id) : [];
       const relayIn = topologyModel.legacyEdges.filter((e) => e.landingId === selection.id);
       const relayOut = partnerEntry ? topologyModel.legacyEdges.filter((e) => e.entryId === partnerEntry.id) : [];
-      const relayThrough = topologyModel.legacyEdges.filter((e) => e.relayNodeId === selection.id);
+      const relayThrough = topologyModel.legacyEdges.filter((e) => hostIndex.hostIdOf(e.relayNodeId) === hostId);
       const pooledIn = topologyModel.allFullPaths.filter((p) => p.egressId === selection.id);
       const pooledOut = partnerEntry ? topologyModel.allFullPaths.filter((p) => p.entryId === partnerEntry.id) : [];
       const directRoutes = dedupeById([...directIn, ...directOut]);
@@ -1122,7 +1137,7 @@ export function RelayTopology({
       const group = hostIndex.groupById.get(hostId);
       const rt = hostIndex.runtimesById.get(rawRelayId) ?? group?.landingRuntime;
       const relayThrough = topologyModel.legacyEdges.filter((e) => e.relayNodeId === rawRelayId);
-      const directSelf = topologyModel.twoHopEdges.filter((e) => e.landingId === rawRelayId);
+      const directSelf = topologyModel.twoHopEdges.filter((e) => hostIndex.hostIdOf(e.landingId) === hostId);
       if (!rt && relayThrough.length === 0 && directSelf.length === 0) return null;
       const name = nodeTitle(rawRelayId);
       const status = hostStatusBadge(group?.runtimes ?? (rt ? [rt] : []));
@@ -1133,7 +1148,7 @@ export function RelayTopology({
         badgeTone: status.tone as "good" | "warning" | "bad" | "muted",
         summary:
           directSelf.length > 0
-            ? `${name} 当前同时承担 ${directSelf.length} 条直连出站与 ${relayThrough.length} 条固定单中转转发（通往 ${destCount} 个固定出口）。`
+            ? `${name} 当前同时承担 ${directSelf.length} 条独立直出走廊线路与 ${relayThrough.length} 条固定单中转转发（通往 ${destCount} 个固定出口）。`
             : `${name} 当前作为固定单中转，转发 ${relayThrough.length} 条线路至 ${destCount} 个固定出口。`,
         directRoutes: directSelf,
         relayRoutes: relayThrough,
@@ -1576,7 +1591,11 @@ export function RelayTopology({
                 池空阻断 / 不可用
               </span>
             ) : null}
-            {corridors.some((c) => c.paths.some((p) => p.tone === "warning" || p.badge?.tone === "warning")) ? (
+            {corridors.some(
+              (c) =>
+                c.paths.some((p) => p.tone === "warning" || p.badge?.tone === "warning" || p.partial) ||
+                c.directBadge?.tone === "warning",
+            ) ? (
               <span className="gl-corridor-legend-item">
                 <span className="gl-corridor-swatch-line" data-tone="warning" />
                 部分受阻 / 待核验
@@ -1657,8 +1676,9 @@ export function RelayTopology({
                 {/* Clip paths for long node names */}
                 {corridors.flatMap((c) => [
                   ...c.entries.map((entry) => {
-                    const refH = entry.isHostRef ? Math.min(entry.height, 34) : entry.height;
-                    const refY = entry.isHostRef ? Math.round(entry.y + (entry.height - refH) / 2) : entry.y;
+                    const compactRef = Boolean(entry.isHostRef && !entry.sublabel && !entry.rightLabel);
+                    const refH = compactRef ? Math.min(entry.height, 34) : entry.height;
+                    const refY = compactRef ? Math.round(entry.y + (entry.height - refH) / 2) : entry.y;
                     return (
                       <clipPath key={`clip-${entry.key}`} id={`${svgId}-clip-${entry.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`}>
                         <rect
@@ -1678,15 +1698,16 @@ export function RelayTopology({
                       ]
                     : []),
                   ...c.exits.map((ex) => {
+                    const compactExitRef = Boolean(ex.isHostRef && !ex.sameHostDirectOut);
                     const refH = 48;
                     const refY = Math.round(ex.y + (ex.height - refH) / 2);
                     return (
                       <clipPath key={`clip-${ex.key}`} id={`${svgId}-clip-${ex.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`}>
                         <rect
-                          x={ex.x + (ex.isHostRef ? 22 : 12)}
-                          y={ex.isHostRef ? refY + 2 : ex.y + 34}
-                          width={ex.width - (ex.isHostRef ? 34 : 24)}
-                          height={ex.isHostRef ? 24 : 28}
+                          x={ex.x + (compactExitRef ? 22 : 12)}
+                          y={compactExitRef ? refY + 2 : ex.y + 34}
+                          width={ex.width - (compactExitRef ? 34 : 24)}
+                          height={compactExitRef ? 24 : 28}
                         />
                       </clipPath>
                     );
@@ -1725,6 +1746,16 @@ export function RelayTopology({
                     height={corridor.height}
                     rx={14}
                     className="gl-corridor-frame"
+                    data-corridor-kind={corridor.kind}
+                  />
+                  <rect
+                    x={corridor.x + 1}
+                    y={corridor.y + 1}
+                    width={corridor.width - 2}
+                    height={4}
+                    rx={2}
+                    className="gl-corridor-frame-accent"
+                    data-corridor-kind={corridor.kind}
                   />
                   <text x={corridor.x + 18} y={corridor.y + 25} className="gl-corridor-band-title">
                     {truncateSvgText(corridor.title, 360, 13)}
@@ -1734,26 +1765,92 @@ export function RelayTopology({
                     y={corridor.y + 25}
                     className="gl-corridor-band-sub"
                   >
-                    {truncateSvgText(corridor.subtitle, 880, 12)}
+                    {truncateSvgText(corridor.subtitle, corridor.headerBadge ? 540 : 880, 12)}
                   </text>
 
-                  {/* Sub-brackets (e.g. multi-hop entries vs direct-only-to-hub entry) */}
-                  {corridor.brackets.map((b, bIdx) => (
-                    <g key={`${corridor.id}-b-${bIdx}`}>
-                      <rect
-                        x={b.x}
-                        y={b.y}
-                        width={b.width}
-                        height={b.height}
-                        rx={11}
-                        className="gl-corridor-subbracket"
-                        data-tone={b.tone}
-                      />
-                      <text x={b.x + 12} y={b.y + 18} className="gl-corridor-subbracket-label" data-tone={b.tone}>
-                        {truncateSvgText(b.label, b.width - 24, 11)}
-                      </text>
-                    </g>
-                  ))}
+                  {/* Optional right-aligned corridor status badge (e.g. pending legacy cutover observability) */}
+                  {corridor.headerBadge ? (() => {
+                    const hb = corridor.headerBadge;
+                    const hbW = Math.min(360, Math.max(96, Math.ceil(estimateSvgTextWidth(hb.text, 10.5) + 22)));
+                    const hbX = corridor.x + corridor.width - hbW - 16;
+                    const hbY = corridor.y + 10;
+                    return (
+                      <g
+                        className="gl-corridor-inline-badge gl-corridor-header-badge"
+                        data-tone={hb.tone}
+                        pointerEvents="none"
+                      >
+                        <rect x={hbX} y={hbY} width={hbW} height={22} rx={11} />
+                        <text x={hbX + hbW / 2} y={hbY + 14.5} textAnchor="middle">
+                          {truncateSvgText(hb.text, hbW - 14, 10.5)}
+                        </text>
+                      </g>
+                    );
+                  })() : null}
+
+                  {/* Corridor-local entry group frame + contextual "＋ 添加入口" trigger */}
+                  {corridor.entryGroup ? (() => {
+                    const eg = corridor.entryGroup;
+                    const addBtnW = 86;
+                    const addBtnH = 22;
+                    const addBtnX = eg.x + eg.width - addBtnW - 8;
+                    const addBtnY = eg.y + 6;
+                    const addBtnDisabled = !canAddEntry;
+                    const triggerAddEntry = () => {
+                      if (addBtnDisabled || !onAddEntryToCorridor) return;
+                      onAddEntryToCorridor(buildCorridorAddEntryPreset(corridor, inventory, names));
+                    };
+                    const addBtnTitle = disabled
+                      ? "当前为只读模式，无法添加入口"
+                      : inventory.accounts.length === 0
+                        ? "当前暂无可用账户，请先新增账户"
+                        : !onAddEntryToCorridor
+                          ? "当前视图未接入新增线路画布"
+                          : `向「${corridor.title}」打开添加入口草稿（保存前不会写入）`;
+                    return (
+                      <g className="gl-corridor-entry-group-wrap">
+                        <rect
+                          x={eg.x}
+                          y={eg.y}
+                          width={eg.width}
+                          height={eg.height}
+                          rx={11}
+                          className="gl-corridor-entry-group"
+                          data-tone={eg.tone}
+                        />
+                        <text x={eg.x + 12} y={eg.y + 21} className="gl-corridor-entry-group-label" data-tone={eg.tone}>
+                          {truncateSvgText(eg.label, eg.width - addBtnW - 28, 11)}
+                        </text>
+                        <g
+                          className="gl-corridor-add-entry-btn"
+                          data-corridor-action="add-entry"
+                          data-corridor-id={corridor.id}
+                          data-corridor-kind={corridor.kind}
+                          data-tone={eg.tone}
+                          data-disabled={addBtnDisabled ? "true" : undefined}
+                          role="button"
+                          tabIndex={addBtnDisabled ? -1 : 0}
+                          aria-disabled={addBtnDisabled}
+                          aria-label={`向 ${corridor.title} 添加入口`}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            triggerAddEntry();
+                          }}
+                          onKeyDown={(ev) => {
+                            if (addBtnDisabled) return;
+                            ev.stopPropagation();
+                            handleSvgActivate(ev, triggerAddEntry);
+                          }}
+                        >
+                          <title>{addBtnTitle}</title>
+                          <rect x={addBtnX} y={addBtnY} width={addBtnW} height={addBtnH} rx={7} className="gl-corridor-add-entry-box" />
+                          <text x={addBtnX + addBtnW / 2} y={addBtnY + 14.5} textAnchor="middle" className="gl-corridor-add-entry-text">
+                            ＋ 添加入口
+                          </text>
+                        </g>
+                      </g>
+                    );
+                  })() : null}
 
                   {/* Paths */}
                   {corridor.paths.map((edge) => {
@@ -1769,7 +1866,9 @@ export function RelayTopology({
                         className="gl-corridor-path"
                         data-path-id={edge.id}
                         data-path-kind={edge.kind}
+                        data-path-segment={edge.segment}
                         data-tone={edge.tone}
+                        data-partial={edge.partial ? "true" : undefined}
                         data-flow-eligible={edge.flowEligible ? "true" : "false"}
                         data-traffic-state={edge.traffic.state}
                         data-blocked={edge.tone === "blocked" ? "true" : undefined}
@@ -1784,12 +1883,13 @@ export function RelayTopology({
                   {/* Direct center highway badge */}
                   {corridor.directBadge ? (() => {
                     const b = corridor.directBadge;
-                    const w = Math.max(96, Math.ceil(estimateSvgTextWidth(b.text, 11.5) + 26));
+                    const w = b.width ?? Math.max(96, Math.ceil(estimateSvgTextWidth(b.text, 11.5) + 26));
                     const anyPathMatched = corridor.paths.some(isPathMatched);
                     return (
                       <g
                         className="gl-corridor-inline-badge"
                         data-tone={b.tone}
+                        data-partial={b.partial ? "true" : undefined}
                         data-dimmed={(isFilteringOrFocused && !anyPathMatched) || undefined}
                         pointerEvents="none"
                       >
@@ -1916,8 +2016,9 @@ export function RelayTopology({
                     const entryDisplayName = nodeTitle(entry.hostId, entry.name);
                     const cy = entry.y + entry.height / 2;
                     const isRef = Boolean(entry.isHostRef);
-                    const refH = Math.min(entry.height, 34);
-                    const refY = Math.round(cy - refH / 2);
+                    const compactRef = isRef && !entry.sublabel && !entry.rightLabel;
+                    const refH = compactRef ? Math.min(entry.height, 34) : entry.height;
+                    const refY = compactRef ? Math.round(cy - refH / 2) : entry.y;
                     const refTagText = "同节点";
                     const refTagW = 46;
                     return (
@@ -1957,14 +2058,14 @@ export function RelayTopology({
                             />
                             <circle
                               cx={entry.x + 14}
-                              cy={cy}
+                              cy={compactRef ? cy : refY + 14}
                               r={3.4}
                               className="gl-corridor-status-dot"
                               data-tone={entry.suspended ? "warning" : entry.ready ? "good" : "muted"}
                             />
                             <text
                               x={entry.x + 25}
-                              y={cy + 4}
+                              y={compactRef ? cy + 4 : refY + 17.5}
                               clipPath={`url(#${clipId})`}
                               className="gl-corridor-ref-title gl-topo-card-title"
                             >
@@ -1972,22 +2073,37 @@ export function RelayTopology({
                             </text>
                             <rect
                               x={entry.x + entry.width - refTagW - 10}
-                              y={Math.round(cy - 9)}
+                              y={compactRef ? Math.round(cy - 9) : refY + 5}
                               width={refTagW}
-                              height={18}
-                              rx={9}
+                              height={17}
+                              rx={8.5}
                               className="gl-corridor-ref-tag"
                               data-tone={entry.tone}
                             />
                             <text
                               x={entry.x + entry.width - refTagW / 2 - 10}
-                              y={cy + 3.5}
+                              y={compactRef ? cy + 3.5 : refY + 16.5}
                               textAnchor="middle"
                               className="gl-corridor-ref-tag-text"
                               data-tone={entry.tone}
                             >
                               {refTagText}
                             </text>
+                            {!compactRef && entry.sublabel ? (
+                              <text x={entry.x + 25} y={refY + 32.5} className="gl-corridor-node-sub">
+                                {truncateSvgText(entry.sublabel, entry.width - (entry.rightLabel ? 104 : 38), 10)}
+                              </text>
+                            ) : null}
+                            {!compactRef && entry.rightLabel ? (
+                              <text
+                                x={entry.x + entry.width - 10}
+                                y={refY + 32.5}
+                                textAnchor="end"
+                                className="gl-corridor-node-sub"
+                              >
+                                {entry.rightLabel}
+                              </text>
+                            ) : null}
                           </>
                         ) : (
                           <>
@@ -2148,31 +2264,31 @@ export function RelayTopology({
                           {truncateSvgText(hub.subtitle, hub.width - 28, 11.5)}
                         </text>
 
-                        {/* Fixed-relay breakdown sub-chips */}
-                        {!isPool && hub.directCount > 0 ? (
-                          <>
-                            <rect x={hub.x + 14} y={hub.y + 98} width={186} height={50} rx={9} className="gl-corridor-subchip" data-tone="direct" />
-                            <text x={hub.x + 26} y={hub.y + 118} className="gl-corridor-subchip-title" data-tone="direct">
-                              本机直连落地
-                            </text>
-                            <text x={hub.x + 26} y={hub.y + 136} className="gl-corridor-node-sub">
-                              {hub.directCount} 条（直接本机出站）
-                            </text>
-
-                            <rect x={hub.x + 212} y={hub.y + 98} width={186} height={50} rx={9} className="gl-corridor-subchip" data-tone="relay" />
-                            <text x={hub.x + 224} y={hub.y + 118} className="gl-corridor-subchip-title" data-tone="relay">
-                              固定单中转转发
-                            </text>
-                            <text x={hub.x + 224} y={hub.y + 136} className="gl-corridor-node-sub">
-                              {hub.transitCount} 条 → 下游固定出口
-                            </text>
-                          </>
-                        ) : !isPool ? (
+                        {/* Fixed-relay summary chip + optional pending cutover observability note */}
+                        {!isPool ? (
                           <>
                             <rect x={hub.x + 14} y={hub.y + 94} width={hub.width - 28} height={32} rx={8} className="gl-corridor-subchip" data-tone="relay" />
                             <text x={hub.x + 26} y={hub.y + 114} className="gl-corridor-subchip-title" data-tone="relay">
                               固定单中转转发 · {hub.transitCount} 条线路
                             </text>
+                            {hub.pendingCutoverNote ? (
+                              <g className="gl-corridor-hub-cutover-note">
+                                <rect
+                                  x={hub.x + 14}
+                                  y={hub.y + 134}
+                                  width={hub.width - 28}
+                                  height={46}
+                                  rx={8}
+                                  className="gl-corridor-hub-cutover-box"
+                                />
+                                <text x={hub.x + 24} y={hub.y + 152} className="gl-corridor-hub-cutover-title">
+                                  {truncateSvgText(hub.pendingCutoverNote.title, hub.width - 48, 11)}
+                                </text>
+                                <text x={hub.x + 24} y={hub.y + 169} className="gl-corridor-node-sub">
+                                  {truncateSvgText(hub.pendingCutoverNote.detail, hub.width - 48, 10.5)}
+                                </text>
+                              </g>
+                            ) : null}
                           </>
                         ) : null}
 
@@ -2353,6 +2469,7 @@ export function RelayTopology({
                       ? Math.min(144, Math.max(58, Math.ceil(estimateSvgTextWidth(ex.secondaryBadge, 10.5) + 18)))
                       : 0;
                     const isRef = Boolean(ex.isHostRef);
+                    const compactExitRef = Boolean(isRef && !ex.sameHostDirectOut);
                     const exitRt = inventory.runtimes.find((r) => r.id === ex.landingId);
                     const exitDraggable =
                       !isRef && !ex.sameHostDirectOut && canDragToPool && isRelayPoolCandidateRuntime(exitRt);
@@ -2364,11 +2481,9 @@ export function RelayTopology({
                     const cy = ex.y + ex.height / 2;
                     const refH = 48;
                     const refY = Math.round(cy - refH / 2);
-                    const refTagText = ex.sameHostDirectOut ? ex.badgeText : "同节点";
+                    const refTagText = "同节点";
                     const refTagW = Math.min(116, Math.max(48, Math.ceil(estimateSvgTextWidth(refTagText, 10) + 16)));
-                    const refSubText = ex.sameHostDirectOut
-                      ? ex.subtitle
-                      : `${ex.badgeText}${ex.secondaryBadge ? ` · ${ex.secondaryBadge}` : ""}`;
+                    const refSubText = `${ex.badgeText}${ex.secondaryBadge ? ` · ${ex.secondaryBadge}` : ""}`;
                     return (
                       <g
                         key={ex.key}
@@ -2395,8 +2510,8 @@ export function RelayTopology({
                         }}
                         onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection({ kind: "landing", id: ex.landingId }))}
                       >
-                        <title>{ex.sameHostDirectOut ? `${exitDisplayName}（${ex.badgeText}）` : isRef ? `${exitDisplayName}（同节点引用 · ${refSubText}）` : exitDisplayName}</title>
-                        {isRef ? (
+                        <title>{ex.sameHostDirectOut ? `${exitDisplayName}（${ex.badgeText} · 同节点引用）` : isRef ? `${exitDisplayName}（同节点引用 · ${refSubText}）` : exitDisplayName}</title>
+                        {compactExitRef ? (
                           <>
                             <rect
                               x={ex.x}
@@ -2406,7 +2521,6 @@ export function RelayTopology({
                               rx={10}
                               className="gl-corridor-ref-box"
                               data-tone={ex.tone}
-                              data-same-host-direct={ex.sameHostDirectOut ? "true" : undefined}
                               strokeDasharray={ex.blocked ? "6 4" : "4 3"}
                             />
                             <circle
@@ -2454,9 +2568,10 @@ export function RelayTopology({
                               width={ex.width}
                               height={ex.height}
                               rx={11}
-                              className="gl-corridor-exit-box"
+                              className={isRef ? "gl-corridor-ref-box" : "gl-corridor-exit-box"}
                               data-tone={ex.tone}
-                              strokeDasharray={ex.blocked ? "6 4" : undefined}
+                              data-same-host-direct={ex.sameHostDirectOut ? "true" : undefined}
+                              strokeDasharray={ex.blocked ? "6 4" : isRef ? "4 3" : undefined}
                             />
                             <rect x={ex.x + 12} y={ex.y + 11} width={badgeW} height={20} rx={10} className="gl-corridor-exit-badge" data-tone={ex.tone} />
                             <text x={ex.x + 12 + badgeW / 2} y={ex.y + 25} textAnchor="middle" className="gl-corridor-exit-badge-text" data-tone={ex.tone}>
@@ -2481,6 +2596,28 @@ export function RelayTopology({
                                   data-tone={ex.secondaryBadgeTone ?? ex.tone}
                                 >
                                   {ex.secondaryBadge}
+                                </text>
+                              </>
+                            ) : null}
+                            {isRef ? (
+                              <>
+                                <rect
+                                  x={ex.x + ex.width - refTagW - 10}
+                                  y={ex.y + 12}
+                                  width={refTagW}
+                                  height={18}
+                                  rx={9}
+                                  className="gl-corridor-ref-tag"
+                                  data-tone={ex.tone}
+                                />
+                                <text
+                                  x={ex.x + ex.width - refTagW / 2 - 10}
+                                  y={ex.y + 24.5}
+                                  textAnchor="middle"
+                                  className="gl-corridor-ref-tag-text"
+                                  data-tone={ex.tone}
+                                >
+                                  {refTagText}
                                 </text>
                               </>
                             ) : null}

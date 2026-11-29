@@ -38,6 +38,7 @@ import { EntryObservatoryEditor, RelayPoolEditor } from "./RelayPoolForms";
 import { RelayTopology } from "./RelayTopology";
 import { RouteOverview } from "./RouteOverview";
 import { RouteWorkspace } from "./RouteWorkspace";
+import type { RouteCanvasPreset } from "./route-canvas-model";
 
 export type RouteWorkspaceView = "overview" | "list" | "topology" | "manage";
 type SubTab = "pools" | "observatory" | "cutover";
@@ -101,7 +102,7 @@ export function RelayPoolWorkspace({
   onFocusRouteResolved?: (seq: number) => void;
   onRefreshInventory?: () => void;
   onOpenAccountSubscription?: (accountId: string, routeIds?: string[]) => void;
-  onCreateRoute?: () => void;
+  onCreateRoute?: (preset?: RouteCanvasPreset) => void;
   onCreateAccount?: () => void;
 }) {
   const manage = useControlRequest();
@@ -472,7 +473,7 @@ export function RelayPoolWorkspace({
           onOpenList={openList}
           onOpenTopology={openTopology}
           onOpenManage={openManage}
-          onCreateRoute={onCreateRoute}
+          onCreateRoute={onCreateRoute ? () => onCreateRoute() : undefined}
           onCreateAccount={onCreateAccount}
         />
       ) : null}
@@ -493,7 +494,7 @@ export function RelayPoolWorkspace({
             onFocusRouteResolved={onFocusRouteResolved}
             onRefreshInventory={onRefreshInventory}
             onOpenAccountSubscription={onOpenAccountSubscription}
-            onCreateRoute={onCreateRoute}
+            onCreateRoute={onCreateRoute ? () => onCreateRoute() : undefined}
             onCreateAccount={onCreateAccount}
           />
         </div>
@@ -518,6 +519,9 @@ export function RelayPoolWorkspace({
           onEditEntryObservatory={(entry) => {
             if (!effectiveDisabled) setEditingEntryId(entry.id);
           }}
+          onAddEntryToCorridor={
+            effectiveDisabled || !onCreateRoute ? undefined : (preset) => onCreateRoute(preset)
+          }
         />
       ) : null}
 

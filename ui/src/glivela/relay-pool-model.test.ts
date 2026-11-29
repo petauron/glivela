@@ -38,6 +38,12 @@ import {
   validateObservatoryDraft,
   validatePoolDraft,
 } from "./relay-pool-model";
+import {
+  buildCorridorAddEntryPreset,
+  createInitialCanvasDraft,
+  evaluateEntryCandidates,
+  resolveInitialCanvasStep,
+} from "./route-canvas-model";
 
 const sampleInventory = (nowMs: number): Inventory => ({
   state: "owned",
@@ -1633,25 +1639,300 @@ describe("buildCorridorTopologyLayout", () => {
     expect(layout.idleHosts).toHaveLength(7);
     expect(layout.idleHosts.some((h) => h.hostId === "c-l-sg")).toBe(false);
 
-    // Unbound pool is excluded; 1 fixed-relay corridor (folding HK direct-out) + 2 pure direct corridors (LA, SV)
+    // Unbound pool is excluded from active corridors; HK fixed-relay and HK direct-out split into two independent corridors
     expect(layout.summary.activePoolCount).toBe(0);
-    expect(layout.corridors.map((c) => c.kind)).toEqual(["fixed-relay", "direct", "direct"]);
-    const hkCorridor = layout.corridors[0];
-    expect(hkCorridor.hub?.directCount).toBe(7);
-    expect(hkCorridor.hub?.transitCount).toBe(18);
-    expect(hkCorridor.hub?.hostId).toBe("c-l-hk");
-    const hkSelfOut = hkCorridor.exits.find((ex) => ex.sameHostDirectOut && ex.landingId === "c-l-hk");
-    expect(hkSelfOut).toBeDefined();
-    expect(hkSelfOut?.hostId).toBe("c-l-hk");
-    expect(hkSelfOut?.name).toBe("合成香港中转枢纽");
-    expect(hkSelfOut?.isHostRef).toBe(true);
-    // All verified active paths are flowEligible === true
-    expect(hkCorridor.paths.every((p) => p.flowEligible)).toBe(true);
+    expect(layout.corridors.map((c) => c.kind)).toEqual(["fixed-relay", "direct", "direct", "direct"]);
+    expect(layout.corridors.map((c) => c.id)).toEqual([
+      "corridor-relay-c-l-hk",
+      "corridor-direct-c-l-hk",
+      "corridor-direct-c-l-la",
+      "corridor-direct-c-l-sv",
+    ]);
 
-    // Multi-account duplicate pair on LA deduplicates entry cards to 5 (not 6)
+    const hkRelayCorridor = layout.corridors[0];
+    expect(hkRelayCorridor.hub?.transitCount).toBe(18);
+    expect(hkRelayCorridor.hub?.hostId).toBe("c-l-hk");
+    expect(hkRelayCorridor.hub?.pendingCutoverNote?.title).toContain("未绑定规划池");
+    expect(hkRelayCorridor.headerBadge?.text).toContain("18 条待切换");
+    expect(hkRelayCorridor.headerBadge?.text).toContain("0 条接入");
+    expect(hkRelayCorridor.entries).toHaveLength(6);
+    expect(hkRelayCorridor.exits).toHaveLength(3);
+    expect(hkRelayCorridor.paths.every((p) => p.flowEligible)).toBe(true);
+
+    const hkDirectCorridor = layout.corridors[1];
+    expect(hkDirectCorridor.hub).toBeUndefined();
+    expect(hkDirectCorridor.entries).toHaveLength(7);
+    expect(hkDirectCorridor.entries.filter((e) => e.isHostRef)).toHaveLength(6);
+    expect(hkDirectCorridor.entries.filter((e) => !e.isHostRef)).toHaveLength(1);
+    const hkDirectExit = hkDirectCorridor.exits[0];
+    expect(hkDirectExit).toMatchObject({
+      landingId: "c-l-hk",
+      hostId: "c-l-hk",
+      name: "合成香港中转枢纽",
+      sameHostDirectOut: true,
+      isHostRef: true,
+    });
+    expect(hkDirectCorridor.paths.filter((p) => p.segment === "branch")).toHaveLength(7);
+    expect(hkDirectCorridor.paths.filter((p) => p.segment === "trunk")).toHaveLength(1);
+    expect(hkDirectCorridor.paths.filter((p) => p.arrowEnd)).toHaveLength(1);
+    expect(hkDirectCorridor.paths.find((p) => p.segment === "trunk")).toMatchObject({
+      id: "corridor-direct-out-c-l-hk",
+      arrowEnd: true,
+      landingIds: ["c-l-hk"],
+    });
+
+    // Multi-account duplicate pair on LA deduplicates entry cards to 5 (5 branches + 1 single right trunk = 6 paths, 1 arrowEnd)
     const laCorridor = layout.corridors.find((c) => c.id === "corridor-direct-c-l-la")!;
     expect(laCorridor.entries).toHaveLength(5);
-    expect(laCorridor.paths).toHaveLength(5);
+    expect(laCorridor.paths.filter((p) => p.segment === "branch")).toHaveLength(5);
+    expect(laCorridor.paths.filter((p) => p.segment === "trunk")).toHaveLength(1);
+    expect(laCorridor.paths.filter((p) => p.arrowEnd)).toHaveLength(1);
+    expect(laCorridor.paths).toHaveLength(6);
+  });
+
+  it("pairs fixed-relay and companion direct corridors by verified physical hostId even when runtime IDs differ", () => {
+    const now = Date.parse("2026-11-29T00:00:00Z");
+    const inv: Inventory = {
+      state: "owned",
+      accounts: [
+        { account: { id: "a1", displayName: "A1", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } }, usage: [], schedule: { nextResetAt: "" }, traffic: {} },
+      ],
+      endpoints: [
+        { id: "ep-1", entryId: "e-shared", nodeId: "host-e-shared", name: "共享入口", retired: false },
+        { id: "ep-2", entryId: "e-direct-only", nodeId: "host-e-direct", name: "仅直出入口", retired: false },
+        { id: "ep-3", entryId: "e-us", nodeId: "host-e-us", name: "北美入口", retired: false },
+      ],
+      nodes: [
+        { id: "host-e-shared", name: "共享入口" },
+        { id: "host-e-direct", name: "仅直出入口" },
+        { id: "host-e-us", name: "北美入口" },
+        { id: "host-hub", name: "合成枢纽主机" },
+        { id: "l-jp", name: "合成日本出口" },
+        { id: "l-us", name: "合成北美直连" },
+      ],
+      runtimes: [
+        { id: "e-shared", hostId: "host-e-shared", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: ["l-hub-direct"] },
+        { id: "e-direct-only", hostId: "host-e-direct", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: ["l-hub-direct"] },
+        { id: "e-us", hostId: "host-e-us", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: ["l-us"] },
+        { id: "r-hub-relay", hostId: "host-hub", certificateId: "a".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "l-hub-direct", hostId: "host-hub", certificateId: "b".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "l-jp", certificateId: "c".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "l-us", certificateId: "d".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+      ],
+      relayPools: [],
+      routes: [
+        { id: "rt-relay", accountId: "a1", entryId: "e-shared", relayId: "r-hub-relay", egressId: "l-jp", port: 24000, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-dir-shared", accountId: "a1", entryId: "e-shared", egressId: "l-hub-direct", port: 24000, enabled: true, hideNative: true, state: "verified" },
+        { id: "rt-dir-only", accountId: "a1", entryId: "e-direct-only", egressId: "l-hub-direct", port: 24000, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-us-1", accountId: "a1", entryId: "e-us", egressId: "l-us", port: 24000, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-us-2", accountId: "a1", entryId: "e-direct-only", egressId: "l-us", port: 24000, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-us-3", accountId: "a1", entryId: "e-shared", egressId: "l-us", port: 24000, enabled: true, hideNative: false, state: "verified" },
+      ],
+    };
+    const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+    const layout = buildCorridorTopologyLayout({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false });
+
+    // Companion direct corridor for host-hub stays paired right after r-hub-relay even though l-us has more routes
+    expect(layout.corridors.map((c) => c.id)).toEqual([
+      "corridor-relay-r-hub-relay",
+      "corridor-direct-l-hub-direct",
+      "corridor-direct-l-us",
+    ]);
+    const companion = layout.corridors[1];
+    expect(companion.exits[0]).toMatchObject({
+      landingId: "l-hub-direct",
+      hostId: "host-hub",
+      sameHostDirectOut: true,
+      isHostRef: true,
+      badgeText: "本机直出",
+    });
+    // Shared entry from the relay corridor appears first and is marked as a host reference with hideNative preserved
+    expect(companion.entries.map((e) => e.entryId)).toEqual(["e-shared", "e-direct-only"]);
+    expect(companion.entries[0]).toMatchObject({ isHostRef: true, hideNative: true });
+    expect(companion.entries[0].sublabel).toContain("隐藏直连");
+    expect(companion.entries[1]).toMatchObject({ isHostRef: false });
+  });
+
+  it("models direct corridor partial availability, single-trunk traffic aggregation, and deduplicated global summary", () => {
+    const now = Date.parse("2026-11-29T00:00:00Z");
+    const inv: Inventory = {
+      state: "owned",
+      accounts: [
+        { account: { id: "a1", displayName: "A1", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } }, usage: [], schedule: { nextResetAt: "" }, traffic: {} },
+      ],
+      endpoints: [],
+      nodes: [
+        { id: "e-ready", name: "就绪入口" },
+        { id: "e-unv", name: "待核验入口" },
+        { id: "l-mix", name: "合成混态落地" },
+      ],
+      runtimes: [
+        { id: "e-ready", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: ["l-mix"] },
+        { id: "e-unv", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: ["l-mix"] },
+        { id: "l-mix", certificateId: "a".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+      ],
+      relayPools: [],
+      routes: [
+        { id: "rt-ok", accountId: "a1", entryId: "e-ready", egressId: "l-mix", port: 24000, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-unv", accountId: "a1", entryId: "e-unv", egressId: "l-mix", port: 24000, enabled: true, hideNative: false, state: "pending" },
+      ],
+    };
+    const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+    const routeTraffic = new Map([
+      ["rt-ok", { state: "active" as const, uploadBytesPerSec: 1200, downloadBytesPerSec: 4800, sampledAt: new Date(now).toISOString(), windowMs: 10_000 }],
+      ["rt-unv", { state: "active" as const, uploadBytesPerSec: 999, downloadBytesPerSec: 999, sampledAt: new Date(now).toISOString(), windowMs: 10_000 }],
+    ]);
+    const layout = buildCorridorTopologyLayout({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false, routeTraffic });
+    const corridor = layout.corridors[0];
+    expect(corridor.directBadge).toMatchObject({ tone: "warning", partial: true });
+    expect(corridor.directBadge?.text).toBe("直连（2 条 · 1 可用）");
+    expect(corridor.paths.filter((p) => p.arrowEnd)).toHaveLength(1);
+    const okBranch = corridor.paths.find((p) => p.id === "corridor-direct-l-mix-e-ready")!;
+    const unvBranch = corridor.paths.find((p) => p.id === "corridor-direct-l-mix-e-unv")!;
+    const trunk = corridor.paths.find((p) => p.id === "corridor-direct-out-l-mix")!;
+    expect(okBranch).toMatchObject({ segment: "branch", arrowEnd: false, flowEligible: true, tone: "direct" });
+    expect(unvBranch).toMatchObject({ segment: "branch", arrowEnd: false, flowEligible: false, tone: "warning", dashed: true });
+    expect(trunk).toMatchObject({
+      segment: "trunk",
+      arrowEnd: true,
+      flowEligible: true,
+      partial: true,
+      tone: "direct",
+      routeIds: ["rt-ok", "rt-unv"],
+    });
+    expect(trunk.traffic).toMatchObject({ state: "active", uploadBytesPerSec: 1200, downloadBytesPerSec: 4800, attributableRouteCount: 1 });
+    // Global traffic deduplicates rt-ok across branch + trunk and excludes unverified rt-unv
+    expect(layout.summary.traffic).toMatchObject({ state: "active", uploadBytesPerSec: 1200, downloadBytesPerSec: 4800 });
+  });
+
+  it("builds safe add-entry RouteCanvas presets across direct, pool, and fixed-relay corridors without silently downgrading relay to direct", () => {
+    const now = Date.parse("2026-11-29T00:00:00Z");
+    const inv: Inventory = {
+      state: "owned",
+      accounts: [
+        {
+          account: {
+            id: "acct-1",
+            displayName: "合成账户",
+            desiredRevision: "2",
+            plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
+          },
+          entryIds: ["e-1", "e-2", "e-new"],
+          usage: [],
+          schedule: { nextResetAt: "" },
+          traffic: {},
+        },
+      ],
+      endpoints: [
+        { id: "ep-1", entryId: "e-1", nodeId: "e-1", name: "入口一", retired: false },
+        { id: "ep-2", entryId: "e-2", nodeId: "e-2", name: "入口二", retired: false },
+        { id: "ep-new", entryId: "e-new", nodeId: "e-new", name: "新入口", retired: false },
+      ],
+      nodes: [
+        { id: "e-1", name: "入口一" },
+        { id: "e-2", name: "入口二" },
+        { id: "e-new", name: "新入口" },
+        { id: "r-hk", name: "香港中转" },
+        { id: "r-sg", name: "新加坡中转" },
+        { id: "l-jp", name: "日本出口" },
+        { id: "l-tw", name: "台湾出口" },
+        { id: "l-us", name: "美西直连" },
+      ],
+      runtimes: [
+        { id: "e-1", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: ["l-us"] },
+        { id: "e-2", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "e-new", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: ["l-us"] },
+        { id: "r-hk", certificateId: "a".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "r-sg", certificateId: "b".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "l-jp", certificateId: "c".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "l-tw", certificateId: "d".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "l-us", certificateId: "e".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+      ],
+      relayPools: [
+        {
+          id: "pool-hk",
+          name: "香港预置池",
+          revision: "1",
+          strategy: { expected: 1, maxRttMs: 500 },
+          members: [{ nodeId: "r-hk", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.1", egressIpv4: "198.51.100.1", drained: false, nodeSuspended: false, runtimeReady: true }],
+          routeIds: [],
+        },
+        {
+          id: "pool-sg",
+          name: "新加坡活跃池",
+          revision: "1",
+          strategy: { expected: 1, maxRttMs: 500 },
+          members: [{ nodeId: "r-sg", certificateId: "b".repeat(64), ingressIpv4: "198.51.100.2", egressIpv4: "198.51.100.2", drained: false, nodeSuspended: false, runtimeReady: true }],
+          routeIds: ["rt-pool-1"],
+        },
+      ],
+      routes: [
+        { id: "rt-dir", accountId: "acct-1", entryId: "e-1", egressId: "l-us", port: 24000, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-pool-1", accountId: "acct-1", entryId: "e-1", relayPoolId: "pool-sg", egressId: "l-jp", activeRelayIds: ["r-sg"], port: 24000, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-leg-1", accountId: "acct-1", entryId: "e-1", relayId: "r-hk", egressId: "l-jp", pendingRelayPoolId: "pool-hk", pendingLegacyCutover: true, port: 24000, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-leg-2", accountId: "acct-1", entryId: "e-1", relayId: "r-hk", egressId: "l-tw", pendingRelayPoolId: "pool-hk", pendingLegacyCutover: true, port: 24000, enabled: true, hideNative: false, state: "verified" },
+      ],
+    };
+    const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+    const layout = buildCorridorTopologyLayout({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false });
+
+    // 1. Direct corridor -> relayMode=direct, preselected egressId=l-us, entry candidates enforce direct peer authorization
+    const directCorridor = layout.corridors.find((c) => c.id === "corridor-direct-l-us")!;
+    const directPreset = buildCorridorAddEntryPreset(directCorridor, inv, names);
+    expect(directPreset).toMatchObject({ relayMode: "direct", egressId: "l-us", initialStep: "entry-group" });
+    const directDraft = createInitialCanvasDraft(inv, { preset: directPreset });
+    expect(directDraft).toMatchObject({ started: true, relayMode: "direct", egressId: "l-us", rows: [] });
+    const directEntries = evaluateEntryCandidates(inv, names, directDraft, now);
+    expect(directEntries.find((c) => c.id === "e-new")?.eligible).toBe(true);
+    expect(directEntries.find((c) => c.id === "e-2")?.eligible).toBe(false);
+
+    // 2. Pool corridor with single unique compatible exit -> preselects pool + egressId
+    const poolCorridor = layout.corridors.find((c) => c.id === "corridor-pool-pool-sg")!;
+    const poolPreset = buildCorridorAddEntryPreset(poolCorridor, inv, names);
+    expect(poolPreset).toMatchObject({ relayMode: "existing-pool", existingPoolId: "pool-sg", egressId: "l-jp", initialStep: "entry-group" });
+
+    // 3. Fixed-relay with single deterministic pendingRelayPoolId & multiple exits -> preselects pending pool, leaves egressId empty
+    const relayCorridor = layout.corridors.find((c) => c.id === "corridor-relay-r-hk")!;
+    const relayPreset = buildCorridorAddEntryPreset(relayCorridor, inv, names);
+    expect(relayPreset).toMatchObject({ relayMode: "existing-pool", existingPoolId: "pool-hk", initialStep: "entry-group" });
+    expect(relayPreset.egressId).toBeUndefined();
+
+    // 4. Fixed-relay with multiple pending pools -> never downgrades to direct; focuses relay step for explicit user choice
+    const multiPendingInv: Inventory = {
+      ...inv,
+      routes: inv.routes.map((r) => (r.id === "rt-leg-2" ? { ...r, pendingRelayPoolId: "pool-sg" } : r)),
+    };
+    const multiPendingPreset = buildCorridorAddEntryPreset(relayCorridor, multiPendingInv, names);
+    expect(multiPendingPreset).toMatchObject({ relayMode: "existing-pool", initialStep: "relay" });
+    expect(multiPendingPreset.existingPoolId).toBeUndefined();
+    expect(resolveInitialCanvasStep(multiPendingPreset)).toBe("relay");
+
+    // 5. Fixed-relay with all-drained or empty pending pool -> never auto-binds unusable pool; focuses relay step
+    const drainedPendingInv: Inventory = {
+      ...inv,
+      relayPools: inv.relayPools!.map((p) =>
+        p.id === "pool-hk" ? { ...p, members: p.members.map((m) => ({ ...m, drained: true })) } : p,
+      ),
+    };
+    const drainedPendingPreset = buildCorridorAddEntryPreset(relayCorridor, drainedPendingInv, names);
+    expect(drainedPendingPreset).toMatchObject({ relayMode: "existing-pool", initialStep: "relay" });
+    expect(drainedPendingPreset.existingPoolId).toBeUndefined();
+    expect(drainedPendingPreset.contextNote).toContain("暂无可用未排空成员");
+
+    const emptyPendingOnlyInv: Inventory = {
+      ...inv,
+      relayPools: [{ ...inv.relayPools![0], members: [] }],
+    };
+    const emptyPendingPreset = buildCorridorAddEntryPreset(relayCorridor, emptyPendingOnlyInv, names);
+    expect(emptyPendingPreset).toMatchObject({ relayMode: "new-pool", initialStep: "relay" });
+    expect(emptyPendingPreset.existingPoolId).toBeUndefined();
+
+    // 6. Fixed-relay with no relay pools at all -> falls back to new-pool on relay step (never silent direct)
+    const noPoolInv: Inventory = { ...inv, relayPools: [] };
+    const noPoolPreset = buildCorridorAddEntryPreset(relayCorridor, noPoolInv, names);
+    expect(noPoolPreset).toMatchObject({ relayMode: "new-pool", initialStep: "relay" });
+    const noPoolDraft = createInitialCanvasDraft(noPoolInv, { preset: noPoolPreset });
+    expect(noPoolDraft).toMatchObject({ started: true, relayMode: "new-pool", existingPoolId: "", egressId: "" });
   });
 
   it("keeps one primary card per verified physical hostId across corridors, marks secondary positions as refs, and never merges distinct hosts by display name", () => {

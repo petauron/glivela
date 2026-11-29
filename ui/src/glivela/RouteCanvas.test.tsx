@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import type { AccountChangeResult, Inventory, RelayPoolView, Route } from "./control-types";
 import { RouteCanvas } from "./RouteCanvas";
+import { buildCorridorTopologyLayout } from "./relay-pool-model";
 import {
+  buildCorridorAddEntryPreset,
   createIdleSaveSession,
   createInitialCanvasDraft,
   createInitialDraftPool,
@@ -13,9 +15,11 @@ import {
   evaluateEntryCandidates,
   evaluateLandingCandidates,
   executeRouteCanvasSave,
+  resolveInitialCanvasStep,
   suggestDraftPoolId,
   validateRouteCanvasDraft,
   type RouteCanvasDraft,
+  type RouteCanvasPreset,
 } from "./route-canvas-model";
 
 vi.mock("@/components/SelectControl", () => ({
@@ -1299,5 +1303,118 @@ describe("RouteCanvas UI & Sheet interactions", () => {
 
     await runRecovery("rename-id");
     await runRecovery("reuse-existing");
+  });
+
+  it("opens contextual started drafts from corridor initialPreset with zero immediate writes while preserving blank default canvas", async () => {
+    const now = Date.parse("2026-11-29T00:00:00Z");
+    const inv = baseInventory({
+      routes: [
+        {
+          id: "rt-existing-direct",
+          accountId: "acct-1",
+          entryId: "entry-a",
+          egressId: "landing-shared",
+          port: 24000,
+          enabled: true,
+          hideNative: false,
+          state: "verified",
+        },
+        {
+          id: "rt-existing-relay",
+          accountId: "acct-1",
+          entryId: "entry-a",
+          relayId: "relay-1",
+          egressId: "landing-shared",
+          pendingRelayPoolId: "pool-shared",
+          pendingLegacyCutover: true,
+          port: 24000,
+          enabled: true,
+          hideNative: false,
+          state: "verified",
+        },
+      ],
+    });
+    const names = namesOf(inv);
+    const layout = buildCorridorTopologyLayout({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false });
+    const directCorridor = layout.corridors.find((c) => c.id === "corridor-direct-landing-shared")!;
+    const relayCorridor = layout.corridors.find((c) => c.id === "corridor-relay-relay-1")!;
+    const directPreset: RouteCanvasPreset = buildCorridorAddEntryPreset(directCorridor, inv, names);
+    const relayPreset: RouteCanvasPreset = buildCorridorAddEntryPreset(relayCorridor, inv, names);
+
+    const executeBatch = vi.fn(async () => {});
+    const onClose = vi.fn();
+    const div = document.createElement("div");
+    document.body.append(div);
+    const root = createRoot(div);
+    try {
+      // 1. Default blank RouteCanvas still renders empty start screen when initialPreset is omitted
+      await act(async () => {
+        root.render(
+          <RouteCanvas
+            inventory={inv}
+            names={names}
+            now={now}
+            busy={false}
+            executeBatch={executeBatch}
+            onRefreshInventory={async () => inv}
+            onClose={onClose}
+          />,
+        );
+      });
+      expect(div.querySelector('[data-canvas-empty="true"]')).not.toBeNull();
+      expect(div.querySelector(".gl-rc-preset-banner")).toBeNull();
+      expect(executeBatch).not.toHaveBeenCalled();
+
+      // 2. Direct corridor preset opens started draft with preselected landing & zero writes on open/cancel
+      await act(async () => {
+        root.render(
+          <RouteCanvas
+            key="direct-preset"
+            inventory={inv}
+            names={names}
+            now={now}
+            busy={false}
+            initialPreset={directPreset}
+            executeBatch={executeBatch}
+            onRefreshInventory={async () => inv}
+            onClose={onClose}
+          />,
+        );
+      });
+      expect(div.querySelector('[data-canvas-empty="true"]')).toBeNull();
+      expect(div.querySelector(".gl-rc-preset-banner")?.textContent).toContain("Landing Shared");
+      expect(div.textContent).toContain("Landing Shared");
+      expect(executeBatch).not.toHaveBeenCalled();
+
+      const cancelBtn = [...div.querySelectorAll("button")].find((b) => b.textContent?.trim() === "取消") as HTMLButtonElement;
+      expect(cancelBtn).toBeDefined();
+      await act(async () => cancelBtn.click());
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(executeBatch).not.toHaveBeenCalled();
+
+      // 3. Fixed-relay corridor preset opens pooled draft (never direct) with deterministic pending pool preselected
+      expect(resolveInitialCanvasStep(relayPreset)).toBe("entry-group");
+      await act(async () => {
+        root.render(
+          <RouteCanvas
+            key="relay-preset"
+            inventory={inv}
+            names={names}
+            now={now}
+            busy={false}
+            initialPreset={relayPreset}
+            executeBatch={executeBatch}
+            onRefreshInventory={async () => inv}
+            onClose={onClose}
+          />,
+        );
+      });
+      expect(div.querySelector('[data-preset-kind="fixed-relay"]')?.textContent).toContain("Shared HK Pool");
+      expect(div.textContent).toContain("Shared HK Pool");
+      expect(executeBatch).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      div.remove();
+    }
   });
 });
