@@ -24,6 +24,7 @@ type subscriptionContent struct {
 	items                 []glivela.SubscriptionItem
 	body                  []byte
 	contentType, userInfo string
+	placeholder           bool
 }
 
 // The public TLS edge belongs to the installer's existing generic ingress.
@@ -103,7 +104,11 @@ func SubscriptionHandler(store *Store) http.Handler {
 			}
 		}
 		if format == "shadowrocket" && profile != "aethersailor" {
-			content.body, err = glivela.RenderShadowrocketNodes(content.body)
+			if content.placeholder {
+				content.body, err = glivela.RenderLinksPlaceholder(false)
+			} else {
+				content.body, err = glivela.RenderShadowrocketNodes(content.body)
+			}
 			if err != nil {
 				http.Error(w, "subscription nodes unavailable", http.StatusServiceUnavailable)
 				return
@@ -174,27 +179,58 @@ func (s *Store) subscriptionAccountLocked(ctx context.Context, accountID string,
 	names := map[string]string{}
 	byID := map[string]glivela.CredentialMaterial{}
 	entryNodes := map[string]Node{}
-	hiddenNative, publishedBases := map[string]bool{}, map[string]bool{}
+	allEntries := map[string]Node{}
+	credEnabled := map[string]bool{}
+	for _, credential := range account.Credentials {
+		credEnabled[credential.ID] = credential.Enabled && active[credential.ID]
+	}
+	hiddenNative, publishedBases, expectedRouteCreds := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, grant := range account.Grants {
-		if grant.Deployable() && grant.HideNative {
-			hiddenNative[grant.Base.ID] = true
+		if grant.Deployable() {
+			if grant.HideNative {
+				hiddenNative[grant.Base.ID] = true
+			}
+			if credEnabled[grant.Base.ID] && credEnabled[grant.Route.ID] {
+				expectedRouteCreds[grant.Route.ID] = true
+			}
 		}
 	}
 	for _, node := range s.nodes {
-		if node.Desired.Entry != nil && s.subscriptionNodeEnabled(node, now) {
-			entryNodes[node.ID] = node
+		if node.Desired.Entry != nil {
+			allEntries[node.ID] = node
+			if s.subscriptionNodeEnabled(node, now) {
+				entryNodes[node.ID] = node
+			}
 		}
 	}
+	configMismatch := false
 	for _, credential := range account.Credentials {
 		if !credential.Enabled || !active[credential.ID] {
 			continue
 		}
+		if credential.Kind == glivela.RouteCredential && !expectedRouteCreds[credential.ID] {
+			continue
+		}
 		entry, found := entryNodes[credential.EntryID]
 		if !found {
+			if rawEntry, exists := allEntries[credential.EntryID]; exists && !s.suspended(rawEntry.ID, now) && rawEntry.TransportTail == nil {
+				configMismatch = true
+			}
 			continue
 		}
 		material := glivela.CredentialMaterial{Credential: credential, ProtocolID: m.ProtocolSecrets[credential.ID], HysteriaAuth: m.HysteriaSecrets[credential.ID], HysteriaIdentity: account.HysteriaIdentities[credential.ID]}
+		hasPublishableEndpoint := false
+		for _, endpoint := range m.Endpoints {
+			if endpoint.Reality.EntryID != credential.EntryID || endpoint.Retired || realityChangePending(endpoint) || !endpoint.QuotaAppliedEnabled || endpoint.TotalBytes > 0 && endpoint.UsedBytes >= endpoint.TotalBytes {
+				continue
+			}
+			hasPublishableEndpoint = true
+			break
+		}
 		if !slices.Contains(entry.Desired.Entry.Credentials, material) {
+			if hasPublishableEndpoint {
+				configMismatch = true
+			}
 			continue
 		}
 		for _, endpoint := range m.Endpoints {
@@ -218,26 +254,34 @@ func (s *Store) subscriptionAccountLocked(ctx context.Context, accountID string,
 			if prefix := importedLandingRegionPrefix(service.RegionCode); issued == "" && prefix != service.RegionCode && !strings.ContainsAny(name, "|｜") && !strings.HasPrefix(name, prefix) && len([]rune(prefix+"｜"+name)) <= glivela.MaxDisplayNameLength {
 				name = prefix + "｜" + name
 			}
-			if endpoint.VLESSEnabled && realityNodeMatches(entry, endpoint) {
-				link, err := glivela.LinkForCredential(endpoint.Reality, material, name)
-				if err != nil {
-					return subscriptionContent{}, errSubscriptionUnverified
-				}
-				byID[credential.ID], links[credential.ID], names[credential.ID] = material, link, name
-				if credential.Kind == glivela.NativeCredential {
-					entries = append(entries, glivela.NativeEntry{Material: material, Protocol: glivela.VLESSReality, Link: link})
+			if endpoint.VLESSEnabled {
+				if realityNodeMatches(entry, endpoint) {
+					link, err := glivela.LinkForCredential(endpoint.Reality, material, name)
+					if err != nil {
+						return subscriptionContent{}, errSubscriptionUnverified
+					}
+					byID[credential.ID], links[credential.ID], names[credential.ID] = material, link, name
+					if credential.Kind == glivela.NativeCredential {
+						entries = append(entries, glivela.NativeEntry{Material: material, Protocol: glivela.VLESSReality, Link: link})
+					}
+				} else {
+					configMismatch = true
 				}
 			}
-			if credential.Kind == glivela.NativeCredential && endpoint.HysteriaEnabled && endpoint.Hysteria != nil && slices.Contains(entry.Desired.Entry.HysteriaEndpoints, *endpoint.Hysteria) {
-				expires, err := glivela.HysteriaCertificateNotAfter(*endpoint.Hysteria)
-				if err != nil || !expires.After(now) {
-					continue
+			if credential.Kind == glivela.NativeCredential && endpoint.HysteriaEnabled {
+				if endpoint.Hysteria == nil || !slices.Contains(entry.Desired.Entry.HysteriaEndpoints, *endpoint.Hysteria) {
+					configMismatch = true
+				} else {
+					expires, err := glivela.HysteriaCertificateNotAfter(*endpoint.Hysteria)
+					if err != nil || !expires.After(now) {
+						continue
+					}
+					link, err := glivela.Hysteria2LinkForCredential(*endpoint.Hysteria, material, name+" · HY2")
+					if err != nil {
+						return subscriptionContent{}, errSubscriptionUnverified
+					}
+					entries = append(entries, glivela.NativeEntry{Material: material, Protocol: glivela.Hysteria2, Link: link})
 				}
-				link, err := glivela.Hysteria2LinkForCredential(*endpoint.Hysteria, material, name+" · HY2")
-				if err != nil {
-					return subscriptionContent{}, errSubscriptionUnverified
-				}
-				entries = append(entries, glivela.NativeEntry{Material: material, Protocol: glivela.Hysteria2, Link: link})
 			}
 		}
 	}
@@ -298,12 +342,25 @@ func (s *Store) subscriptionAccountLocked(ctx context.Context, accountID string,
 	entries = slices.DeleteFunc(entries, func(entry glivela.NativeEntry) bool {
 		return entry.Protocol == glivela.VLESSReality && hiddenNative[entry.Material.Credential.ID] && !publishedBases[entry.Material.Credential.ID]
 	})
-	if len(entries) == 0 {
-		return subscriptionContent{}, errSubscriptionUnverified
-	}
 	result := subscriptionContent{contentType: "text/plain; charset=utf-8", userInfo: "upload=0; download=" + strconv.FormatInt(quota.UsedBytes, 10) + "; total=" + strconv.FormatInt(account.Account.Plan.TotalBytes, 10)}
 	if account.Account.Plan.ExpiryTime > 0 {
 		result.userInfo += "; expire=" + strconv.FormatInt(account.Account.Plan.ExpiryTime/1000, 10)
+	}
+	if len(entries) == 0 {
+		if configMismatch {
+			return subscriptionContent{}, errSubscriptionUnverified
+		}
+		result.placeholder = true
+		if mihomo {
+			result.body, result.items, err = glivela.RenderMihomoPlaceholder()
+			result.contentType = "application/yaml; charset=utf-8"
+		} else {
+			result.body, err = glivela.RenderLinksPlaceholder(true)
+		}
+		if err != nil {
+			return subscriptionContent{}, errSubscriptionUnverified
+		}
+		return result, nil
 	}
 	if mihomo {
 		result.body, result.items, err = glivela.RenderMihomo(entries, account.Account.ID, glivela.FixedMode, routes, m.SubscriptionOrders[accountID].IDs)

@@ -244,7 +244,7 @@ func (s *Store) saveSubscriptionPresentationLocked(ctx context.Context, current,
 		if errors.Is(err, errSubscriptionMissing) {
 			continue
 		}
-		if err != nil {
+		if err != nil || content.placeholder {
 			return invalid
 		}
 		before[account.Account.ID] = content.items
@@ -257,12 +257,12 @@ func (s *Store) saveSubscriptionPresentationLocked(ctx context.Context, current,
 	defer func() { s.subscriptionNames = current.Names; s.subscriptionLandings = current.Landings }()
 	for id, items := range before {
 		content, err := s.subscriptionAccountLocked(ctx, id, true)
-		if err != nil || !slices.EqualFunc(items, content.items, func(a, b glivela.SubscriptionItem) bool {
+		if err != nil || content.placeholder || !slices.EqualFunc(items, content.items, func(a, b glivela.SubscriptionItem) bool {
 			return a.ID == b.ID && a.Kind == b.Kind && a.Protocol == b.Protocol
 		}) {
 			return invalid
 		}
-		if _, err = s.subscriptionAccountLocked(ctx, id, false); err != nil {
+		if plainContent, err := s.subscriptionAccountLocked(ctx, id, false); err != nil || plainContent.placeholder {
 			return invalid
 		}
 	}
