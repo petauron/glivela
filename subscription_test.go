@@ -2,8 +2,11 @@ package glivela
 
 import (
 	"encoding/base64"
+	"net/url"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestRenderLinksReplacesEntryRegionWithLandingRegion(t *testing.T) {
@@ -154,5 +157,60 @@ func TestConfiguredSubscriptionNames(t *testing.T) {
 	unknown := "🇺🇸 美国｜Custom-CN2-9"
 	if compactSubscriptionName(unknown) != unknown {
 		t.Fatal("custom name was changed")
+	}
+}
+
+func TestRenderEmptyPlaceholderFormats(t *testing.T) {
+	plain, err := RenderLinksPlaceholder(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(strings.TrimSpace(string(plain)))
+	if err != nil || parsed.Scheme != "ss" || parsed.Host != "127.0.0.1:1" || parsed.Fragment != EmptySubscriptionPlaceholderName {
+		t.Fatalf("unexpected placeholder URI: %q err=%v", string(plain), err)
+	}
+	encoded, err := RenderLinksPlaceholder(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(string(encoded))
+	if err != nil || string(decoded) != string(plain) {
+		t.Fatalf("base64 placeholder mismatch: %q vs %q err=%v", string(decoded), string(plain), err)
+	}
+	mihomo, items, err := RenderMihomoPlaceholder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Kind != "placeholder" || items[0].Name != EmptySubscriptionPlaceholderName {
+		t.Fatalf("unexpected placeholder items: %+v", items)
+	}
+	var doc struct {
+		Proxies []struct {
+			Name   string `yaml:"name"`
+			Type   string `yaml:"type"`
+			Server string `yaml:"server"`
+			Port   int    `yaml:"port"`
+		} `yaml:"proxies"`
+		Groups []struct {
+			Name    string   `yaml:"name"`
+			Proxies []string `yaml:"proxies"`
+		} `yaml:"proxy-groups"`
+	}
+	if err := yaml.Unmarshal(mihomo, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Proxies) != 1 || doc.Proxies[0].Name != EmptySubscriptionPlaceholderName || doc.Proxies[0].Type != "ss" || doc.Proxies[0].Server != "127.0.0.1" || doc.Proxies[0].Port != 1 {
+		t.Fatalf("unexpected placeholder Mihomo proxy: %+v", doc.Proxies)
+	}
+	if len(doc.Groups) != 1 || doc.Groups[0].Name != "节点选择" || len(doc.Groups[0].Proxies) != 2 || doc.Groups[0].Proxies[0] != EmptySubscriptionPlaceholderName || doc.Groups[0].Proxies[1] != "DIRECT" {
+		t.Fatalf("unexpected placeholder Mihomo groups: %+v", doc.Groups)
+	}
+	aether, err := RenderAethersailorProfile(mihomo, items)
+	if err != nil || !strings.Contains(string(aether), EmptySubscriptionPlaceholderName) {
+		t.Fatalf("Aethersailor placeholder failed: err=%v body=%q", err, string(aether))
+	}
+	srConf, err := RenderShadowrocketProfile(aether)
+	if err != nil || !strings.Contains(string(srConf), "[Proxy Group]") || !strings.Contains(string(srConf), "[Rule]") || !strings.Contains(string(srConf), EmptySubscriptionPlaceholderName) {
+		t.Fatalf("Shadowrocket Aethersailor placeholder failed: err=%v", err)
 	}
 }

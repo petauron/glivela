@@ -28,6 +28,9 @@ type SubscriptionOrderView struct {
 }
 
 func subscriptionOrderView(order glivela.SubscriptionOrder, content subscriptionContent) SubscriptionOrderView {
+	if content.placeholder {
+		content.items = nil
+	}
 	items := content.items
 	if items == nil {
 		items = []glivela.SubscriptionItem{}
