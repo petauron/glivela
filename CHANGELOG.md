@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/petauron/glivela/compare/v0.5.0...v0.6.0) (2026-11-29)
+
+
+### Features
+
+* **ui:** separate route corridors and aggregate landing links ([#264](https://github.com/petauron/glivela/issues/264)) ([c35598c](https://github.com/petauron/glivela/commit/c35598c02a120891ec1803a413ef58b603ecc248)), closes [#263](https://github.com/petauron/glivela/issues/263)
+
 ## [0.5.0](https://github.com/petauron/glivela/compare/v0.4.0...v0.5.0) (2026-11-29)
 
 
