@@ -50,6 +50,15 @@ type configuration struct {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "activate-node-role" {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := activateNodeRoleCommand(ctx, os.Args[2:], os.Stdout); err != nil {
+			log.Printf("Glivela node role activation failed: %v", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "stage-node-pair" {
 		if err := stageNodePairCommand(context.Background(), os.Args[2:], os.Stdout); err != nil {
 			log.Print("Glivela node pairing not confirmed; retain the existing installation and recovery bootstrap")
@@ -204,11 +213,15 @@ func readConfigurationMode(path string, maintenance bool) (configuration, error)
 		return cfg, errors.New("invalid bootstrap configuration")
 	}
 	var extra any
-	if decoder.Decode(&extra) != io.EOF || cfg.Mode != "controller" && cfg.Mode != "node" && cfg.Mode != "verifier" && cfg.Mode != "node-pair" {
+	if decoder.Decode(&extra) != io.EOF || cfg.Mode != "controller" && cfg.Mode != "node" && cfg.Mode != "verifier" && cfg.Mode != "node-pair" && cfg.Mode != "node-host" {
 		return cfg, errors.New("invalid bootstrap mode")
 	}
 	if cfg.Mode == "node-pair" {
 		return cfg, validateNodePair(cfg)
+	}
+	if cfg.Mode == "node-host" {
+		_, err := nodeHostRoles(cfg)
+		return cfg, err
 	}
 	if cfg.EntryNode != nil || cfg.LandingNode != nil {
 		return cfg, errors.New("paired roles require the node-pair bootstrap")
@@ -301,6 +314,9 @@ func run(ctx context.Context, path string) error {
 func runConfiguration(ctx context.Context, cfg configuration) error {
 	if cfg.Mode == "node-pair" {
 		return runNodePair(ctx, cfg)
+	}
+	if cfg.Mode == "node-host" {
+		return runNodeHost(ctx, cfg)
 	}
 	unlock, err := control.LockDirectory(cfg.Directory)
 	if err != nil {

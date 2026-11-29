@@ -121,6 +121,28 @@ This does not authorize editing journals, replaying an old ledger or changing
 unrelated nodes. Installation success is distinct from fresh runtime receipts
 and a real subscription client request through the expected exit.
 
+## Installing a unified node
+
+Install Glivela Node with the private controller address, interface and trusted
+CA. The native manager waits for enrollments and starts no proxy worker at this
+stage. Register the certificate fingerprint and desired configuration with the
+existing controller endpoint `/v1/admin/entries` or `/v1/admin/landings` when
+the corresponding role is needed. On the managed host, save that certificate
+and private key in one root-owned `0600` PEM file. Use the installed Glivela
+executable and the persistent package bootstrap recorded in the installation
+inventory.
+
+```sh
+glivela activate-node-role -config /path/to/installed/node.json \
+  -role entry -identity /private/entry-identity.pem
+```
+
+Use `-role landing` with an independently enrolled identity for forwarding and
+exit. Activation verifies the certificate and assigned role against the private
+controller, preserves the other role's process and state, and rejects attempts
+to overwrite a different identity. The controller's applied receipt remains
+the source of runtime readiness.
+
 ## Independent client-only landing
 
 A separately enrolled landing may set `clientOnly:true` with render format 5.
