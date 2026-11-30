@@ -37,14 +37,15 @@ it("mounts the managed panel, accepts host updates and opens no host business st
   vi.stubGlobal("fetch", request);
   vi.stubGlobal("EventSource", class { close = close; onmessage = null; });
   const data = hostAppData();
-  const props: AppWorkspaceProps = { data, group: { id: "glivela", appKey: "vastora-official/meridian", instances: [], legacyControllers: [] }, language: "zh-CN", showSite: false, mutate: async operation => { await operation(); }, onManage: vi.fn(), onUpgrade: vi.fn(), onClients: vi.fn(), onReality: vi.fn() };
+  const props: AppWorkspaceProps = { data, group: { id: "glivela", appKey: "vastora-official/glivela", instances: [], legacyControllers: [] }, language: "zh-CN", showSite: false, mutate: async operation => { await operation(); }, onManage: vi.fn(), onUpgrade: vi.fn(), onClients: vi.fn(), onReality: vi.fn() };
   const element = document.createElement("div"); document.body.append(element);
   let handle: ReturnType<typeof mount> | undefined;
   try {
     expect(apiVersion).toBe(1);
     await act(async () => { handle = mount(element, props); });
+    expect(element.querySelector('[data-app-workspace="vastora-official/glivela"]')).not.toBeNull();
     expect(element.textContent).toContain("Glivela 控制端尚未就绪");
-    const application = { id: "controller-example", name: "Glivela", nodeId: "node-example", siteId: "site-example", appKey: "vastora-official/meridian", image: "example-image", status: "running", runtime: "docker", updateAvailable: false, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
+    const application = { id: "controller-example", name: "Glivela", nodeId: "node-example", siteId: "site-example", appKey: "vastora-official/glivela", image: "example-image", status: "running", runtime: "docker", updateAvailable: false, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
     const service = { id: "service-example", applicationId: application.id, siteId: application.siteId, name: "controller", protocol: "https" as const, containerPort: 7443, hostPort: 7443, endpoint: "192.0.2.20:7443", source: "catalog" as const, management: true, status: "ready", createdAt: application.createdAt, updatedAt: application.updatedAt };
     await act(async () => handle!.update({ ...props, language: "en", data: { ...data, services: [service] }, group: { ...props.group, controller: { application, siteName: "example", services: [service], publications: [], realityServices: [], realityPublications: [], locked: false } } }));
     expect(element.querySelector("h1")?.textContent).toBe("节点");

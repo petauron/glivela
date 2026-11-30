@@ -4,6 +4,8 @@ export const threeXUIAppKey = "vastora-official/3x-ui";
 
 export const meridianAppKey = "vastora-official/meridian";
 
+export const glivelaAppKey = "vastora-official/glivela";
+
 export type InstalledAppInstance = {
   application: Application;
   controller?: Application;
@@ -41,7 +43,7 @@ export function serviceNeedsAttention(service: Service) {
 export function showInstalledNode(instance: InstalledAppInstance) {
   const legacyControllerOnly = instance.application.appKey === threeXUIAppKey && instance.application.role === "master"
     && instance.application.id === instance.application.controllerApplicationId && instance.realityServices.length === 0;
-  const meridianControllerOnly = instance.application.appKey === meridianAppKey && instance.realityServices.length === 0
+  const glivelaControllerOnly = (instance.application.appKey === glivelaAppKey || instance.application.appKey === meridianAppKey) && instance.realityServices.length === 0
     && instance.services.some((service) => service.appProtocol === "meridian/subscription");
-  return !legacyControllerOnly && !meridianControllerOnly;
+  return !legacyControllerOnly && !glivelaControllerOnly;
 }
