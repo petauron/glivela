@@ -90,5 +90,6 @@ func (s *Store) BindHost(ctx context.Context, nodeID, expectedAgentID, agentID s
 		return errors.New("control: host binding write not confirmed")
 	}
 	s.hostBindings = observed.Bindings
+	s.signalBusinessChangeLocked()
 	return err
 }

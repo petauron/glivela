@@ -61,7 +61,8 @@ func ConfigurePanelAccess(server *http.Server, store *Store, administrators []st
 	if _, err = leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "panel.glivela.internal", KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err != nil {
 		return errors.New("control: panel server expired or untrusted")
 	}
-	handler, err := controllerHandler(store, append(append([]string{}, administrators...), CertificateID(client)))
+	admins := append(append([]string{}, administrators...), CertificateID(client))
+	handler, err := controllerHandler(store, admins)
 	if err != nil {
 		return err
 	}
@@ -74,6 +75,6 @@ func ConfigurePanelAccess(server *http.Server, store *Store, administrators []st
 		}
 		return privateTLS, nil
 	}
-	server.Handler = newControlHTTP(store, handler)
+	server.Handler = newControlHTTP(store, handler, admins)
 	return nil
 }

@@ -1,12 +1,11 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 
 type Request = <T>(operation: string, body: unknown, signal?: AbortSignal) => Promise<T>;
-function client(applicationId?: string): Request {
-  const base = applicationId ? `/api/v1/applications/${encodeURIComponent(applicationId)}/panel/v1/admin` : "/v1/admin";
+function client(base: string, managed: boolean): Request {
   return async <T,>(operation: string, body: unknown, signal?: AbortSignal): Promise<T> => {
     if (!/^[a-z-]+$/.test(operation)) throw new Error("应用操作无效。");
     const headers = new Headers({ "Content-Type": "application/json" });
-    if (applicationId) {
+    if (managed) {
       const cookie = document.cookie.split(";").map(v => v.trim()).find(v => v.startsWith("vastora_csrf="));
       if (cookie) headers.set("X-CSRF-Token", decodeURIComponent(cookie.slice("vastora_csrf=".length)));
     }
@@ -34,9 +33,14 @@ function client(applicationId?: string): Request {
     return response.json() as Promise<T>;
   };
 }
-const Access = createContext<Request>(client());
-export function ControlAccessProvider({ applicationId, children }: { applicationId: string; children: ReactNode }) {
-  const request = useMemo(() => client(applicationId), [applicationId]);
-  return <Access.Provider value={request}>{children}</Access.Provider>;
+function controlAccess(applicationId?: string) {
+  const base = applicationId ? `/api/v1/applications/${encodeURIComponent(applicationId)}/panel/v1/admin` : "/v1/admin";
+  return { request: client(base, Boolean(applicationId)), businessEventsURL: `${base}/business/events` };
 }
-export const useControlRequest = () => useContext(Access);
+const Access = createContext(controlAccess());
+export function ControlAccessProvider({ applicationId, children }: { applicationId: string; children: ReactNode }) {
+  const access = useMemo(() => controlAccess(applicationId), [applicationId]);
+  return <Access.Provider value={access}>{children}</Access.Provider>;
+}
+export const useControlRequest = () => useContext(Access).request;
+export const useBusinessEventsURL = () => useContext(Access).businessEventsURL;

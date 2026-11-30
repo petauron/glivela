@@ -217,6 +217,7 @@ func (s *Store) saveSocketCutoversLocked(next map[string]SocketCutover) error {
 			return err
 		}
 		s.socketCutovers = map[string]SocketCutover{}
+		s.signalBusinessChangeLocked()
 		return nil
 	}
 	state := socketCutoverState{Version: 1, Cutovers: next}
@@ -224,6 +225,7 @@ func (s *Store) saveSocketCutoversLocked(next map[string]SocketCutover) error {
 		return err
 	}
 	s.socketCutovers = next
+	s.signalBusinessChangeLocked()
 	return nil
 }
 

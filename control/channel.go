@@ -38,7 +38,7 @@ func NewServer(address string, store *Store, certificate tls.Certificate, client
 	if err != nil {
 		return nil, err
 	}
-	return &http.Server{Addr: address, Handler: newControlHTTP(store, handler), TLSConfig: configuration,
+	return &http.Server{Addr: address, Handler: newControlHTTP(store, handler, administrators), TLSConfig: configuration,
 		HTTP2:             &http.HTTP2Config{SendPingTimeout: time.Minute, PingTimeout: 20 * time.Second, WriteByteTimeout: 10 * time.Second},
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second,
 		WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}, nil

@@ -55,6 +55,7 @@ type Store struct {
 	nodesFlushInterval   time.Duration
 	availability         availabilityState
 	business             *businessState
+	businessChanged      chan struct{}
 	managementUI         http.Handler
 	latencies            map[string]*latencyRecord
 	latencyHistory       *latencyHistoryState
@@ -497,6 +498,7 @@ func (s *Store) Exchange(ctx context.Context, certificate string, receipt *Obser
 		s.nodes = next
 		s.nodesDirty = true
 		s.publishSpeedNodesLocked()
+		s.signalBusinessChangeLocked()
 	}
 	if err := s.finalizeRollingBackCutoversLocked(s.nodes, now); err != nil {
 		return Desired{}, err
@@ -663,6 +665,7 @@ func (s *Store) commit(nodes map[string]Node) error {
 	}
 	s.wakeSpeedNodeChangesLocked(nodes)
 	s.nodes = nodes
+	s.signalBusinessChangeLocked()
 	s.nodesDirty = true
 	s.nodesCommittedAt = time.Time{}
 	s.publishSpeedNodesLocked()

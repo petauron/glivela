@@ -19,9 +19,10 @@ protoc 36.2, protoc-gen-go v1.36.12 and protoc-gen-go-grpc v1.6.2:
 ```sh
 protoc --go_out=. --go_opt=module=github.com/petauron/glivela \
   --go-grpc_out=. --go-grpc_opt=module=github.com/petauron/glivela \
-  proto/glivela/control/v1/control.proto
+  proto/glivela/control/v1/control.proto proto/glivela/control/v1/panel.proto
 ```
 
 Tool binaries stay outside the repository. Runtime dependencies are pinned in
-`go.mod`/`go.sum`. These add HTTP/2/gRPC/Protobuf maintenance and binary size;
-no browser gRPC client, shared Vastora identity or new listener is introduced.
+`go.mod`/`go.sum`. The separate panel stream is read-only and accepts the existing
+management certificate on the private listener. Vastora forwards its snapshots
+as SSE over the browser's existing authenticated session.

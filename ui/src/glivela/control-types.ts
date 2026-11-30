@@ -185,6 +185,7 @@ export type Suspension = { reason: string; changedAt: string; resumeAt?: string 
 
 export type Inventory = {
   state: string;
+  businessEventStream?: boolean;
   availability?: { revision: string; nodes: Record<string, Suspension> };
   accounts: Account[];
   endpoints: { id: string; entryId: string; nodeId: string; name: string; retired: boolean; nextResetAt?: string }[];

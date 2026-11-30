@@ -105,6 +105,7 @@ func (s *Store) SetAvailability(id, reason string, resumeAt time.Time, expected 
 		return err
 	}
 	s.availability = next
+	s.signalBusinessChangeLocked()
 	// The transitional reader consumes counters even while publication is held.
 	// Never erase the receipt: a restart during suspension must not lose usage.
 	nodes := s.copy()
@@ -244,6 +245,7 @@ func (s *Store) retainQuotaSuspensions(nodes map[string]Node) error {
 		return err
 	}
 	s.availability = next
+	s.signalBusinessChangeLocked()
 	return nil
 }
 

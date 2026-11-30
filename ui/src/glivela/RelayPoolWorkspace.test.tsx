@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { latencyKey, type RouteLatency } from "./RouteLatency";
 import type { Inventory, SocketCutoverPlan } from "./control-types";
 import { GlivelaControl } from "./Control";
+import { ControlAccessProvider } from "./ControlAccess";
 import { RelayPoolWorkspace } from "./RelayPoolWorkspace";
 import { RouteWorkspace } from "./RouteWorkspace";
 
@@ -15,6 +16,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
+
+function stubBusinessEvents() {
+  const sources: TestEventSource[] = [];
+  class TestEventSource {
+    onmessage?: (event: { data: string }) => void;
+    onerror?: () => void;
+    closed = false;
+    constructor(readonly url: string) { sources.push(this); }
+    emit(inventory: Inventory) { this.onmessage?.({ data: JSON.stringify(inventory) }); }
+    close() { this.closed = true; }
+  }
+  vi.stubGlobal("EventSource", TestEventSource);
+  return sources;
+}
 
 async function openWorkspaceView(container: HTMLElement, label: "线路概览" | "线路列表" | "拓扑图" | "高级管理") {
   const btn = [...container.querySelectorAll('[aria-label="线路视图"] button')].find((b) =>
@@ -560,13 +575,15 @@ it("opens existing pool with id='new' in edit mode instead of colliding with cre
   }
 });
 
-it("prevents an older out-of-order refresh() from overwriting a newer pools background poll()", async () => {
+it("keeps a newer live route snapshot when an older inventory read finishes late", async () => {
   vi.useFakeTimers();
   const baseNow = Date.parse("2026-11-28T12:00:00Z");
   vi.setSystemTime(baseNow);
   Object.defineProperty(document, "hidden", { configurable: true, value: false });
 
   const inv1 = fixtureInventory(baseNow);
+  inv1.businessEventStream = true;
+  const sources = stubBusinessEvents();
   let businessCall = 0;
   let resolveOldRefresh: ((res: Response) => void) | undefined;
 
@@ -594,10 +611,6 @@ it("prevents an older out-of-order refresh() from overwriting a newer pools back
             resolveOldRefresh = resolve;
           });
         }
-        // Triggered later by pools poll() (newer seq=3), resolves FIRST!
-        const newerPoll = fixtureInventory(Date.now());
-        newerPoll.relayPools![0].name = "AP Pool Newer Poll";
-        return new Response(JSON.stringify(newerPoll), { headers: { "Content-Type": "application/json" } });
       }
       return new Response(JSON.stringify({}), { headers: { "Content-Type": "application/json" } });
     }),
@@ -631,23 +644,25 @@ it("prevents an older out-of-order refresh() from overwriting a newer pools back
     });
     expect(businessCall).toBe(2);
 
-    // Switch to unified routes page while refresh (seq=2) is still in flight; advance 15s -> poll() (seq=3) resolves FIRST
+    // Enter Routes while the refresh is still in flight.
     const routesNav = [...div.querySelectorAll("nav button")].find((b) => b.textContent?.trim() === "线路") as HTMLButtonElement;
     await act(async () => routesNav.click());
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15_000);
-    });
-    expect(businessCall).toBe(3);
-    expect(div.textContent).toContain("AP Pool Newer Poll");
+    expect(sources[0]?.url).toBe("/v1/admin/business/events");
+    const live = fixtureInventory(baseNow);
+    live.businessEventStream = true;
+    live.relayPools![0].name = "AP Pool Live";
+    await act(async () => sources[0]!.emit(live));
+    expect(businessCall).toBe(2);
+    expect(div.textContent).toContain("AP Pool Live");
 
-    // Delayed older refresh (seq=2) now arrives out-of-order -> MUST NOT overwrite newer poll snapshot
+    // Deliver the older snapshot after the subscription update.
     const staleRefresh = fixtureInventory(baseNow);
     staleRefresh.relayPools![0].name = "AP Pool Stale Refresh";
     resolveOldRefresh?.(new Response(JSON.stringify(staleRefresh), { headers: { "Content-Type": "application/json" } }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(div.textContent).toContain("AP Pool Newer Poll");
+    expect(div.textContent).toContain("AP Pool Live");
     expect(div.textContent).not.toContain("AP Pool Stale Refresh");
   } finally {
     await act(async () => root.unmount());
@@ -655,13 +670,14 @@ it("prevents an older out-of-order refresh() from overwriting a newer pools back
   }
 });
 
-it("polls business on visible pools page for late Observatory/revocation updates and prevents stale poll overwrite", async () => {
+it("updates Observatory, revocation and cutover receipts as they arrive and cancels obsolete watches", async () => {
   vi.useFakeTimers();
   const baseNow = Date.parse("2026-11-28T12:00:00Z");
   vi.setSystemTime(baseNow);
   Object.defineProperty(document, "hidden", { configurable: true, value: false });
 
   const initialInv = fixtureInventory(baseNow);
+  initialInv.businessEventStream = true;
   initialInv.observatoryPaths = [];
   initialInv.socketCutovers = [
     {
@@ -678,12 +694,11 @@ it("polls business on visible pools page for late Observatory/revocation updates
   ];
 
   let businessCall = 0;
-  let releaseStalePoll: ((res: Response) => void) | undefined;
-  let stalePollAborted = false;
+  const sources = stubBusinessEvents();
 
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (url: string, init?: RequestInit) => {
+    vi.fn(async (url: string) => {
       if (url.endsWith("/ip-quality")) {
         return new Response(JSON.stringify({ targets: [], checks: [] }), { headers: { "Content-Type": "application/json" } });
       }
@@ -706,25 +721,8 @@ it("polls business on visible pools page for late Observatory/revocation updates
         if (businessCall === 1) {
           return new Response(JSON.stringify(initialInv), { headers: { "Content-Type": "application/json" } });
         }
-        if (businessCall === 2) {
-          // Background poll #1: late Observatory sample arrives + revocation completes + cutover receipt applied
-          const updated = fixtureInventory(Date.now());
-          updated.relayPools![0].revocation = { pendingEntries: [], pendingLandings: [], complete: true };
-          updated.socketCutovers = [{ ...initialInv.socketCutovers![0], listenerApplied: true }];
-          return new Response(JSON.stringify(updated), { headers: { "Content-Type": "application/json" } });
-        }
-        if (businessCall === 3) {
-          // Background poll #2 stays in flight while a mutation occurs -> must be aborted and never overwrite rev 4!
-          return new Promise<Response>((resolve, reject) => {
-            init?.signal?.addEventListener("abort", () => {
-              stalePollAborted = true;
-              reject(new DOMException("Aborted", "AbortError"));
-            });
-            releaseStalePoll = resolve;
-          });
-        }
-        // Post-mutation refresh returns rev 4 with renamed pool
         const afterMutation = fixtureInventory(Date.now());
+        afterMutation.businessEventStream = true;
         afterMutation.relayPools![0].revision = "4";
         afterMutation.relayPools![0].name = "AP Pool Rev4";
         return new Response(JSON.stringify(afterMutation), { headers: { "Content-Type": "application/json" } });
@@ -738,20 +736,26 @@ it("polls business on visible pools page for late Observatory/revocation updates
   const root = createRoot(div);
   try {
     await act(async () => {
-      root.render(<GlivelaControl standalone />);
+      root.render(<ControlAccessProvider applicationId="fixture-app"><GlivelaControl /></ControlAccessProvider>);
       await vi.advanceTimersByTimeAsync(0);
     });
 
-    // Switch to unified routes page -> background 15s polling starts
     const routesNav = [...div.querySelectorAll("nav button")].find((b) => b.textContent?.trim() === "线路") as HTMLButtonElement;
     await act(async () => routesNav.click());
     await openWorkspaceView(div, "拓扑图");
     expect(div.textContent).toContain("尚无观测样本");
+    expect(sources).toHaveLength(1);
+    expect(sources[0]!.url).toBe("/api/v1/applications/fixture-app/panel/v1/admin/business/events");
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(businessCall).toBe(1);
+    expect(sources).toHaveLength(1);
+    expect(div.textContent).toContain("尚无观测样本");
 
-    // Advance 15s: late Observatory sample, revocation completion, and cutover receipt arrive cleanly without staleness
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15_000);
-    });
+    const updated = fixtureInventory(Date.now());
+    updated.businessEventStream = true;
+    updated.relayPools![0].revocation = { pendingEntries: [], pendingLandings: [], complete: true };
+    updated.socketCutovers = [{ ...initialInv.socketCutovers![0], listenerApplied: true }];
+    await act(async () => sources[0]!.emit(updated));
     expect(div.textContent).toContain("36ms");
     await openWorkspaceView(div, "高级管理");
     expect(div.textContent).toContain("节点应用回执已同步");
@@ -761,44 +765,51 @@ it("polls business on visible pools page for late Observatory/revocation updates
     const poolsSubTab = [...div.querySelectorAll("button")].find((b) => b.textContent?.includes("中转池管理")) as HTMLButtonElement;
     await act(async () => poolsSubTab.click());
 
-    // Advance another 15s: background poll #2 starts and hangs in flight
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15_000);
-    });
-    expect(businessCall).toBe(3);
+    expect(sources).toHaveLength(1);
 
-    // Trigger a mutation while poll #2 is in flight -> poll #2 is aborted, post-mutation rev 4 wins
     const moveDownBtn = div.querySelector('button[aria-label="下移 AP Pool 成员 Relay One"]') as HTMLButtonElement;
     await act(async () => {
       moveDownBtn.click();
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(stalePollAborted).toBe(true);
+    expect(sources[0]!.closed).toBe(true);
+    expect(sources).toHaveLength(2);
     expect(div.textContent).toContain("AP Pool Rev4");
-    // Even if stale promise tried to settle, it cannot clobber the newer snapshot
-    releaseStalePoll?.(new Response(JSON.stringify(initialInv), { headers: { "Content-Type": "application/json" } }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
+    await act(async () => sources[0]!.emit(initialInv));
     expect(div.textContent).toContain("AP Pool Rev4");
 
-    // Hiding the document stops background polling while hidden
+    await act(async () => sources[1]!.onerror?.());
+    expect(div.textContent).toContain("实时状态连接中断");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(sources).toHaveLength(3);
+    const reconnected = fixtureInventory(Date.now());
+    reconnected.businessEventStream = true;
+    reconnected.relayPools![0].revision = "4";
+    reconnected.relayPools![0].name = "AP Pool Rev4";
+    await act(async () => sources[2]!.emit(reconnected));
+    expect(div.textContent).not.toContain("实时状态连接中断");
+
     const countBeforeHide = businessCall;
     Object.defineProperty(document, "hidden", { configurable: true, value: true });
     await act(async () => {
       document.dispatchEvent(new Event("visibilitychange"));
       await vi.advanceTimersByTimeAsync(30_000);
     });
+    expect(sources[2]!.closed).toBe(true);
+    expect(sources).toHaveLength(3);
     expect(businessCall).toBe(countBeforeHide);
 
-    // Navigating away to Nodes stops background business polling even when visible
     Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(businessCall).toBe(countBeforeHide);
+    expect(sources).toHaveLength(4);
     const nodesNav = [...div.querySelectorAll("nav button")].find((b) => b.textContent?.includes("节点")) as HTMLButtonElement;
     await act(async () => nodesNav.click());
     const countBeforeLeave = businessCall;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30_000);
     });
+    expect(sources[3]!.closed).toBe(true);
     expect(businessCall).toBe(countBeforeLeave);
   } finally {
     await act(async () => root.unmount());
