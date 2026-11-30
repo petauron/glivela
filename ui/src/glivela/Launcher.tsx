@@ -17,7 +17,7 @@ export function GlivelaLauncher({ data, applications, language, onManage, onUpgr
     const application = controllers[0];
     return <ControlAccessProvider key={application.id} applicationId={application.id}><GlivelaControl agents={data.agents} sites={data.sites} /></ControlAccessProvider>;
   }
-  return <section className="flex flex-col gap-3 p-4" data-app-workspace="vastora-official/meridian">
+  return <section className="flex flex-col gap-3 p-4" data-app-workspace="vastora-official/glivela">
     <h1 className="text-xl font-semibold">Glivela</h1>
     <p role="status">{controllers.length > 1 ? (zh ? "检测到多个控制端，请在应用管理中核对安装关联。" : "Multiple controllers detected. Review the application installation.") : (zh ? "Glivela 控制端尚未就绪。" : "Glivela is not ready.")}</p>
     {applications.map(application => <div key={application.id} className="flex items-center gap-2"><span>{application.name}</span>{onManage ? <Button variant="outline" onClick={() => onManage(application)}>{zh ? "查看安装状态" : "Installation status"}</Button> : null}{onUpgrade && application.updateAvailable ? <Button onClick={() => onUpgrade(application)}>{zh ? "更新应用" : "Update application"}</Button> : null}</div>)}

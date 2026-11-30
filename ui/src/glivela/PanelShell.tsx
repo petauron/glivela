@@ -11,7 +11,7 @@ export function PanelShell({page,onNavigate,subtitle,busy,onRefresh,standalone,c
  const [menu,setMenu]=useState(false);
  const privacyLabel = privacyMasked ? "显示节点名与隐私信息（当前已隐藏）" : "隐藏节点名与隐私信息（截图脱敏）";
  const privacyTitle = privacyMasked ? "隐私模式已开启：节点名与隐私信息已隐藏，点击恢复显示" : "点击隐藏节点名与其他隐私信息，方便截图分享";
- return <div className="gl-panel-host"><section data-app-workspace="vastora-official/meridian" data-standalone={standalone||undefined} data-page={page} data-privacy-masked={privacyMasked||undefined} className="glivela-control gl-workspace">
+ return <div className="gl-panel-host"><section data-app-workspace="vastora-official/glivela" data-standalone={standalone||undefined} data-page={page} data-privacy-masked={privacyMasked||undefined} className="glivela-control gl-workspace">
   <div className="gl-mobile-bar"><button className="gl-icon-button" aria-label={menu?"关闭导航":"打开导航"} aria-expanded={menu} aria-controls="glivela-navigation" onClick={()=>setMenu(!menu)}>{menu?<X/>:<Menu/>}</button><span>Glivela</span><div className="gl-mobile-actions">{onTogglePrivacy?<button type="button" className="gl-icon-button gl-privacy-toggle" data-active={privacyMasked||undefined} aria-pressed={privacyMasked} aria-label={privacyLabel} title={privacyTitle} onClick={onTogglePrivacy}>{privacyMasked?<EyeOff aria-hidden="true"/>:<Eye aria-hidden="true"/>}</button>:null}<button className="gl-icon-button" disabled={busy} aria-label="刷新状态" onClick={onRefresh}><RefreshCw className={busy?"gl-spinning":""}/></button></div></div>
   {menu?<button className="gl-nav-backdrop" aria-label="关闭导航" onClick={()=>setMenu(false)}/>:null}
   <aside className="gl-sidebar" data-open={menu}>
