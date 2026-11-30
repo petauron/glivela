@@ -749,6 +749,8 @@ describe("CorridorQuickAdd UI and GlivelaControl topology routing", () => {
     expect(container.querySelector('[aria-label="线路所属账户"]')).toBeNull();
     expect(container.querySelector('[aria-label="选择入口节点"]')).toBeNull();
     expect(container.querySelector('[aria-label="选择出口 Relay Core"]')).toBeNull();
+    const alpha = container.querySelector<HTMLInputElement>('[aria-label="选择出口 Exit Alpha"]')!;
+    expect(alpha.disabled).toBe(true);
     expect(findButtonByText(container, "请选择固定出口").disabled).toBe(true);
 
     const beta = container.querySelector<HTMLInputElement>('[aria-label="选择出口 Exit Beta"]')!;

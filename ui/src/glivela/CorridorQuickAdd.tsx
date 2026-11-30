@@ -11,7 +11,6 @@ import type { DeliveredRouteRef, RecentRouteDelivery } from "./route-delivery";
 import type { RelayHostAddresses } from "./relay-pool-model";
 import {
   createIdleSaveSession,
-  isPlausibleIpLiteral,
   type IngressFamilyChoice,
   type RouteCanvasPreset,
   type SaveSessionState,
@@ -22,6 +21,8 @@ import {
   evaluateQuickAddEntryCandidates,
   executeCorridorQuickAddSave,
   hasQuickAddSavedProgress,
+  hasExistingCorridorRoute,
+  isValidPoolExitAddress,
   poolExitAccounts,
   poolExitEntryIds,
   validateCorridorQuickAddDraft,
@@ -218,7 +219,7 @@ export function CorridorQuickAdd({
       const runtime = exitRuntimes.get(exitId);
       return {
         ...prev,
-        exitAddresses: exitAddresses && runtime && !exists && exitAddresses[exitId] === undefined
+        exitAddresses: exitAddresses && runtime && !exists && !exitAddresses[exitId]
           ? { ...exitAddresses, [exitId]: defaultPoolExitAddress(inventory, prev, runtime, relayHostAddresses?.get(exitId)) }
           : exitAddresses,
         selectedExitIds: exists
@@ -501,7 +502,10 @@ export function CorridorQuickAdd({
             {visibleExitIds.map((id) => {
               const checked = draft.selectedExitIds.includes(id);
               const address = draft.exitAddresses?.[id] ?? "";
-              const validAddress = Boolean(address.trim() && isPlausibleIpLiteral(address));
+              const alreadyConnected = draft.selectedEntryIds.length > 0 && draft.selectedEntryIds.every((entryId) =>
+                hasExistingCorridorRoute(inventory.routes, draft.accountId, entryId, draft.relayMode, draft.existingPoolId, id, true),
+              );
+              const validAddress = isValidPoolExitAddress(address);
               const fieldId = `${formId}-landing-${id}`;
               return (
                 <li key={id}>
@@ -510,15 +514,19 @@ export function CorridorQuickAdd({
                       type="checkbox"
                       aria-label={`选择出口 ${nodeName(id)}`}
                       checked={checked}
-                      disabled={draftLocked || !selectedAccount}
+                      disabled={draftLocked || !selectedAccount || (!checked && alreadyConnected)}
                       onChange={() => toggleExit(id)}
                     />
                     <span className="gl-qa-entry-main">
                       <strong><NodeLabel name={nodeName(id)} regionCode={regions?.get(id)} /></strong>
-                      {exitRuntimes.get(id)?.runtimeReady ? null : <small className="gl-qa-entry-note">等待节点就绪</small>}
+                      {alreadyConnected ? (
+                        <small className="gl-qa-entry-note">已接入全部入口</small>
+                      ) : !exitRuntimes.get(id)?.runtimeReady ? (
+                        <small className="gl-qa-entry-note">等待节点就绪</small>
+                      ) : null}
                     </span>
                   </label>
-                  {checked ? (
+                  {checked && !alreadyConnected ? (
                     <Field className="mt-2">
                       <FieldLabel htmlFor={fieldId}>落地连接地址</FieldLabel>
                       <Input

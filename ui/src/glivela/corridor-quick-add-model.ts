@@ -104,16 +104,31 @@ export function defaultPoolExitAddress(
   if (!reported || !pool) return "";
   const { retiredIds } = activeEndpointSet(inventory);
   const members = pool.members.filter((member) => !member.drained && !retiredIds.has(member.nodeId));
+  const entryIds = draft.selectedEntryIds.filter((entryId) => !hasExistingCorridorRoute(
+    inventory.routes, draft.accountId, entryId, draft.relayMode, pool.id, runtime.id, true,
+  ));
+  if (entryIds.length === 0) return "";
   return [reported.ingressIpv6, reported.ingressIpv4].find((address) =>
     address && evaluatePooledPreflightForEntries({
       inventory,
-      entryIds: draft.selectedEntryIds,
+      entryIds,
       members,
       landing: runtime,
       landingAddress: address,
       ingressFamily: draft.advanced.ingressFamily,
     }).every((entry) => entry.compatibleCount > 0),
   ) ?? "";
+}
+
+export function isValidPoolExitAddress(raw: string): boolean {
+  const address = raw.trim();
+  if (!address || !isPlausibleIpLiteral(address)) return false;
+  const host = address.includes(":") ? `[${address}]` : address;
+  try {
+    return new URL(`http://${host}/`).hostname === host;
+  } catch {
+    return false;
+  }
 }
 
 export type QuickAddEntryCandidate = {
@@ -549,7 +564,7 @@ export function validateCorridorQuickAddDraft(
   // Validate unique entries and exits involved in pending pairs (plus selected exits even before entry pick)
   const entryIdsToCheck = new Set(pairsToValidate.map((pair) => pair.entryId));
   const exitIdsForBlocking = new Set(
-    hasLockedRows
+    hasLockedRows || draft.exitAddresses
       ? pairsToValidate.map((pair) => pair.egressId)
       : [...new Set(draft.selectedExitIds)],
   );
@@ -585,11 +600,10 @@ export function validateCorridorQuickAddDraft(
       continue;
     }
     if (retiredIds.has(exitId)) {
-      blockingSet.add(`固定出口「${nodeName(exitId)}」已退役，请取消勾选或改用完整画布。`);
+      blockingSet.add(`固定出口「${nodeName(exitId)}」已退役，请取消勾选。`);
     }
     if (draft.exitAddresses) {
-      const address = draft.exitAddresses[exitId]?.trim();
-      if (!address || !isPlausibleIpLiteral(address)) {
+      if (!isValidPoolExitAddress(draft.exitAddresses[exitId] ?? "")) {
         blockingSet.add(`请为固定出口「${nodeName(exitId)}」填写公网 IP 地址。`);
       }
       if (pool?.members.some((member) => member.nodeId === exitId)) {
