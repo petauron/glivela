@@ -70,12 +70,17 @@ func reconcileOwnedRouteChecks(nodes map[string]Node, business *businessState, n
 			if paused {
 				reuse = reuse && old.IssuedAt.After(pause.ResumeAt) && old.IssuedAt.After(pause.ChangedAt)
 			}
-			// Accepted or failed startup checks remain stable for this exact
-			// configuration. Only a new configuration or explicit retry creates
-			// another attempt, never a wall-clock health renewal.
+			// Accepted startup checks remain stable for this exact
+			// configuration and are never renewed by wall clock. Failed checks
+			// retry with bounded exponential backoff and expired pending checks
+			// reissue once both runtimes and entry peer health are fresh.
+			retries := 0
 			if reuse {
-				checks[id] = old
-				continue
+				if !routeCheckReadyForRetry(old, entry, node, now) {
+					checks[id] = old
+					continue
+				}
+				retries = min(max(old.Retries, 0)+1, routeCheckMaxBackoffSteps)
 			}
 			attempt, err := newRouteAttempt()
 			if err != nil {
@@ -86,7 +91,7 @@ func reconcileOwnedRouteChecks(nodes map[string]Node, business *businessState, n
 				complete = false
 				break
 			}
-			checks[id] = RouteCheck{CertificateID: authorized.CertificateID, Request: request, IssuedAt: now}
+			checks[id] = RouteCheck{CertificateID: authorized.CertificateID, Request: request, IssuedAt: now, Retries: retries}
 		}
 		if !complete {
 			continue
@@ -97,4 +102,21 @@ func reconcileOwnedRouteChecks(nodes map[string]Node, business *businessState, n
 		}
 	}
 	return nil
+}
+
+func routeCheckReadyForRetry(old RouteCheck, entry, landing Node, now time.Time) bool {
+	if !runtimeFresh(entry, now) || !entryPeerFresh(entry, landing, now) {
+		return false
+	}
+	if old.Result == nil {
+		return now.Sub(old.IssuedAt) > routeCheckAttemptTTL
+	}
+	if old.Result.Passed {
+		return false
+	}
+	completedAt := old.ReceivedAt
+	if completedAt.IsZero() {
+		completedAt = old.IssuedAt
+	}
+	return !now.Before(completedAt.Add(routeCheckRetryDelay(old.Retries)))
 }

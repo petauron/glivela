@@ -133,7 +133,7 @@ func (s *Store) UpdateProbeTargets(request ProbeUpdate) error {
 			return err
 		}
 		check.Request.Target, check.Request.AttemptID = target, attempt
-		check.Result, check.ReceivedAt, check.IssuedAt = nil, time.Time{}, now
+		check.Result, check.ReceivedAt, check.IssuedAt, check.Retries = nil, time.Time{}, now, 0
 		node.Checks = maps.Clone(node.Checks)
 		node.Checks[n.ID] = check
 		next[certificate] = node
