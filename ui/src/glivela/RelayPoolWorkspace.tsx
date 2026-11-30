@@ -31,6 +31,7 @@ import {
   normalizeRelayPoolMember,
   resolveAllRouteTraffic,
   type InspectedCutoverState,
+  type RelayHostAddresses,
   type RouteTrafficTrackerState,
   type TopologySelection,
 } from "./relay-pool-model";
@@ -64,6 +65,7 @@ export function RelayPoolWorkspace({
   inventory,
   names,
   regions,
+  relayHostAddresses,
   disabled,
   standalone = false,
   active = true,
@@ -83,6 +85,7 @@ export function RelayPoolWorkspace({
   inventory: Inventory;
   names: Map<string, string>;
   regions?: Map<string, string>;
+  relayHostAddresses?: ReadonlyMap<string, RelayHostAddresses>;
   disabled: boolean;
   standalone?: boolean;
   active?: boolean;
@@ -1113,6 +1116,7 @@ export function RelayPoolWorkspace({
                 inventory={inventory}
                 names={names}
                 regions={regions}
+                relayHostAddresses={relayHostAddresses}
                 initial={poolEditorTarget?.mode === "edit" ? editingPool ?? undefined : undefined}
                 initialAppendNodeId={poolEditorTarget?.mode === "edit" ? poolEditorTarget.appendNodeId : undefined}
                 disabled={effectiveDisabled}

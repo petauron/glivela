@@ -1977,7 +1977,7 @@ it("drags eligible landings and legacy relays into existing pools as editable dr
     runtimes: [
       { id: "d-entry", role: "entry", revision: "2", appliedRevision: "2", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
       { id: "d-hk", certificateId: "1".repeat(64), role: "landing", revision: "3", appliedRevision: "3", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.11", publicIpv6: "2001:db8::11", reportedAt: "", peers: [] },
-      { id: "d-la", certificateId: "2".repeat(64), role: "landing", revision: "3", appliedRevision: "3", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.12", publicIpv6: "2001:db8::12", egressIp: "203.0.113.12", reportedAt: "", peers: [] },
+      { id: "d-la", certificateId: "2".repeat(64), role: "landing", revision: "3", appliedRevision: "3", runtimeReady: true, relayPoolCapable: true, egressIp: "203.0.113.12", reportedAt: "", peers: [] },
       { id: "d-jp", certificateId: "3".repeat(64), role: "landing", revision: "3", appliedRevision: "3", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.13", publicIpv6: "2001:db8::13", reportedAt: "", peers: [] },
       { id: "d-nocert", role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] },
     ],
@@ -2025,6 +2025,7 @@ it("drags eligible landings and legacy relays into existing pools as editable dr
           names={names}
           disabled={false}
           defaultView="topology"
+          relayHostAddresses={new Map([["d-la", { ipv4: ["198.51.100.12"], ipv6: ["2001:db8::12"] }]])}
           save={save}
           latency={{ values: new Map(), now, error: "" }}
         />,
@@ -2165,6 +2166,8 @@ it("drags eligible landings and legacy relays into existing pools as editable dr
     expect(editorCards).toHaveLength(2);
     expect(editorCards[0].textContent).toContain("#1 模拟香港中转");
     expect(editorCards[1].textContent).toContain("#2 模拟美西 LA");
+    expect(editorCards[1].querySelector<HTMLDetailsElement>(".gl-context-details")?.open).toBe(false);
+    expect(editorCards[1].querySelector<HTMLInputElement>('input[id$="-ingressIpv4"]')?.value).toBe("198.51.100.12");
 
     // Explicitly submit -> calls existing save("relay-pools", ...) with current CAS rev 5 & shared default addresses
     const submitBtn = [...document.querySelectorAll('button[type="submit"]')].find((b) =>

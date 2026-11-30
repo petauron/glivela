@@ -1,4 +1,5 @@
 import { latencyKey, type RouteLatency } from "./RouteLatency";
+import type { AgentView } from "@/types";
 import {
   buildEndpointNodeMap,
   groupRuntimesByPhysicalHost,
@@ -792,11 +793,42 @@ export function isRelayPoolCandidateRuntime(runtime?: Runtime): runtime is Runti
   return !!runtime && runtime.role === "landing" && !!runtime.certificateId?.trim();
 }
 
-export function buildDefaultRelayPoolMember(runtime?: Runtime): RelayPoolMember | null {
+export type RelayHostAddresses = { ipv4: string[]; ipv6: string[] };
+export type RelayAddressAgent = Pick<AgentView, "id"> & Partial<Pick<AgentView, "networkCandidates" | "status" | "credentialRevoked">>;
+
+export function relayHostAddressesByNode(
+  inventory: Pick<Inventory, "nodes" | "runtimes">,
+  agents: readonly RelayAddressAgent[],
+): Map<string, RelayHostAddresses> {
+  const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
+  const bindings = new Map(inventory.nodes.map((node) => [node.id, node.centerAgentId]));
+  const addresses = new Map<string, RelayHostAddresses>();
+  for (const runtime of inventory.runtimes) {
+    if (!isRelayPoolCandidateRuntime(runtime)) continue;
+    const hostId = runtime.hostId || runtime.id;
+    const agent = agentsById.get(bindings.get(hostId) || hostId);
+    if (!agent?.networkCandidates || agent.status === "disabled" || agent.credentialRevoked) continue;
+
+    // Vastora reports canonical addresses assigned to the host's own interfaces.
+    const publicAddresses = new Set(
+      agent.networkCandidates.filter((candidate) => candidate.kind === "public").map((candidate) => candidate.address),
+    );
+    if (publicAddresses.size === 0) continue;
+    const ipv4: string[] = [];
+    const ipv6: string[] = [];
+    for (const address of publicAddresses) {
+      (address.includes(":") ? ipv6 : ipv4).push(address);
+    }
+    addresses.set(runtime.id, { ipv4, ipv6 });
+  }
+  return addresses;
+}
+
+export function buildDefaultRelayPoolMember(runtime?: Runtime, addresses?: RelayHostAddresses): RelayPoolMember | null {
   if (!isRelayPoolCandidateRuntime(runtime)) return null;
   const egressIp = runtime.egressIp?.trim();
-  const publicIpv4 = runtime.publicIpv4?.trim();
-  const publicIpv6 = runtime.publicIpv6?.trim();
+  const publicIpv4 = runtime.publicIpv4?.trim() || (addresses?.ipv4.length === 1 ? addresses.ipv4[0] : undefined);
+  const publicIpv6 = runtime.publicIpv6?.trim() || (addresses?.ipv6.length === 1 ? addresses.ipv6[0] : undefined);
   return {
     nodeId: runtime.id,
     certificateId: runtime.certificateId.trim(),

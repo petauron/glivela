@@ -30,7 +30,8 @@ import type { Inventory, RelayPoolMember } from "./control-types";
 import { NodeLabel } from "./NodeLabel";
 import { formatNodeWithFlag, nodeRegionSearchText } from "./control-format";
 import type { DeliveredRouteRef, RecentRouteDelivery } from "./route-delivery";
-import { buildDefaultRelayPoolMember, DEFAULT_POOL_STRATEGY } from "./relay-pool-model";
+import { buildDefaultRelayPoolMember, DEFAULT_POOL_STRATEGY, type RelayHostAddresses } from "./relay-pool-model";
+import { RelayMemberAddressEditor } from "./RelayMemberAddressEditor";
 import {
   createIdleSaveSession,
   createInitialCanvasDraft,
@@ -95,6 +96,7 @@ export function RouteCanvas({
   inventory,
   names,
   regions,
+  relayHostAddresses,
   now,
   busy,
   initialPreset,
@@ -110,6 +112,7 @@ export function RouteCanvas({
   inventory: Inventory;
   names: Map<string, string>;
   regions?: Map<string, string>;
+  relayHostAddresses?: ReadonlyMap<string, RelayHostAddresses>;
   now: number;
   busy: boolean;
   initialPreset?: RouteCanvasPreset;
@@ -208,8 +211,8 @@ export function RouteCanvas({
     [draft, inventory, names],
   );
   const relayMemberCandidates = useMemo(
-    () => evaluateRelayMemberCandidates(inventory, names, draft, now),
-    [draft, inventory, names, now],
+    () => evaluateRelayMemberCandidates(inventory, names, draft, now, relayHostAddresses),
+    [draft, inventory, names, now, relayHostAddresses],
   );
   const landingCandidates = useMemo(
     () => evaluateLandingCandidates(inventory, names, draft, now),
@@ -288,7 +291,7 @@ export function RouteCanvas({
   const addDraftPoolMember = useCallback((nodeId: string) => {
     if (draftLockedRef.current) return;
     const rt = inventoryRef.current.runtimes.find((item) => item.id === nodeId);
-    const member = buildDefaultRelayPoolMember(rt);
+    const member = buildDefaultRelayPoolMember(rt, relayHostAddresses?.get(nodeId));
     if (!member) return;
     setDraft((prev) => {
       if (prev.newPool.members.some((m) => m.nodeId === nodeId)) return prev;
@@ -301,7 +304,7 @@ export function RouteCanvas({
         },
       };
     });
-  }, []);
+  }, [relayHostAddresses]);
 
   const updateDraftPoolMember = (index: number, patch: Partial<RelayPoolMember>) => {
     if (draftLocked) return;
@@ -1126,24 +1129,12 @@ export function RouteCanvas({
                                     入站 {[member.ingressIpv4, member.ingressIpv6].filter(Boolean).join(" / ") || "需补全"} · 出站{" "}
                                     {[member.egressIpv4, member.egressIpv6].filter(Boolean).join(" / ") || "需补全"}
                                   </small>
-                                  {(!member.ingressIpv4 && !member.ingressIpv6) || (!member.egressIpv4 && !member.egressIpv6) ? (
-                                    <div className="gl-rc-member-missing-ips">
-                                      <Input
-                                        aria-label={`${nodeName(member.nodeId)} 入站 IPv4`}
-                                        disabled={draftLocked}
-                                        placeholder="入站 IPv4（例如 198.51.100.10）"
-                                        value={member.ingressIpv4 ?? ""}
-                                        onChange={(e) => updateDraftPoolMember(index, { ingressIpv4: e.target.value })}
-                                      />
-                                      <Input
-                                        aria-label={`${nodeName(member.nodeId)} 出站 IPv4`}
-                                        disabled={draftLocked}
-                                        placeholder="出站 IPv4（例如 198.51.100.10）"
-                                        value={member.egressIpv4 ?? ""}
-                                        onChange={(e) => updateDraftPoolMember(index, { egressIpv4: e.target.value })}
-                                      />
-                                    </div>
-                                  ) : null}
+                                  <RelayMemberAddressEditor
+                                    member={member}
+                                    addresses={relayHostAddresses?.get(member.nodeId)}
+                                    disabled={draftLocked}
+                                    onChange={(patch) => updateDraftPoolMember(index, patch)}
+                                  />
                                 </li>
                               ))}
                             </ol>

@@ -22,6 +22,7 @@ import { AccountWorkspace } from "./AccountWorkspace";
 import { RouteCanvas } from "./RouteCanvas";
 import type { RouteCanvasPreset } from "./route-canvas-model";
 import { RelayPoolWorkspace, type RouteWorkspaceView } from "./RelayPoolWorkspace";
+import { relayHostAddressesByNode, type RelayAddressAgent } from "./relay-pool-model";
 import { AvailabilityEditor, CreateAccount, CreateRoute } from "./ControlForms";
 import { IPQuality, useIPQuality } from "./IPQuality";
 import {
@@ -52,7 +53,7 @@ export function GlivelaControl({
   readOnly = false,
 }: {
   standalone?: boolean;
-  agents?: { id: string; name: string; siteId?: string }[];
+  agents?: (RelayAddressAgent & { name: string; siteId?: string })[];
   sites?: { id: string; name: string }[];
   initialPage?: PanelPage;
   initialRoutesView?: RouteWorkspaceView;
@@ -360,6 +361,10 @@ export function GlivelaControl({
   };
 
   const names = useMemo(() => (inventory ? hostNames(inventory, agents) : new Map<string, string>()), [inventory, agents]);
+  const relayHostAddresses = useMemo(
+    () => (inventory && agents.length ? relayHostAddressesByNode(inventory, agents) : undefined),
+    [inventory, agents],
+  );
   const owned = inventory?.state === "owned";
   const latency = useRouteLatencies(owned, loadRouteLatencies);
   const network = useNetworkOptimization(!!inventory);
@@ -834,6 +839,7 @@ export function GlivelaControl({
               inventory={inventory}
               names={names}
               regions={regions}
+              relayHostAddresses={relayHostAddresses}
               disabled={disabled}
               standalone={standalone}
               active={page === "routes"}
@@ -913,6 +919,7 @@ export function GlivelaControl({
                         inventory={inventory}
                         names={names}
                         regions={regions}
+                        relayHostAddresses={relayHostAddresses}
                         now={latency.now}
                         busy={busy}
                         initialPreset={routeCanvasPreset ?? undefined}

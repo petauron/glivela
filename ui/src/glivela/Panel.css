@@ -815,7 +815,6 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
 .gl-rc-pool-member-head{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12.5px;}
 .gl-rc-pool-member-ops{display:inline-flex;align-items:center;gap:2px;}
 .gl-rc-member-addr{font-size:11px;color:var(--gl-muted);overflow-wrap:anywhere;}
-.gl-rc-member-missing-ips{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px;}
 .gl-rc-advanced{border:1px solid var(--gl-line);border-radius:8px;padding:9px 12px;background:var(--gl-bg);}
 .gl-rc-advanced summary{cursor:pointer;font-size:12.5px;font-weight:550;color:var(--gl-text);}
 .gl-rc-advanced-body{display:flex;flex-direction:column;gap:12px;margin-top:12px;}

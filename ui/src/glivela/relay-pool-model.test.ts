@@ -8,6 +8,7 @@ import {
   advanceRouteTrafficTracker,
   buildCorridorTopologyLayout,
   buildDefaultRelayPoolMember,
+  relayHostAddressesByNode,
   buildEntryRelayConfigPayload,
   buildRelayPoolChangePayload,
   buildRouteChangePayload,
@@ -1481,6 +1482,44 @@ describe("observatory evaluation and three-column topology model", () => {
 });
 
 describe("topology drag-to-pool candidate helpers", () => {
+  it("uses public interface addresses of the exact managed host and leaves ambiguous families unset", () => {
+    const runtime = {
+      id: "relay-runtime", hostId: "relay-host", role: "landing",
+      revision: "1", runtimeReady: true, reportedAt: "", peers: [], certificateId: "b".repeat(64),
+      egressIp: "203.0.113.10",
+    };
+    const publicV4 = { address: "198.51.100.10", kind: "public" as const, interface: "eth0", observedAt: "" };
+    const publicV6 = { ...publicV4, address: "2001:db8::10" };
+    const inventory = {
+      nodes: [{ id: "relay-host", name: "Test relay", centerAgentId: "managed-relay" }],
+      runtimes: [runtime, { ...runtime, id: "unbound", hostId: "unbound" }],
+    };
+    const addresses = relayHostAddressesByNode(inventory, [
+      { id: "relay-runtime", networkCandidates: [{ ...publicV4, address: "198.51.100.20" }] },
+      { id: "managed-relay", networkCandidates: [
+        publicV4, publicV4, publicV6, { ...publicV6, address: "2001:db8::11" },
+        { ...publicV4, address: "100.64.0.10", kind: "headscale" },
+      ] },
+    ]);
+    expect(addresses.has("unbound")).toBe(false);
+    expect(addresses.get(runtime.id)).toEqual({ ipv4: ["198.51.100.10"], ipv6: ["2001:db8::10", "2001:db8::11"] });
+    expect(buildDefaultRelayPoolMember(runtime, addresses.get(runtime.id))).toEqual({
+      nodeId: runtime.id,
+      certificateId: runtime.certificateId,
+      ingressIpv4: "198.51.100.10",
+      ingressIpv6: undefined,
+      egressIpv4: "203.0.113.10",
+      egressIpv6: undefined,
+    });
+    expect(buildDefaultRelayPoolMember(
+      { ...runtime, publicIpv4: "198.51.100.30" },
+      addresses.get(runtime.id),
+    )?.ingressIpv4).toBe("198.51.100.30");
+    expect(relayHostAddressesByNode(inventory, [
+      { id: "managed-relay", credentialRevoked: true, networkCandidates: [publicV4] },
+    ]).size).toBe(0);
+  });
+
   it("validates candidate runtimes and builds shared default member addresses consistently", () => {
     const entryRt = { id: "e-1", role: "entry", revision: "1", runtimeReady: true, reportedAt: "", peers: [], certificateId: "a".repeat(64) };
     const uncertifiedLanding = { id: "l-0", role: "landing", revision: "1", runtimeReady: true, reportedAt: "", peers: [] };
