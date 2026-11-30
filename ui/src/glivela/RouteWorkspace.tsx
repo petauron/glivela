@@ -829,7 +829,7 @@ export function RouteWorkspace({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={latency.busy}
+                    disabled={disabled || latency.busy}
                     title="向控制端请求全量刷新所有符合条件的 TCP 探活目标（含中转池逐段 TCP 检测，非单条线路单独探活）"
                     onClick={() => void latency.refresh(true)}
                   >

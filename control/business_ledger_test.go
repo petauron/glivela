@@ -252,7 +252,6 @@ func TestFreshSingleHopTopologyEnrollsInitialEntry(t *testing.T) {
 	entryID := endpoint.EntryID
 	fixture := entryArtifact(t, entryID, 1).Entry.RealityEndpoints[0]
 	endpoint.ListenAddress = fixture.ListenAddress
-	endpoint.PrivateKey, endpoint.PublicKey = fixture.PrivateKey, fixture.PublicKey
 	endpoint.ShortIDs = fixture.ShortIDs
 
 	directory := filepath.Dir(store(t).path)
@@ -264,6 +263,10 @@ func TestFreshSingleHopTopologyEnrollsInitialEntry(t *testing.T) {
 	if err = os.WriteFile(keyPath, key, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if InitializeBusiness(directory, topology, key) == nil {
+		t.Fatal("initialized an owned ledger with invalid REALITY keys")
+	}
+	endpoint.PrivateKey, endpoint.PublicKey = fixture.PrivateKey, fixture.PublicKey
 	if err = InitializeBusiness(directory, topology, key); err != nil {
 		t.Fatal("initialize example topology", err)
 	}

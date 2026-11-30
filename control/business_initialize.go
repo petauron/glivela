@@ -50,6 +50,14 @@ func InitializeBusiness(directory string, topology FreshBusiness, storageKey []b
 		if e.UsedBytes != 0 || e.AppliedRevision != 0 || e.HistoricalHealthy || e.Retired || e.LegacyRetired || e.RuntimeCertificateID != "" || e.RuntimeConfigSHA256 != "" || e.PreviousStatus != "pending" || e.DesiredRevision != 1 {
 			return errors.New("control: fresh endpoints must not contain imported runtime state")
 		}
+		if e.VLESSEnabled {
+			if _, err := entryPlanIdentity(glivela.XrayPlan{RealityEndpoints: []glivela.RealityEndpoint{e.Reality}}); err != nil {
+				return errors.New("control: fresh VLESS endpoint requires matching REALITY keys")
+			}
+			if !validFreshEndpointTarget(e) {
+				return errors.New("control: fresh VLESS endpoint requires a valid REALITY target")
+			}
+		}
 	}
 	raw, err := json.Marshal(topology)
 	if err != nil {

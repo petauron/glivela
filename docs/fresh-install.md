@@ -74,12 +74,12 @@ sudo glivela activate-node-role -config "$node_config" \
 
 ## 初始化约束和已有环境
 
-
 The storage key is an independently generated, private 32-byte file. Never reuse
 production credentials. The private topology JSON contains `endpoints` and
 `references` using the existing typed endpoint/reference models. Initial endpoints
 must be pending at revision 1 with no applied observation, usage, retirement or
-migration runtime binding. No accounts, protocol credentials or traffic history
+migration runtime binding. Fresh VLESS endpoints require matching REALITY keys
+and a valid target before the ledger is created. No accounts, protocol credentials or traffic history
 are imported. Create accounts through the existing management API/UI afterward.
 
 Stop the controller first so its directory lease can be acquired. Run maintenance
@@ -100,7 +100,8 @@ address and an actually published HTTPS origin), then `enroll-nodes` with separa
 issued node certificates and reviewed plans. Enrollment authorizes exact peer
 identities before the first account route; it does not grant a client access.
 REALITY target verification, authenticated private-peer checks, firewall source
-restrictions, runtime receipts and subscription health gates remain mandatory.
+restrictions and runtime receipts still govern live readiness. The publishable
+list reflects subscription policy. Verify traffic in the client before using it.
 
 A development binary override is not a signed release. Do not present an installed
 package version as proof that locally overridden code has been published.
