@@ -389,6 +389,7 @@ describe("Unified Routes Workspace (#250)", () => {
         return jsonRes({ subscriptionToken: "synthetic-first-account-token" });
       }
       if (op === "account-subscription") linkReads++;
+      if (op === "subscription-order") return jsonRes({ revision: "0", inventory: "empty", available: false, items: [] });
       if (op === "route-latencies") return jsonRes({ latencies: [] });
       if (op === "network-optimization") return jsonRes({ nodes: [] });
       if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
