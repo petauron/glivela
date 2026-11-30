@@ -96,6 +96,12 @@ func (s *Store) saveOwnedBusiness(next glivela.ImportMaterial, allowArchiveCache
 	if business == nil || business.faulted || next.Ownership == nil || next.ServerTransportVersion != glivela.CurrentServerTransportVersion {
 		return invalid
 	}
+	previousSHA := business.fileSHA256
+	defer func() {
+		if business.faulted || business.fileSHA256 != previousSHA {
+			s.signalBusinessChangeLocked()
+		}
+	}()
 	key, err := readBusinessKey(business.keyPath)
 	if err != nil {
 		return invalid

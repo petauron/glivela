@@ -7,7 +7,7 @@ import { type SpeedBody, type SpeedList } from "./LinkSpeed";
 import { useRouteLatencies, type RouteLatency } from "./RouteLatency";
 import { NetworkPanel, useNetworkOptimization } from "./NetworkOptimization";
 import { RealityTarget } from "./RealityTarget";
-import { useControlRequest } from "./ControlAccess";
+import { useBusinessEventsURL, useControlRequest } from "./ControlAccess";
 import {
   formatNodeWithFlag,
   groupRuntimesByPhysicalHost,
@@ -62,6 +62,7 @@ export function GlivelaControl({
   readOnly?: boolean;
 }) {
   const manage = useControlRequest();
+  const businessEventsURL = useBusinessEventsURL();
   const loadSpeeds = useCallback((body: SpeedBody, signal?: AbortSignal) => manage<SpeedList>("link-speeds", body, signal), [manage]);
   const loadRouteLatencies = useCallback(
     (body: { refresh: boolean; force: boolean }, signal: AbortSignal) =>
@@ -72,6 +73,8 @@ export function GlivelaControl({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [refreshWarning, setRefreshWarning] = useState("");
+  const [watchInterrupted, setWatchInterrupted] = useState(false);
+  const [watchGeneration, setWatchGeneration] = useState(0);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [readingSubscription, setReadingSubscription] = useState(false);
@@ -91,7 +94,7 @@ export function GlivelaControl({
   const tokenRequestSeq = useRef(0);
   const deliverySeq = useRef(0);
   const focusSeq = useRef(0);
-  const pollController = useRef<AbortController | null>(null);
+  const stopBusinessEvents = useRef<(() => void) | null>(null);
   const lastWriteRefreshError = useRef("");
 
   const [recentDelivery, setRecentDelivery] = useState<RecentRouteDelivery | null>(null);
@@ -112,9 +115,15 @@ export function GlivelaControl({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      pollController.current?.abort();
-      pollController.current = null;
+      stopBusinessEvents.current?.();
     };
+  }, []);
+
+  const cancelBusinessWatch = useCallback(() => {
+    if (!stopBusinessEvents.current) return;
+    stopBusinessEvents.current();
+    // Restart after the explicit request, including when its response is unchanged.
+    setWatchGeneration((generation) => generation + 1);
   }, []);
 
   const refresh = useCallback(
@@ -138,8 +147,7 @@ export function GlivelaControl({
   const manualRefresh = useCallback(async () => {
     if (pending.current || refreshing) return false;
     const epoch = ++feedbackEpoch.current;
-    pollController.current?.abort();
-    pollController.current = null;
+    cancelBusinessWatch();
     setRefreshing(true);
     setError("");
     try {
@@ -156,7 +164,7 @@ export function GlivelaControl({
     } finally {
       if (mountedRef.current) setRefreshing(false);
     }
-  }, [refresh, refreshing]);
+  }, [cancelBusinessWatch, refresh, refreshing]);
 
   const runManagedBatch = useCallback(
     async (
@@ -170,8 +178,7 @@ export function GlivelaControl({
       ++feedbackEpoch.current;
       ++tokenRequestSeq.current;
       minAcceptSeq.current = ++nextSeq.current;
-      pollController.current?.abort();
-      pollController.current = null;
+      cancelBusinessWatch();
       setBusy(true);
       setReadingSubscription(false);
       setError("");
@@ -198,7 +205,7 @@ export function GlivelaControl({
         if (mountedRef.current) setBusy(false);
       }
     },
-    [manage],
+    [cancelBusinessWatch, manage],
   );
 
   useEffect(() => {
@@ -272,8 +279,7 @@ export function GlivelaControl({
     const actionEpoch = ++feedbackEpoch.current;
     ++tokenRequestSeq.current;
     minAcceptSeq.current = ++nextSeq.current;
-    pollController.current?.abort();
-    pollController.current = null;
+    cancelBusinessWatch();
     lastWriteRefreshError.current = "";
     setBusy(true);
     setReadingSubscription(false);
@@ -372,51 +378,69 @@ export function GlivelaControl({
   const network = useNetworkOptimization(!!inventory);
   const [networkNode, setNetworkNode] = useState("");
 
-  const liveInventory = owned && page === "routes";
+  const liveInventory = owned && page === "routes" && inventory?.businessEventStream === true;
   useEffect(() => {
-    if (!liveInventory) return;
-    let mounted = true;
-    const poll = async () => {
-      if (!mounted || document.hidden || pending.current || pollController.current) return;
-      const controller = new AbortController();
-      pollController.current = controller;
-      const seq = ++nextSeq.current;
-      try {
-        const next = await manage<Inventory>("business", {}, controller.signal);
-        if (mounted && !controller.signal.aborted && !pending.current && seq >= minAcceptSeq.current && seq > appliedSeq.current) {
-          appliedSeq.current = seq;
+    if (!liveInventory || busy || refreshing) return;
+    let source: EventSource | undefined;
+    let retry: number | undefined;
+    let backoff = 1000;
+    const stop = () => {
+      window.clearTimeout(retry);
+      retry = undefined;
+      source?.close();
+      source = undefined;
+      if (stopBusinessEvents.current === stop) stopBusinessEvents.current = null;
+    };
+    const connect = () => {
+      retry = undefined;
+      if (document.hidden || pending.current || !mountedRef.current) return;
+      const current = new EventSource(businessEventsURL, { withCredentials: true });
+      source = current;
+      stopBusinessEvents.current = stop;
+      let seq = ++nextSeq.current;
+      const interrupted = () => {
+        if (source !== current) return;
+        current.close();
+        source = undefined;
+        setWatchInterrupted(true);
+        retry = window.setTimeout(connect, backoff);
+        backoff = Math.min(backoff * 2, 10_000);
+      };
+      current.onerror = interrupted;
+      current.onmessage = (event) => {
+        if (source !== current || pending.current) return;
+        try {
+          const next = JSON.parse(event.data) as Inventory;
+          if (next.businessEventStream !== true || !Array.isArray(next.routes) || !Array.isArray(next.runtimes)) {
+            throw new Error("Invalid business event");
+          }
+          setWatchInterrupted(false);
+          backoff = 1000;
+          const messageSeq = seq;
+          seq = ++nextSeq.current;
+          if (messageSeq < minAcceptSeq.current || messageSeq <= appliedSeq.current) return;
+          appliedSeq.current = messageSeq;
           setInventory(next);
           setRefreshWarning("");
           setRecentDelivery((prev) =>
             prev?.refreshPending ? { ...prev, refreshPending: false, refreshError: undefined } : prev,
           );
+        } catch {
+          interrupted();
         }
-      } catch {
-        // Read-only background telemetry refresh never replaces operator action errors.
-      } finally {
-        if (pollController.current === controller) pollController.current = null;
-      }
+      };
     };
     const onVisibility = () => {
-      if (document.hidden) {
-        pollController.current?.abort();
-        pollController.current = null;
-      } else {
-        void poll();
-      }
+      if (document.hidden) stop();
+      else if (!source && retry === undefined) connect();
     };
-    const timer = window.setInterval(() => {
-      void poll();
-    }, 15_000);
     document.addEventListener("visibilitychange", onVisibility);
+    onVisibility();
     return () => {
-      mounted = false;
-      window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
-      pollController.current?.abort();
-      pollController.current = null;
+      stop();
     };
-  }, [liveInventory, manage]);
+  }, [busy, liveInventory, businessEventsURL, refreshing, watchGeneration]);
 
   const siteOnlyRegions = useMemo(
     () => (inventory ? hostRegions(inventory, agents, sites) : new Map<string, string>()),
@@ -664,6 +688,11 @@ export function GlivelaControl({
             刷新状态
           </Button>
         </div>
+      ) : null}
+      {liveInventory && watchInterrupted ? (
+        <p className="gl-message gl-refresh-warning" role="status">
+          实时状态连接中断，正在重连。
+        </p>
       ) : null}
 
       {inventory && recentDelivery && recentDelivery.routes.length > 0 && deliveryPrimaryStage ? (
@@ -942,7 +971,7 @@ export function GlivelaControl({
                         preset={routeCanvasPreset}
                         onLockChange={setRouteCanvasLocked}
                         executeBatch={runManagedBatch}
-                        onRefreshInventory={() => refresh()}
+                        onRefreshInventory={manualRefresh}
                         onDeliveryRecorded={(delivery) => {
                           recordDelivery(delivery);
                         }}
@@ -981,7 +1010,7 @@ export function GlivelaControl({
                         initialPreset={routeCanvasPreset ?? undefined}
                         onLockChange={setRouteCanvasLocked}
                         executeBatch={runManagedBatch}
-                        onRefreshInventory={() => refresh()}
+                        onRefreshInventory={manualRefresh}
                         onDeliveryRecorded={(delivery) => {
                           recordDelivery(delivery);
                         }}

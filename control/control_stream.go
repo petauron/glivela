@@ -117,12 +117,13 @@ type nodeControlServer struct {
 	store *Store
 }
 
-func newControlHTTP(store *Store, next http.Handler) http.Handler {
+func newControlHTTP(store *Store, next http.Handler, administrators []string) http.Handler {
 	server := grpc.NewServer(grpc.MaxRecvMsgSize(maxMessage+4096), grpc.MaxSendMsgSize(maxMessage+4096), grpc.MaxConcurrentStreams(8))
 	pb.RegisterNodeControlServer(server, &nodeControlServer{store: store})
 	pb.RegisterNodeOperationsServer(server, &nodeOperationsServer{store: store})
+	pb.RegisterPanelEventsServer(server, &panelEventsServer{store: store, administrators: slices.Clone(administrators)})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/glivela.control.v1.NodeControl/") || strings.HasPrefix(r.URL.Path, "/glivela.control.v1.NodeOperations/") {
+		if strings.HasPrefix(r.URL.Path, "/glivela.control.v1.NodeControl/") || strings.HasPrefix(r.URL.Path, "/glivela.control.v1.NodeOperations/") || r.URL.Path == pb.PanelEvents_WatchBusiness_FullMethodName {
 			if r.ProtoMajor != 2 || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
 				http.Error(w, "HTTP/2 gRPC required", 426)
 				return

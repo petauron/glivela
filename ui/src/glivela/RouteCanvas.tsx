@@ -123,7 +123,7 @@ export function RouteCanvas({
       reloadInventory: () => Promise<Inventory>;
     }) => Promise<void>,
   ) => Promise<void>;
-  onRefreshInventory: () => Promise<Inventory>;
+  onRefreshInventory: () => Promise<unknown>;
   onDeliveryRecorded?: (delivery: Omit<RecentRouteDelivery, "seq">) => void;
   onViewSavedRoute?: (routeId: string, delivery: Omit<RecentRouteDelivery, "seq">) => void;
   onViewAccountSubscription?: (accountId: string, delivery: Omit<RecentRouteDelivery, "seq">) => void;

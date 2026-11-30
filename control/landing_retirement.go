@@ -137,6 +137,7 @@ func (s *Store) retireReturnedNode(ctx context.Context, change RetireLandingChan
 				return err
 			}
 			s.availability = v
+			s.signalBusinessChangeLocked()
 		}
 	}
 	return nil
@@ -483,6 +484,7 @@ func (s *Store) cleanLandingPresentationLocked(id string, chains map[string]bool
 			return err
 		}
 		s.hostBindings = current.Bindings
+		s.signalBusinessChangeLocked()
 	}
 	return nil
 }

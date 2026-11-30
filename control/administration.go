@@ -90,6 +90,14 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 			http.Error(w, "management authorization required", http.StatusForbidden)
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/admin/business/events" && r.URL.RawQuery == "" {
+			if r.Header.Get("Sec-Fetch-Site") == "cross-site" || r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "https://"+r.Host {
+				http.Error(w, "same-origin management request required", http.StatusForbidden)
+				return
+			}
+			store.serveBusinessEvents(w, r)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.RawQuery != "" {
 			http.Error(w, "unsupported management request", http.StatusNotFound)
 			return
@@ -674,8 +682,8 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 				http.Error(w, "invalid business inventory request", http.StatusBadRequest)
 				return
 			}
-			raw, err := json.Marshal(store.Business())
-			if err != nil || len(raw) > maxMessage {
+			raw, err := store.businessEventSnapshot()
+			if err != nil {
 				http.Error(w, "business inventory unavailable", http.StatusServiceUnavailable)
 				return
 			}

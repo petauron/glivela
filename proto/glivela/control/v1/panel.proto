@@ -1,0 +1,13 @@
+syntax = "proto3";
+package glivela.control.v1;
+option go_package = "github.com/petauron/glivela/internal/controlpb";
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/wrappers.proto";
+
+// Reserved for controllers' enrolled management certificates.
+service PanelEvents {
+  // First sends the management business inventory, then changed snapshots.
+  // Each value contains one bounded JSON business inventory. Empty values only keep the stream alive.
+  rpc WatchBusiness(google.protobuf.Empty) returns (stream google.protobuf.BytesValue);
+}

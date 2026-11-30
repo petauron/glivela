@@ -277,5 +277,6 @@ func (s *Store) saveSubscriptionPresentationLocked(ctx context.Context, current,
 		return writeErr
 	}
 	s.business.faulted = true
+	s.signalBusinessChangeLocked()
 	return invalid
 }
