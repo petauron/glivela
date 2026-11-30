@@ -57,6 +57,26 @@ export type RelayPoolChangeResult = {
   revocation?: RelayPoolRevocationStatus;
 };
 
+export type LandingGroupMember = { nodeId: string; certificateId: string };
+export type LandingGroup = {
+  id: string;
+  name: string;
+  revision: string;
+  members: LandingGroupMember[];
+  availableMemberIds: string[];
+};
+export type LandingGroupBinding = {
+  revision: string;
+  primaryGroupId?: string;
+  ipv4GroupId?: string;
+  primaryExitIp?: string;
+  ipv4ExitIp?: string;
+  active?: boolean;
+  applied: boolean;
+  primaryReadyIds: string[];
+  ipv4ReadyIds: string[];
+};
+
 export type ObservatoryConfig = {
   destination: string;
   intervalSec: number;
@@ -137,6 +157,7 @@ export type RouteTrafficSample = {
 };
 
 export type Route = {
+  landingGroup?: LandingGroupBinding;
   udp?: boolean;
   clientChainId?: string;
   relayPoolId?: string;
@@ -173,6 +194,7 @@ export type Runtime = {
   appliedRevision?: string;
   runtimeReady: boolean;
   relayPoolCapable?: boolean;
+  landingGroupCapable?: boolean;
   publicIpv4?: string;
   publicIpv6?: string;
   egressIp?: string;
@@ -193,6 +215,7 @@ export type Inventory = {
   runtimes: Runtime[];
   nodes: { id: string; name: string; centerAgentId?: string }[];
   relayPools?: RelayPoolView[];
+  landingGroups?: LandingGroup[];
   entryRelayConfigs?: Record<string, EntryRelayConfig>;
   observatoryPaths?: EntryObservatoryPathView[];
   socketCutovers?: SocketCutoverView[];

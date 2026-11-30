@@ -76,6 +76,7 @@ type nativeObservatoryCache struct {
 	generation  string
 	lastQueryAt time.Time
 	report      *EntryObservatoryReport
+	targets     map[string]string
 	queryFn     func(context.Context, string) (map[string]landing.ObservatoryOutboundStatus, error)
 }
 
@@ -93,6 +94,9 @@ func (d *NativeEntryDriver) observatoryFromProcess(ctx context.Context, desired 
 	}
 	// Record attempt timestamp before querying so continuous API failures also
 	// respect the 15s throttle instead of blocking every health check for 2s.
+	if d.observatory.generation != gen {
+		d.observatory.targets = nil
+	}
 	d.observatory.generation = gen
 	d.observatory.lastQueryAt = now
 	d.observatory.report = nil
@@ -103,8 +107,17 @@ func (d *NativeEntryDriver) observatoryFromProcess(ctx context.Context, desired 
 		query = landing.QueryObservatoryStatus
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	statuses, err := query(queryCtx, fmt.Sprintf("127.0.0.1:%d", glivela.XrayAPIListenPort))
+	address := fmt.Sprintf("127.0.0.1:%d", glivela.XrayAPIListenPort)
+	statuses, err := query(queryCtx, address)
 	cancel()
+	if desired.Entry.HasActiveLandingGroupBalancer() {
+		if err != nil {
+			statuses = nil
+		}
+		if !d.applyLandingGroupSelections(ctx, gen, address, *desired.Entry, statuses) {
+			return nil
+		}
+	}
 	if err != nil {
 		// Telemetry read failure never degrades RuntimeReady or triggers restarts.
 		return nil
@@ -118,9 +131,89 @@ func (d *NativeEntryDriver) observatoryFromProcess(ctx context.Context, desired 
 	return report
 }
 
+func landingGroupTargets(plan glivela.XrayPlan, statuses map[string]landing.ObservatoryOutboundStatus) map[string]string {
+	targets := map[string]string{}
+	for _, route := range plan.LandingRoutes {
+		if !route.Active {
+			continue
+		}
+		for i, leg := range []glivela.EntryLandingLeg{route.Primary, route.IPv4} {
+			if len(leg.Candidates) == 0 {
+				continue
+			}
+			target := "blocked"
+			for idx := range leg.Candidates {
+				tag := glivela.LandingGroupPathTag(route.GrantID, i == 1, idx)
+				if statuses[tag].Alive {
+					target = tag
+					break
+				}
+			}
+			targets[glivela.LandingGroupBalancerTag(route.GrantID, i == 1, plan.Revision)] = target
+		}
+	}
+	return targets
+}
+
+func (d *NativeEntryDriver) applyLandingGroupSelections(ctx context.Context, generation, address string, plan glivela.XrayPlan, statuses map[string]landing.ObservatoryOutboundStatus) bool {
+	targets := landingGroupTargets(plan, statuses)
+	d.observatory.mu.Lock()
+	defer d.observatory.mu.Unlock()
+	if generation != d.observatory.generation {
+		return false
+	}
+	changed := map[string]string{}
+	for balancer, target := range targets {
+		if d.observatory.targets[balancer] != target {
+			changed[balancer] = target
+		}
+	}
+	if len(changed) == 0 {
+		return true
+	}
+	call, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := landing.OverrideBalancerTargets(call, address, changed); err != nil {
+		// An earlier leg may have been updated before the failure. The next
+		// poll must reconcile every leg, including a blocked target.
+		d.observatory.targets = nil
+		return false
+	}
+	d.observatory.targets = targets
+	return true
+}
+
+type observablePath struct {
+	poolID, relayID, egressID, grantID string
+}
+
+func observablePathTargets(plan glivela.XrayPlan) map[string]observablePath {
+	targets := map[string]observablePath{}
+	for _, pool := range plan.RelayPools {
+		for idx, candidate := range pool.Candidates {
+			targets[glivela.PoolCandidateTag(pool.Key, idx)] = observablePath{pool.PoolID, candidate.RelayNodeID, pool.EgressID, pool.GrantID}
+		}
+	}
+	if len(plan.LandingRoutes) > 0 {
+		relays := map[string]string{}
+		for _, edge := range plan.RelayEdges {
+			relays[edge.ID] = edge.RelayNodeID
+		}
+		for tag, path := range plan.LandingGroupPathTargets() {
+			targets[tag] = observablePath{path.GroupID, relays[path.EdgeID], path.LandingID, path.GrantID}
+		}
+	}
+	return targets
+}
+
 func hasObservableCandidates(plan glivela.XrayPlan) bool {
 	for _, pool := range plan.RelayPools {
 		if len(pool.Candidates) > 0 {
+			return true
+		}
+	}
+	for _, route := range plan.LandingRoutes {
+		if len(route.Primary.Candidates)+len(route.IPv4.Candidates) > 0 {
 			return true
 		}
 	}
@@ -129,50 +222,47 @@ func hasObservableCandidates(plan glivela.XrayPlan) bool {
 
 func buildEntryObservatoryReport(plan glivela.XrayPlan, statuses map[string]landing.ObservatoryOutboundStatus, sampledAt time.Time) *EntryObservatoryReport {
 	paths := []ObservatoryPathStatus{}
-	for _, pool := range plan.RelayPools {
-		for idx, cand := range pool.Candidates {
-			tag := glivela.PoolCandidateTag(pool.Key, idx)
-			st, ok := statuses[tag]
-			if !ok {
-				continue
-			}
-			delay := st.DelayMS
-			if delay < 0 {
-				delay = 0
-			}
-			if delay > 60000 {
-				delay = 60000
-			}
-			reason := strings.TrimSpace(st.LastErrorReason)
-			if len(reason) > 256 {
-				reason = reason[:256]
-			}
-			reason = strings.Map(func(r rune) rune {
-				if r == '\x00' || r == '\r' || r == '\n' {
-					return ' '
-				}
-				return r
-			}, reason)
-			item := ObservatoryPathStatus{
-				PoolID:          pool.PoolID,
-				RelayNodeID:     cand.RelayNodeID,
-				EgressID:        pool.EgressID,
-				OutboundTag:     tag,
-				Alive:           st.Alive,
-				DelayMS:         delay,
-				LastErrorReason: reason,
-				LastSeenTime:    st.LastSeenTime,
-				LastTryTime:     st.LastTryTime,
-			}
-			if st.HealthPing != nil {
-				item.AllSamples = max(int64(0), st.HealthPing.All)
-				item.FailedSamples = min(item.AllSamples, max(int64(0), st.HealthPing.Fail))
-				item.AverageMS = clampObservatoryMS(st.HealthPing.Average.Milliseconds())
-				item.MinMS = clampObservatoryMS(st.HealthPing.Min.Milliseconds())
-				item.MaxMS = clampObservatoryMS(st.HealthPing.Max.Milliseconds())
-			}
-			paths = append(paths, item)
+	for tag, target := range observablePathTargets(plan) {
+		st, ok := statuses[tag]
+		if !ok {
+			continue
 		}
+		delay := st.DelayMS
+		if delay < 0 {
+			delay = 0
+		}
+		if delay > 60000 {
+			delay = 60000
+		}
+		reason := strings.TrimSpace(st.LastErrorReason)
+		if len(reason) > 256 {
+			reason = reason[:256]
+		}
+		reason = strings.Map(func(r rune) rune {
+			if r == '\x00' || r == '\r' || r == '\n' {
+				return ' '
+			}
+			return r
+		}, reason)
+		item := ObservatoryPathStatus{
+			PoolID:          target.poolID,
+			RelayNodeID:     target.relayID,
+			EgressID:        target.egressID,
+			OutboundTag:     tag,
+			Alive:           st.Alive,
+			DelayMS:         delay,
+			LastErrorReason: reason,
+			LastSeenTime:    st.LastSeenTime,
+			LastTryTime:     st.LastTryTime,
+		}
+		if st.HealthPing != nil {
+			item.AllSamples = max(int64(0), st.HealthPing.All)
+			item.FailedSamples = min(item.AllSamples, max(int64(0), st.HealthPing.Fail))
+			item.AverageMS = clampObservatoryMS(st.HealthPing.Average.Milliseconds())
+			item.MinMS = clampObservatoryMS(st.HealthPing.Min.Milliseconds())
+			item.MaxMS = clampObservatoryMS(st.HealthPing.Max.Milliseconds())
+		}
+		paths = append(paths, item)
 	}
 	slices.SortFunc(paths, func(a, b ObservatoryPathStatus) int { return strings.Compare(a.OutboundTag, b.OutboundTag) })
 	return &EntryObservatoryReport{SampledAt: sampledAt, Paths: paths}
@@ -196,13 +286,7 @@ func validateEntryObservatory(desired Desired, report *EntryObservatoryReport) e
 	if report.SampledAt.IsZero() || desired.Entry == nil || len(report.Paths) > 4096 {
 		return invalid
 	}
-	expected := map[string]struct{ poolID, relayID, egressID string }{}
-	for _, pool := range desired.Entry.RelayPools {
-		for idx, cand := range pool.Candidates {
-			tag := glivela.PoolCandidateTag(pool.Key, idx)
-			expected[tag] = struct{ poolID, relayID, egressID string }{pool.PoolID, cand.RelayNodeID, pool.EgressID}
-		}
-	}
+	expected := observablePathTargets(*desired.Entry)
 	if len(expected) == 0 && len(report.Paths) > 0 {
 		return invalid
 	}
@@ -226,17 +310,12 @@ func (s *Store) observatoryPathViewsLocked() []EntryObservatoryPathView {
 		if node.Desired.Entry == nil || node.Receipt == nil || node.Receipt.Observatory == nil {
 			continue
 		}
-		tagGrant := map[string]string{}
-		for _, pool := range node.Desired.Entry.RelayPools {
-			for idx := range pool.Candidates {
-				tagGrant[glivela.PoolCandidateTag(pool.Key, idx)] = pool.GrantID
-			}
-		}
+		targets := observablePathTargets(*node.Desired.Entry)
 		obs := node.Receipt.Observatory
 		for _, p := range obs.Paths {
 			views = append(views, EntryObservatoryPathView{
 				EntryID:         node.ID,
-				GrantID:         tagGrant[p.OutboundTag],
+				GrantID:         targets[p.OutboundTag].grantID,
 				PoolID:          p.PoolID,
 				RelayNodeID:     p.RelayNodeID,
 				EgressID:        p.EgressID,

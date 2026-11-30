@@ -8,6 +8,7 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { landingGroupTopology } from "./LandingGroups";
 import { Pause, Play, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SelectControl } from "@/components/SelectControl";
@@ -340,8 +341,8 @@ function hasDisplayableLatencyTrend(lat: RouteLatency, latencyFailed: boolean): 
 }
 
 export function RelayTopology({
-  inventory,
-  names,
+  inventory: liveInventory,
+  names: liveNames,
   regions,
   latencies,
   now,
@@ -372,6 +373,7 @@ export function RelayTopology({
   onAddEntryToCorridor?: (preset: RouteCanvasPreset) => void;
   onAddPoolExit?: (pool: RelayPoolView) => void;
 }) {
+  const { inventory, names } = useMemo(() => landingGroupTopology(liveInventory, liveNames), [liveInventory, liveNames]);
   const svgId = useId().replace(/[^A-Za-z0-9_-]/g, "") || "corridor";
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -464,6 +466,7 @@ export function RelayTopology({
   );
 
   const { summary, corridors, idleHosts, topologyModel } = layout;
+  const focusedGroup = selection?.kind === "landing" ? inventory.landingGroups?.find((group) => group.id === selection.id) : undefined;
   const hostIndex = useMemo(() => {
     const endpointNodes = buildEndpointNodeMap(inventory.endpoints);
     const groups = groupRuntimesByPhysicalHost(inventory);
@@ -1796,12 +1799,13 @@ export function RelayTopology({
                     const addBtnH = 22;
                     const addBtnX = eg.x + eg.width - addBtnW - 8;
                     const addBtnY = eg.y + 6;
-                    const addBtnDisabled = !canAddEntry;
+                    const groupExit = corridor.exits.some((exit) => inventory.landingGroups?.some((group) => group.id === exit.landingId));
+                    const addBtnDisabled = !canAddEntry || groupExit;
                     const triggerAddEntry = () => {
                       if (addBtnDisabled || !onAddEntryToCorridor) return;
                       onAddEntryToCorridor(buildCorridorAddEntryPreset(corridor, inventory, names));
                     };
-                    const addBtnTitle = disabled
+                    const addBtnTitle = groupExit ? "在落地组管理中新增组线路" : disabled
                       ? "当前为只读模式，无法添加入口"
                       : inventory.accounts.length === 0
                         ? "当前暂无可用账户，请先新增账户"
@@ -2837,6 +2841,16 @@ export function RelayTopology({
           </header>
 
           <p className="gl-context-copy">{focusContent.summary}</p>
+          {focusedGroup ? (
+            <ol className="gl-landing-group-members" aria-label="落地组成员顺序">
+              {focusedGroup.members.map((member, index) => (
+                <li key={member.nodeId}>
+                  <NodeLabel name={nodeName(member.nodeId)} regionCode={nodeRegion(member.nodeId)} />
+                  <span className="gl-secondary">{index === 0 ? "主用" : "备用"} · {focusedGroup.availableMemberIds.includes(member.nodeId) ? "节点就绪" : "节点未就绪"}</span>
+                </li>
+              ))}
+            </ol>
+          ) : null}
 
           {focusContent.directRoutes.length > 0 ? (
             <div className="gl-corridor-focus-list">

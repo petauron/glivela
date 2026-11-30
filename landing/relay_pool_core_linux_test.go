@@ -2031,6 +2031,12 @@ func assertSOCKS5UDPDenied(t *testing.T, proxyAddr, destination string, witness 
 
 func queryLandingRelayUplink(t *testing.T, ctx context.Context, binaryPath, apiAddr string) (int64, int64) {
 	t.Helper()
+	stats := queryCoreStats(t, ctx, binaryPath, apiAddr)
+	return stats["user>>>relay-a>>>traffic>>>uplink"], stats["user>>>relay-b>>>traffic>>>uplink"]
+}
+
+func queryCoreStats(t *testing.T, ctx context.Context, binaryPath, apiAddr string) map[string]int64 {
+	t.Helper()
 	out, err := exec.CommandContext(ctx, binaryPath, "api", "statsquery", "--server="+apiAddr).Output()
 	if err != nil {
 		t.Fatalf("xray api statsquery %s failed: %v", apiAddr, err)
@@ -2058,16 +2064,11 @@ func queryLandingRelayUplink(t *testing.T, ctx context.Context, binaryPath, apiA
 		}
 		return v
 	}
-	var a, b int64
-	for _, s := range resp.Stat {
-		switch s.Name {
-		case "user>>>relay-a>>>traffic>>>uplink":
-			a = parseVal(s.Value)
-		case "user>>>relay-b>>>traffic>>>uplink":
-			b = parseVal(s.Value)
-		}
+	stats := make(map[string]int64, len(resp.Stat))
+	for _, stat := range resp.Stat {
+		stats[stat.Name] = parseVal(stat.Value)
 	}
-	return a, b
+	return stats
 }
 
 func waitObservatoryCondition(t *testing.T, ctx context.Context, apiAddr string, timeout time.Duration, desc string, pred func(map[string]observatoryOutboundStatus) bool) {

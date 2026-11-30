@@ -205,6 +205,7 @@ type XrayPlan struct {
 	Observatory       *ObservatoryConfig    `json:"observatory,omitempty"`
 	RelayEdges        []EntryRelayEdge      `json:"relayEdges,omitempty"`
 	RelayPools        []EntryRelayPool      `json:"relayPools,omitempty"`
+	LandingRoutes     []EntryLandingRoute   `json:"landingRoutes,omitempty"`
 	Revision          uint64                `json:"revision"`
 	NativeEgress      EgressPolicy          `json:"nativeEgress,omitempty"`
 	RealityEndpoints  []RealityEndpoint     `json:"realityEndpoints,omitempty"`
@@ -245,6 +246,9 @@ func renderXrayConfiguration(plan XrayPlan, version uint8) ([]byte, error) {
 	}
 	if base&128 == 0 && (plan.Observatory != nil || len(plan.RelayEdges) != 0 || len(plan.RelayPools) != 0 || slices.ContainsFunc(plan.Grants, func(g RouteGrant) bool { return g.RelayPoolID != "" })) {
 		return nil, errors.New("glivela: relay pools require the current entry format")
+	}
+	if version != XrayRenderVersion && len(plan.LandingRoutes) > 0 {
+		return nil, errors.New("glivela: landing groups require the current entry format")
 	}
 	projection, err := prepareXrayProjection(plan)
 	if err != nil {
@@ -394,6 +398,53 @@ func renderXrayConfiguration(plan XrayPlan, version uint8) ([]byte, error) {
 		})
 	}
 	for _, grant := range projection.grants {
+		if route, ok := projection.landingRoutes[grant.ID]; ok {
+			primaryField, primaryTag := "outboundTag", routeOutboundTag(grant.ID)
+			ipv4Field, ipv4Tag := "outboundTag", primaryTag+"-ipv4"
+			if route.Primary.GroupID != "" {
+				primaryField, primaryTag = renderLandingGroupLeg(grant, route.Primary, false, route.Active, plan.Revision, &outbounds, &balancers, &observedSelectors)
+			}
+			if route.IPv4.GroupID != "" {
+				ipv4Field, ipv4Tag = renderLandingGroupLeg(grant, route.IPv4, true, route.Active, plan.Revision, &outbounds, &balancers, &observedSelectors)
+			}
+			if route.Active {
+				if grant.IPv4EgressID == "" {
+					network := "tcp"
+					if grant.UDP {
+						network = "tcp,udp"
+					}
+					rules = append(rules,
+						map[string]any{"type": "field", "inboundTag": []string{grant.InboundTag}, "user": []string{grant.Route.User}, "network": network, primaryField: primaryTag},
+						map[string]any{"type": "field", "user": []string{grant.Route.User}, "outboundTag": "blocked"},
+					)
+				} else {
+					composite = true
+					if route.Primary.GroupID == "" {
+						out := projection.peers[grant.PeerKey()].outbound(primaryTag, grant.UDP)
+						out["targetStrategy"] = "ForceIPv6"
+						outbounds = append(outbounds, out)
+					}
+					if route.IPv4.GroupID == "" {
+						out := projection.peers[grant.IPv4EgressID].outbound(ipv4Tag, grant.UDP)
+						out["targetStrategy"] = "ForceIPv4"
+						outbounds = append(outbounds, out)
+					}
+					for _, value := range compositeXrayRules(grant, plan.PublicSSH, base < 2) {
+						rule := value.(map[string]any)
+						switch rule["outboundTag"] {
+						case routeOutboundTag(grant.ID):
+							delete(rule, "outboundTag")
+							rule[primaryField] = primaryTag
+						case routeOutboundTag(grant.ID) + "-ipv4":
+							delete(rule, "outboundTag")
+							rule[ipv4Field] = ipv4Tag
+						}
+						rules = append(rules, rule)
+					}
+				}
+				continue
+			}
+		}
 		if grant.RelayPoolID != "" {
 			pool := projection.relayPools[grant.PoolKey()]
 			if len(pool.Candidates) == 0 {
@@ -512,7 +563,12 @@ func renderXrayConfiguration(plan XrayPlan, version uint8) ([]byte, error) {
 	routing := map[string]any{"domainStrategy": "IPIfNonMatch", "rules": rules}
 	if len(balancers) > 0 {
 		routing["balancers"] = balancers
+	}
+	if len(observedSelectors) > 0 {
 		apiServices = []string{"HandlerService", "LoggerService", "ObservatoryService", "StatsService"}
+	}
+	if plan.HasActiveLandingGroupBalancer() {
+		apiServices = append(apiServices, "RoutingService")
 	}
 	config := map[string]any{
 		"log":       logConfig,
@@ -608,6 +664,7 @@ type xrayProjection struct {
 	peers             map[string]RoutePeer
 	relayEdges        []EntryRelayEdge
 	relayPools        map[string]EntryRelayPool
+	landingRoutes     map[string]EntryLandingRoute
 }
 
 func prepareXrayProjection(plan XrayPlan) (xrayProjection, error) {
@@ -712,6 +769,11 @@ func prepareXrayProjection(plan XrayPlan) (xrayProjection, error) {
 		}
 		projection.relayPools[pool.Key] = pool
 	}
+	var err error
+	projection.landingRoutes, err = validateEntryLandingRoutes(plan, edgesByID)
+	if err != nil {
+		return xrayProjection{}, err
+	}
 	materialByID := map[string]CredentialMaterial{}
 	users, identities, hysteriaIdentities := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, material := range plan.Credentials {
@@ -741,6 +803,21 @@ func prepareXrayProjection(plan XrayPlan) (xrayProjection, error) {
 		route, hasRoute := materialByID[grant.Route.ID]
 		if grant.Validate() != nil || seenGrants[grant.ID] || !hasBase || !hasRoute || base.Credential != grant.Base || route.Credential != grant.Route || usedRoutes[grant.Route.ID] || routeTags[grant.EntryID] != grant.InboundTag || !grant.Deployable() && route.Credential.Enabled {
 			return xrayProjection{}, errors.New("glivela: conflicting Xray route grant")
+		}
+		group := projection.landingRoutes[grant.ID]
+		if group.Active {
+			primary := projection.peers[grant.PeerKey()]
+			ipv4 := projection.peers[grant.IPv4EgressID]
+			if group.Primary.GroupID == "" && (primary.EgressID != grant.EgressID || primary.ExitFamily != EgressIPv6Only || !primary.Ready || grant.UDP && primary.Transport.Protocol != "ss2022") ||
+				grant.IPv4EgressID != "" && group.IPv4.GroupID == "" &&
+					(ipv4.EgressID != grant.IPv4EgressID || ipv4.ExitFamily != EgressIPv4Only || !ipv4.Ready || grant.UDP && ipv4.Transport.Protocol != "ss2022") {
+				return xrayProjection{}, errors.New("glivela: fixed leg of landing group route is not authorized")
+			}
+			seenGrants[grant.ID], usedRoutes[grant.Route.ID] = true, true
+			if grant.Deployable() {
+				projection.grants = append(projection.grants, grant)
+			}
+			continue
 		}
 		if grant.RelayPoolID != "" {
 			seenGrants[grant.ID], usedRoutes[grant.Route.ID] = true, true

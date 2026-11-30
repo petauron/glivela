@@ -218,6 +218,9 @@ func ensurePooledRouteCredentials(nodes map[string]Node, m *glivela.ImportMateri
 	if m.ServerTransportVersion != glivela.CurrentServerTransportVersion {
 		return nil
 	}
+	if err := ensureLandingGroupCredentials(nodes, m); err != nil {
+		return err
+	}
 	byID := make(map[string]Node, len(nodes))
 	for _, n := range nodes {
 		byID[n.ID] = n
@@ -225,7 +228,7 @@ func ensurePooledRouteCredentials(nodes map[string]Node, m *glivela.ImportMateri
 	grantsByID := map[string]glivela.RouteGrant{}
 	for _, a := range m.Plan.Accounts {
 		for _, g := range a.Grants {
-			if !m.DeletedRoutes[g.ID] && (g.RelayPoolID != "" || m.PooledRoutes[g.ID].PendingLegacyCutover) {
+			if !m.DeletedRoutes[g.ID] && (g.RelayPoolID != "" || m.PooledRoutes[g.ID].PendingLegacyCutover || m.LandingGroupBindings[g.ID].Revision != 0) {
 				grantsByID[g.ID] = g
 			}
 		}
@@ -412,16 +415,30 @@ func gcUnreferencedRelayPoolCredentials(m *glivela.ImportMaterial, nodes map[str
 	grantsByID := map[string]glivela.RouteGrant{}
 	for _, a := range m.Plan.Accounts {
 		for _, g := range a.Grants {
-			if !m.DeletedRoutes[g.ID] && (g.RelayPoolID != "" || m.PooledRoutes[g.ID].PendingLegacyCutover) {
+			if !m.DeletedRoutes[g.ID] && (g.RelayPoolID != "" || m.PooledRoutes[g.ID].PendingLegacyCutover || m.LandingGroupBindings[g.ID].Revision != 0) {
 				grantsByID[g.ID] = g
 			}
 		}
 	}
 	usedCreds := map[string]bool{}
 	usedNodes := map[string]bool{}
+	for _, g := range grantsByID {
+		binding, grouped := m.LandingGroupBindings[g.ID]
+		if !grouped {
+			continue
+		}
+		for _, exit := range landingGroupExits(g, binding) {
+			for _, path := range groupedPathPlans(byID, *m, g, exit, time.Time{}, func(string) bool { return false }, nil) {
+				usedNodes[path.landingID], usedCreds[path.landingCredential] = true, true
+				if path.relayID != "" {
+					usedNodes[path.relayID], usedCreds[path.relayCredential] = true, true
+				}
+			}
+		}
+	}
 	for grantID, pr := range m.PooledRoutes {
 		g, ok := grantsByID[grantID]
-		if !ok {
+		if !ok || entryRetired(*m, pr.EgressID) {
 			continue
 		}
 		usedNodes[pr.EgressID] = true
@@ -552,7 +569,7 @@ func hasAnyPoolOrEIHState(nodes map[string]Node) bool {
 		if n.Desired.Landing != nil && len(n.Desired.Landing.EIHListeners) > 0 {
 			return true
 		}
-		if n.Desired.Entry != nil && (len(n.Desired.Entry.RelayPools) > 0 || len(n.Desired.Entry.RelayEdges) > 0 || n.Desired.Entry.Observatory != nil) {
+		if n.Desired.Entry != nil && (len(n.Desired.Entry.RelayPools) > 0 || len(n.Desired.Entry.LandingRoutes) > 0 || len(n.Desired.Entry.RelayEdges) > 0 || n.Desired.Entry.Observatory != nil) {
 			return true
 		}
 	}
@@ -566,7 +583,7 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 	if m.ServerTransportVersion != glivela.CurrentServerTransportVersion {
 		return false, nil
 	}
-	if len(m.RelayPools) == 0 && len(m.PooledRoutes) == 0 && len(m.TwoHopEIHBindings) == 0 && len(m.EntryRelayConfigs) == 0 && !hasAnyPoolOrEIHState(nodes) {
+	if len(m.RelayPools) == 0 && len(m.PooledRoutes) == 0 && len(m.LandingGroupBindings) == 0 && len(m.TwoHopEIHBindings) == 0 && len(m.EntryRelayConfigs) == 0 && !hasAnyPoolOrEIHState(nodes) {
 		return false, nil
 	}
 	if isSuspended == nil {
@@ -611,6 +628,38 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 		}
 		landingUsers[k][u.ID] = u
 		return nil
+	}
+	type groupLeg struct {
+		grantID string
+		ipv4    bool
+	}
+	groupPaths := map[groupLeg][]groupPathPlan{}
+	for id, binding := range m.LandingGroupBindings {
+		grant, ok := serverGrants[id]
+		if !ok || !grant.Deployable() || isSuspended(grant.EntryID) || !byID[grant.EntryID].LandingGroupCapable {
+			continue
+		}
+		for i, exit := range landingGroupExits(grant, binding) {
+			key := groupLeg{id, i == 1}
+			for _, path := range groupedPathPlans(byID, m, grant, exit, now, isSuspended, cutovers) {
+				secret := m.RelayPoolCredentials[path.landingCredential]
+				targetKey := m.EIHNodeKeys[path.landingID]
+				if secret == "" || targetKey.CertificateID != path.landingCertificate {
+					continue
+				}
+				if path.relayID != "" {
+					relaySecret := m.RelayPoolCredentials[path.relayCredential]
+					if relaySecret == "" || m.EIHNodeKeys[path.relayID].CertificateID != path.relayCertificate {
+						continue
+					}
+					addRelayTarget(path.relayID, path.relayIngress, landingGroupRelayUser(path, relaySecret), landing.EIHRelayTarget{Address: path.address, Port: glivela.RelayPoolPort})
+				}
+				if err := addLandingUser(path.landingID, path.address, landingGroupUser(path, secret, grant.UDP)); err != nil {
+					return false, err
+				}
+				groupPaths[key] = append(groupPaths[key], path)
+			}
+		}
 	}
 
 	// Project migrated two-hop EIH bindings dynamically from live enabled grants
@@ -874,8 +923,58 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 		edgesByID := map[string]glivela.EntryRelayEdge{}
 		relayPeersByID := map[string]EntryRelayNetworkPeer{}
 		pooledLandingsByID := map[string]EntryPooledLanding{}
+		var landingRoutes []glivela.EntryLandingRoute
 
 		for _, grant := range plan.Grants {
+			if binding, ok := m.LandingGroupBindings[grant.ID]; ok {
+				if !node.LandingGroupCapable {
+					return false, errors.New("control: entry does not support landing groups")
+				}
+				route := glivela.EntryLandingRoute{GrantID: grant.ID, Active: binding.Active,
+					Primary: glivela.EntryLandingLeg{GroupID: binding.PrimaryGroupID}, IPv4: glivela.EntryLandingLeg{GroupID: binding.IPv4GroupID}}
+				for i, leg := range []*glivela.EntryLandingLeg{&route.Primary, &route.IPv4} {
+					for _, path := range groupPaths[groupLeg{grant.ID, i == 1}] {
+						target := byID[path.landingID]
+						secret := m.RelayPoolCredentials[path.landingCredential]
+						u := landingGroupUser(path, secret, grant.UDP)
+						candidate := glivela.EntryLandingPath{LandingID: path.landingID, RelayEdgeID: path.relayCredential,
+							Address: path.address, Key: m.EIHNodeKeys[path.landingID].ServerKey + ":" + secret, ExpectedIP: path.exitIP}
+						if path.relayID == "" {
+							candidate.Source = path.source
+						}
+						existing := groupedPathPreviouslyAdmitted(node.Desired.Entry, grant.ID, i == 1, leg.GroupID, candidate)
+						if !(existing && hasEIHUser(*target.Desired.Landing, path.address, u)) &&
+							!nodeHasAppliedEIHUser(target, path.landingCertificate, path.address, u, now) {
+							continue
+						}
+						if path.relayID != "" {
+							relay := byID[path.relayID]
+							want := relayUsers[eihKey{relay.ID, path.relayIngress}][path.relayCredential]
+							if want == nil || !relayHasGroupTarget(relay, path, *want, existing, now) {
+								continue
+							}
+							identity := appliedLandingIdentity(relay)
+							if identity == nil {
+								if previous, ok := prevRelayIDs[relay.ID]; ok && previous.CertificateID == relay.CertificateID && previous.Identity.Address == relay.Desired.Landing.Address {
+									identity = &previous.Identity
+								}
+							}
+							if identity == nil {
+								continue
+							}
+							edgesByID[path.relayCredential] = glivela.EntryRelayEdge{
+								ID: path.relayCredential, RelayNodeID: relay.ID, Source: path.entrySource,
+								Address: path.relayIngress, Port: glivela.RelayPoolPort, Key: m.EIHNodeKeys[relay.ID].ServerKey + ":" + want.Key}
+							relayPeersByID[relay.ID] = EntryRelayNetworkPeer{NodeID: relay.ID, CertificateID: relay.CertificateID, Identity: *identity}
+						}
+						leg.Candidates = append(leg.Candidates, candidate)
+					}
+				}
+				landingRoutes = append(landingRoutes, route)
+				if binding.Active {
+					continue
+				}
+			}
 			if grant.RelayPoolID == "" || m.DeletedRoutes[grant.ID] || !grant.Deployable() {
 				continue
 			}
@@ -1008,7 +1107,7 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 		slices.SortFunc(nextPooledLandings, func(a, b EntryPooledLanding) int { return strings.Compare(a.EgressID, b.EgressID) })
 
 		var nextObs *glivela.ObservatoryConfig
-		if len(nextPools) > 0 {
+		if len(nextPools)+len(landingRoutes) > 0 {
 			if cfg, ok := m.EntryRelayConfigs[node.ID]; ok && cfg.Observatory != nil {
 				obs := *cfg.Observatory
 				nextObs = &obs
@@ -1034,6 +1133,8 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 		}
 
 		plan.RelayPools = nextPools
+		slices.SortFunc(landingRoutes, func(a, b glivela.EntryLandingRoute) int { return strings.Compare(a.GrantID, b.GrantID) })
+		plan.LandingRoutes = landingRoutes
 		plan.RelayEdges = nextEdges
 		plan.Observatory = nextObs
 		network.RelayPeers = nextRelayPeers
@@ -1047,7 +1148,7 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 		}
 		plan.Revision++
 		version := desired.EntryRenderVersion
-		if len(nextPools) > 0 || nextObs != nil {
+		if len(nextPools)+len(landingRoutes) > 0 || nextObs != nil {
 			version = glivela.XrayRenderVersion
 		}
 		updated, err := newEntryDesiredVersion(*plan, *network, version)
@@ -1383,12 +1484,27 @@ func (s *Store) poolRevocationStatusLocked(poolID string, now time.Time) RelayPo
 	}
 	entries := map[string]bool{}
 	landings := map[string]bool{}
-	for _, pr := range s.business.material.PooledRoutes {
-		if pr.RelayPoolID != poolID || s.business.material.DeletedRoutes[pr.GrantID] {
+	m := s.business.material
+	for _, pr := range m.PooledRoutes {
+		if pr.RelayPoolID != poolID || m.DeletedRoutes[pr.GrantID] {
 			continue
 		}
 		entries[pr.EntryID] = true
-		landings[pr.EgressID] = true
+		if !entryRetired(m, pr.EgressID) {
+			landings[pr.EgressID] = true
+		}
+	}
+	for _, account := range m.Plan.Accounts {
+		for _, grant := range account.Grants {
+			binding := m.LandingGroupBindings[grant.ID]
+			if grant.RelayPoolID != poolID || m.DeletedRoutes[grant.ID] || binding.Revision == 0 {
+				continue
+			}
+			entries[grant.EntryID] = true
+			for _, member := range m.LandingGroups[binding.PrimaryGroupID].Members {
+				landings[member.NodeID] = true
+			}
+		}
 	}
 	byID := map[string]Node{}
 	for _, n := range s.nodes {

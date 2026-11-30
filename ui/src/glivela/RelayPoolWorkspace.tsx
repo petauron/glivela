@@ -40,10 +40,11 @@ import { EntryObservatoryEditor, RelayPoolEditor } from "./RelayPoolForms";
 import { RelayTopology } from "./RelayTopology";
 import { RouteOverview } from "./RouteOverview";
 import { RouteWorkspace } from "./RouteWorkspace";
+import { LandingGroupWorkspace, landingGroupTopology } from "./LandingGroups";
 import type { RouteCanvasPreset } from "./route-canvas-model";
 
 export type RouteWorkspaceView = "overview" | "list" | "topology" | "manage";
-type SubTab = "pools" | "observatory" | "cutover";
+type SubTab = "pools" | "landings" | "observatory" | "cutover";
 type PoolEditorTarget =
   | { mode: "create" }
   | { mode: "edit"; id: string; appendNodeId?: string; seq?: number }
@@ -149,9 +150,11 @@ export function RelayPoolWorkspace({
     [routeTrafficTracker, inventory.routes, latency.now],
   );
   const [topologyFocus, setTopologyFocus] = useState<{ seq: number; selection: TopologySelection } | undefined>(undefined);
+  const groupedOverview = useMemo(() => landingGroupTopology(inventory, names), [inventory, names]);
   const [subTab, setSubTab] = useState<SubTab>("pools");
   const manageTabRefs = useRef<Record<SubTab, HTMLButtonElement | null>>({
     pools: null,
+    landings: null,
     observatory: null,
     cutover: null,
   });
@@ -470,8 +473,8 @@ export function RelayPoolWorkspace({
 
       {view === "overview" ? (
         <RouteOverview
-          inventory={inventory}
-          names={names}
+          inventory={groupedOverview.inventory}
+          names={groupedOverview.names}
           regions={regions}
           latencies={latency.values}
           now={latency.now}
@@ -536,7 +539,7 @@ export function RelayPoolWorkspace({
       {view === "manage" ? (
         <>
           <div className="gl-toolbar gl-pools-toolbar">
-            <div className="gl-segment" role="group" aria-label="中转池管理视图">
+            <div className="gl-segment" role="group" aria-label="线路管理视图">
               <button
                 ref={(el) => { manageTabRefs.current.pools = el; }}
                 type="button"
@@ -544,6 +547,14 @@ export function RelayPoolWorkspace({
                 onClick={() => setSubTab("pools")}
               >
                 中转池管理（{pools.length}）
+              </button>
+              <button
+                ref={(el) => { manageTabRefs.current.landings = el; }}
+                type="button"
+                aria-pressed={subTab === "landings"}
+                onClick={() => setSubTab("landings")}
+              >
+                落地组（{inventory.landingGroups?.length ?? 0}）
               </button>
               <button
                 ref={(el) => { manageTabRefs.current.observatory = el; }}
@@ -832,6 +843,8 @@ export function RelayPoolWorkspace({
           )}
         </section>
       ) : null}
+
+      {subTab === "landings" ? <LandingGroupWorkspace inventory={inventory} names={names} disabled={manageDisabled} save={save} /> : null}
 
       {subTab === "observatory" ? (
         <section className="gl-pools-section" aria-label="入口探测与源地址配置">

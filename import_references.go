@@ -183,7 +183,9 @@ func (m ImportMaterial) validateReferences() error {
 					return invalid
 				}
 				pr, ok := m.PooledRoutes[g.ID]
-				if !ok || pr.AccountID != a.Account.ID || pr.EntryID != g.EntryID || pr.EgressID != g.EgressID || pr.RelayPoolID != g.RelayPoolID {
+				if !ok && m.LandingGroupBindings[g.ID].Active && m.RelayPools[g.RelayPoolID].ID != "" {
+					// A group created as the final exit has no fixed pooled route.
+				} else if !ok || pr.AccountID != a.Account.ID || pr.EntryID != g.EntryID || pr.EgressID != g.EgressID || pr.RelayPoolID != g.RelayPoolID {
 					return invalid
 				}
 			}
@@ -198,6 +200,9 @@ func (m ImportMaterial) validateReferences() error {
 				continue
 			}
 			knownExit := func(id string) bool {
+				if m.LandingGroupBindings[g.ID].Replaces(g, id) {
+					return true
+				}
 				if _, imported := r.Nodes[id]; imported {
 					return true
 				}

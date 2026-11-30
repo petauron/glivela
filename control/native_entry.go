@@ -102,6 +102,7 @@ func verifyStartupSelfIdentity(ctx context.Context, expected landing.PeerIdentit
 
 func (d *NativeEntryDriver) policy(desired Desired) (landing.EntryFirewall, error) {
 	policy := landing.EntryFirewall{PublicSSH: desired.Entry.PublicSSH.Clone(), UID: d.WorkerUID, Revision: desired.Revision}
+	policy.RootOnlyRoutingAPI = desired.Entry.HasActiveLandingGroupBalancer()
 	for _, link := range desired.Entry.ClientLinks {
 		if err := verifyPrivateClientInterface(link.SourceInterface, link.Source); err != nil {
 			return landing.EntryFirewall{}, err
@@ -153,21 +154,33 @@ func (d *NativeEntryDriver) policy(desired Desired) (landing.EntryFirewall, erro
 			}
 		}
 	}
-	for _, edge := range desired.Entry.RelayEdges {
-		if !slices.Contains(policy.Peers, edge.Address) {
-			policy.Peers = append(policy.Peers, edge.Address)
+	addTransport := func(address string, port int) {
+		if !slices.Contains(policy.Peers, address) {
+			policy.Peers = append(policy.Peers, address)
 		}
 		if policy.PeerPorts == nil {
 			policy.PeerPorts = map[string]int{}
 		}
-		if old := policy.PeerPorts[edge.Address]; old == 0 {
-			policy.PeerPorts[edge.Address] = edge.Port
-		} else if old != edge.Port {
+		if old := policy.PeerPorts[address]; old == 0 {
+			policy.PeerPorts[address] = port
+		} else if old != port {
 			if policy.ExtraPeerPorts == nil {
 				policy.ExtraPeerPorts = map[string][]int{}
 			}
-			if !slices.Contains(policy.ExtraPeerPorts[edge.Address], edge.Port) {
-				policy.ExtraPeerPorts[edge.Address] = append(policy.ExtraPeerPorts[edge.Address], edge.Port)
+			if !slices.Contains(policy.ExtraPeerPorts[address], port) {
+				policy.ExtraPeerPorts[address] = append(policy.ExtraPeerPorts[address], port)
+			}
+		}
+	}
+	for _, edge := range desired.Entry.RelayEdges {
+		addTransport(edge.Address, edge.Port)
+	}
+	for _, route := range desired.Entry.LandingRoutes {
+		for _, leg := range []glivela.EntryLandingLeg{route.Primary, route.IPv4} {
+			for _, path := range leg.Candidates {
+				if path.RelayEdgeID == "" {
+					addTransport(path.Address, glivela.RelayPoolPort)
+				}
 			}
 		}
 	}

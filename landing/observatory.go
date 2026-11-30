@@ -3,6 +3,8 @@ package landing
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc"
@@ -11,6 +13,7 @@ import (
 )
 
 const xrayObservatoryStatusMethod = "/xray.core.app.observatory.command.ObservatoryService/GetOutboundStatus"
+const xrayBalancerOverrideMethod = "/xray.app.router.command.RoutingService/OverrideBalancerTarget"
 
 // ObservatoryHealthPing holds burstObservatory health ping metrics returned by
 // Xray's ObservatoryService.
@@ -63,12 +66,7 @@ func (observatoryRawCodec) Name() string {
 // QueryObservatoryStatus invokes Xray's local loopback ObservatoryService gRPC
 // API using existing gRPC/protobuf dependencies without adding new packages.
 func QueryObservatoryStatus(ctx context.Context, apiAddress string) (map[string]ObservatoryOutboundStatus, error) {
-	conn, err := grpc.NewClient(
-		"passthrough:///"+apiAddress,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithNoProxy(),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(1<<20)),
-	)
+	conn, err := newXrayLoopbackClient(apiAddress)
 	if err != nil {
 		return nil, err
 	}
@@ -87,6 +85,36 @@ func QueryObservatoryStatus(ctx context.Context, apiAddress string) (map[string]
 		result[item.OutboundTag] = item
 	}
 	return result, nil
+}
+
+func newXrayLoopbackClient(address string) (*grpc.ClientConn, error) {
+	return grpc.NewClient(
+		"passthrough:///"+address,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithNoProxy(),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(1<<20)),
+	)
+}
+
+// OverrideBalancerTargets updates the named balancers in the local worker.
+// Callers match targets to their authorized configuration before calling.
+func OverrideBalancerTargets(ctx context.Context, apiAddress string, targets map[string]string) error {
+	conn, err := newXrayLoopbackClient(apiAddress)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	for _, balancer := range slices.Sorted(maps.Keys(targets)) {
+		var req, resp observatoryRawMessage
+		req = protowire.AppendTag(req, 1, protowire.BytesType)
+		req = protowire.AppendString(req, balancer)
+		req = protowire.AppendTag(req, 2, protowire.BytesType)
+		req = protowire.AppendString(req, targets[balancer])
+		if err := conn.Invoke(ctx, xrayBalancerOverrideMethod, &req, &resp, grpc.ForceCodec(observatoryRawCodec{})); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DecodeObservatoryResponse parses a GetOutboundStatusResponse wire message.

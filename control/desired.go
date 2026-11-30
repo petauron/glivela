@@ -141,6 +141,11 @@ func (d Desired) clone() Desired {
 			plan.Observatory = &obs
 		}
 		plan.RelayEdges = slices.Clone(plan.RelayEdges)
+		plan.LandingRoutes = slices.Clone(plan.LandingRoutes)
+		for i := range plan.LandingRoutes {
+			plan.LandingRoutes[i].Primary.Candidates = slices.Clone(plan.LandingRoutes[i].Primary.Candidates)
+			plan.LandingRoutes[i].IPv4.Candidates = slices.Clone(plan.LandingRoutes[i].IPv4.Candidates)
+		}
 		plan.RelayPools = slices.Clone(plan.RelayPools)
 		for i := range plan.RelayPools {
 			plan.RelayPools[i].Candidates = slices.Clone(plan.RelayPools[i].Candidates)

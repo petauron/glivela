@@ -29,13 +29,15 @@ type ImportMaterial struct {
 	// against current bytes on use, so in-place archive edits cannot reuse it.
 	sourceCache *importSourceCache
 
-	ServerTransportVersion uint8                       `json:"serverTransportVersion,omitempty"`
-	ServerTransports       map[string]ServerTransport  `json:"serverTransports,omitempty"`
-	EntryRelayConfigs      map[string]EntryRelayConfig `json:"entryRelayConfigs,omitempty"`
-	RelayPools             map[string]RelayPool        `json:"relayPools,omitempty"`
-	PooledRoutes           map[string]PooledRoute      `json:"pooledRoutes,omitempty"`
-	TwoHopEIHBindings      map[string]TwoHopEIHBinding `json:"twoHopEihBindings,omitempty"`
-	EIHNodeKeys            map[string]EIHNodeKey       `json:"eihNodeKeys,omitempty"`
+	ServerTransportVersion uint8                          `json:"serverTransportVersion,omitempty"`
+	ServerTransports       map[string]ServerTransport     `json:"serverTransports,omitempty"`
+	EntryRelayConfigs      map[string]EntryRelayConfig    `json:"entryRelayConfigs,omitempty"`
+	RelayPools             map[string]RelayPool           `json:"relayPools,omitempty"`
+	PooledRoutes           map[string]PooledRoute         `json:"pooledRoutes,omitempty"`
+	LandingGroups          map[string]LandingGroup        `json:"landingGroups,omitempty"`
+	LandingGroupBindings   map[string]LandingGroupBinding `json:"landingGroupBindings,omitempty"`
+	TwoHopEIHBindings      map[string]TwoHopEIHBinding    `json:"twoHopEihBindings,omitempty"`
+	EIHNodeKeys            map[string]EIHNodeKey          `json:"eihNodeKeys,omitempty"`
 	// RelayPoolCredentials maps deterministic authorization scope IDs to
 	// canonical 16-byte base64 SS2022 EIH uPSK secrets. Encrypted at rest only.
 	RelayPoolCredentials map[string]string `json:"relayPoolCredentials,omitempty"`
@@ -76,13 +78,16 @@ func (m ImportMaterial) Validate() error {
 
 // A single validation keeps one checked source header for this call only.
 func (m ImportMaterial) validateWithSource(source importSourceHeader) error {
+	if err := m.validateLandingGroups(); err != nil {
+		return err
+	}
 	if err := m.validatePrunedEntries(); err != nil {
 		return err
 	}
 	if m.ServerTransportVersion > CurrentServerTransportVersion || len(m.ServerTransports) > 1000 || len(m.ServerTransports) > 0 && m.ServerTransportVersion == 0 {
 		return errors.New("glivela: invalid server transport schema")
 	}
-	hasPoolFields := len(m.EntryRelayConfigs) > 0 || len(m.RelayPools) > 0 || len(m.PooledRoutes) > 0 || len(m.TwoHopEIHBindings) > 0 || len(m.EIHNodeKeys) > 0 || len(m.RelayPoolCredentials) > 0
+	hasPoolFields := len(m.EntryRelayConfigs) > 0 || len(m.RelayPools) > 0 || len(m.PooledRoutes) > 0 || len(m.LandingGroups) > 0 || len(m.LandingGroupBindings) > 0 || len(m.TwoHopEIHBindings) > 0 || len(m.EIHNodeKeys) > 0 || len(m.RelayPoolCredentials) > 0
 	if hasPoolFields && m.ServerTransportVersion != CurrentServerTransportVersion {
 		return errors.New("glivela: relay pool state requires current server transport schema")
 	}
@@ -193,8 +198,8 @@ func (m ImportMaterial) validateWithSource(source importSourceHeader) error {
 				}
 			}
 		}
-		for _, route := range m.PooledRoutes {
-			if route.EntryID == id || route.EgressID == id || route.LandingCertificateID == retired.CertificateID {
+		for grantID, route := range m.PooledRoutes {
+			if route.EntryID == id || !m.LandingGroupBindings[grantID].Active && (route.EgressID == id || route.LandingCertificateID == retired.CertificateID) {
 				return errors.New("glivela: retired landing still in pooled route")
 			}
 		}
@@ -220,7 +225,7 @@ func (m ImportMaterial) validateWithSource(source importSourceHeader) error {
 		}
 		for _, account := range m.Plan.Accounts {
 			for _, grant := range account.Grants {
-				if grant.EgressID == id || grant.IPv4EgressID == id {
+				if (grant.EgressID == id || grant.IPv4EgressID == id) && !m.LandingGroupBindings[grant.ID].Replaces(grant, id) {
 					return errors.New("glivela: retired landing has server routes")
 				}
 			}

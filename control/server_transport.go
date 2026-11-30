@@ -172,6 +172,9 @@ func validateServerTransportBindings(nodes map[string]Node, material glivela.Imp
 			continue
 		}
 		for _, peer := range entry.Desired.Entry.Peers {
+			if entryRetired(material, peer.EgressID) {
+				continue
+			}
 			if peer.Relay != nil && !isPendingLegacyThreeHop(material, peer.Transport.ClientListenerID) {
 				// Retired single-relay peers after explicit cutover are cleared by projectRelayPools.
 				continue
@@ -202,7 +205,8 @@ func validateServerTransportBindings(nodes map[string]Node, material glivela.Imp
 		}
 		for _, account := range material.Plan.Accounts {
 			for _, g := range account.Grants {
-				if !material.DeletedRoutes[g.ID] && g.RelayPoolID == "" && g.AccountID == r.AccountID && g.EntryID == r.EntryID && g.EgressID == r.EgressID && g.ClientChainID == r.Peer.ClientChainID && g.Enabled {
+				if !material.DeletedRoutes[g.ID] && !material.LandingGroupBindings[g.ID].Replaces(g, r.EgressID) &&
+					g.RelayPoolID == "" && g.AccountID == r.AccountID && g.EntryID == r.EntryID && g.EgressID == r.EgressID && g.ClientChainID == r.Peer.ClientChainID && g.Enabled {
 					return bad
 				}
 			}
@@ -312,7 +316,8 @@ func serverTransportUsed(nodes map[string]Node, m glivela.ImportMaterial, r gliv
 		}
 		for _, current := range node.Desired.Entry.Grants {
 			g, ok := grants[current.ID]
-			if ok && !m.DeletedRoutes[g.ID] && g.RelayPoolID == "" && g.AccountID == r.AccountID && g.EntryID == r.EntryID && g.EgressID == r.EgressID && g.ClientChainID == r.Peer.ClientChainID && g.Enabled && g.Route.Enabled {
+			if ok && !m.DeletedRoutes[g.ID] &&
+				g.RelayPoolID == "" && g.AccountID == r.AccountID && g.EntryID == r.EntryID && g.EgressID == r.EgressID && g.ClientChainID == r.Peer.ClientChainID && g.Enabled && g.Route.Enabled {
 				return true
 			}
 		}
@@ -418,6 +423,10 @@ func routeUDPLandings(nodes map[string]Node, m glivela.ImportMaterial, grants ma
 		if g.IPv4EgressID != "" {
 			keys = append(keys, g.IPv4EgressID)
 		}
+		keys = slices.DeleteFunc(keys, func(id string) bool {
+			binding := m.LandingGroupBindings[g.ID]
+			return binding.Replaces(g, id) && !slices.ContainsFunc(entry.Desired.Entry.Peers, func(peer glivela.RoutePeer) bool { return peer.PeerKey() == id })
+		})
 		for _, key := range keys {
 			i := slices.IndexFunc(entry.Desired.Entry.Peers, func(p glivela.RoutePeer) bool { return p.PeerKey() == key })
 			if i < 0 {

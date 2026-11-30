@@ -593,6 +593,7 @@ func (r *NativeRuntime) Inspect(ctx context.Context) (Observation, error) {
 		switch r.Driver.(type) {
 		case *NativeEntryDriver:
 			observation.MaxEntryRenderVersion = glivela.XrayRenderVersion
+			observation.LandingGroupCapable = true
 		case *EntryDriver:
 			observation.MaxEntryRenderVersion = 127
 		}

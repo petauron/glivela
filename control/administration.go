@@ -371,6 +371,30 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 			_ = json.NewEncoder(w).Encode(struct {
 				Saved bool `json:"saved"`
 			}{true})
+		case "/v1/admin/landing-groups":
+			var input LandingGroupChange
+			if decode(http.MaxBytesReader(w, r.Body, 64<<10), &input) != nil {
+				http.Error(w, "invalid landing group request", http.StatusBadRequest)
+				return
+			}
+			if err := store.ChangeLandingGroup(r.Context(), input); err != nil {
+				http.Error(w, "landing group change not confirmed", http.StatusConflict)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"saved":true}`))
+		case "/v1/admin/landing-group-routes":
+			var input LandingGroupBindingChange
+			if decode(http.MaxBytesReader(w, r.Body, 8192), &input) != nil {
+				http.Error(w, "invalid landing group route request", http.StatusBadRequest)
+				return
+			}
+			if err := store.ChangeLandingGroupBinding(r.Context(), input); err != nil {
+				http.Error(w, "landing group route change not confirmed", http.StatusConflict)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"saved":true}`))
 		case "/v1/admin/relay-pools":
 			var input RelayPoolChange
 			if decode(http.MaxBytesReader(w, r.Body, 64<<10), &input) != nil {

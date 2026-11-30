@@ -18,8 +18,9 @@ import (
 // native worker UID. Peer liveness is separately fenced by TrafficGate; probes
 // run as the node, not as the worker, and cannot refresh their own permission.
 type EntryFirewall struct {
-	PrivateClients []glivela.PrivateClientPolicy `json:"privateClients,omitempty"`
-	LocalTLSOrigin bool                          `json:"localTLSOrigin,omitempty"`
+	PrivateClients     []glivela.PrivateClientPolicy `json:"privateClients,omitempty"`
+	LocalTLSOrigin     bool                          `json:"localTLSOrigin,omitempty"`
+	RootOnlyRoutingAPI bool                          `json:"rootOnlyRoutingApi,omitempty"`
 
 	PublicSSH      *glivela.PublicSSHPolicy `json:"publicSSH,omitempty"`
 	UID            uint32
@@ -120,6 +121,10 @@ func (p EntryFirewall) renderObjects(table, marker string, legacy bool) []map[st
 	}
 	rule := func(chain string, expr ...any) {
 		objects = append(objects, map[string]nftObject{"rule": {"family": "inet", "table": table, "chain": chain, "expr": expr}})
+	}
+	if p.RootOnlyRoutingAPI {
+		rule("output", match(payload("ip", "daddr"), "127.0.0.1"), match(payload("tcp", "dport"), glivela.XrayAPIListenPort),
+			nftObject{"match": nftObject{"op": "!=", "left": nftObject{"meta": nftObject{"key": "skuid"}}, "right": 0}}, nftObject{"drop": nil})
 	}
 	rule("output", match(nftObject{"meta": nftObject{"key": "skuid"}}, p.UID), nftObject{"jump": nftObject{"target": "destinations"}})
 	// Responses to clients and the loopback statistics API are not new proxy

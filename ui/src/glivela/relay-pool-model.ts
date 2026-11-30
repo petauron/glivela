@@ -1053,6 +1053,10 @@ export function findRouteObservatorySample(
   relayNodeId: string,
 ): EntryObservatoryPathView | undefined {
   if (!paths?.length || !route.relayPoolId) return undefined;
+  if (route.landingGroup?.active && route.landingGroup.primaryGroupId) {
+    const samples = paths.filter((path) => path.grantId === route.id && path.poolId === route.landingGroup?.primaryGroupId && path.relayNodeId === relayNodeId);
+    return samples.find((path) => path.alive) ?? samples[0];
+  }
   const exact = paths.find(
     (p) =>
       p.grantId === route.id &&
@@ -4273,9 +4277,18 @@ export function buildCorridorTopologyLayout(params: {
   // Unified physical hosts participating vs idle (deduplicated strictly by verified hostId)
   const activeHostIds = new Set<string>();
   for (const entryId of activeEntryIds) activeHostIds.add(hostIdOf(entryId));
-  for (const landingId of activeLandingIds) activeHostIds.add(hostIdOf(landingId));
+  const landingGroups = new Map((inventory.landingGroups ?? []).map((group) => [group.id, group]));
+  for (const landingId of activeLandingIds) {
+    const group = landingGroups.get(landingId);
+    if (group) {
+      for (const member of group.members) activeHostIds.add(hostIdOf(member.nodeId));
+    } else {
+      activeHostIds.add(hostIdOf(landingId));
+    }
+  }
 
-  const idleHosts: CorridorIdleHost[] = hostGroups
+  const physicalHosts = hostGroups.filter((group) => !landingGroups.has(group.id));
+  const idleHosts: CorridorIdleHost[] = physicalHosts
     .filter((group) => !activeHostIds.has(group.id))
     .map((group) => {
       const hostStatus = summarizePhysicalHost(group.runtimes, inventory.availability, now);
@@ -4355,10 +4368,10 @@ export function buildCorridorTopologyLayout(params: {
     width: SVG_WIDTH,
     height: Math.max(180, cursorY),
     summary: {
-      uniqueHostCount: hostGroups.length,
-      activeHostCount: hostGroups.length - idleHosts.length,
+      uniqueHostCount: physicalHosts.length,
+      activeHostCount: physicalHosts.length - idleHosts.length,
       idleHostCount: idleHosts.length,
-      runtimeRoleCount: entryRuntimes.length + landingRuntimes.length,
+      runtimeRoleCount: entryRuntimes.length + landingRuntimes.filter((runtime) => !landingGroups.has(runtime.id)).length,
       entryRoleCount: entryRuntimes.length,
       landingRoleCount: landingRuntimes.length,
       dualRoleHosts,

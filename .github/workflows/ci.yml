@@ -197,6 +197,7 @@ jobs:
           run_case relay-pool-failover sudo env GLIVELA_RELAY_POOL_CORE_TEST=1 GLIVELA_XRAY_BINARY="$RUNNER_TEMP/native-runtime/xray" unshare --net "$RUNNER_TEMP/glivela-dns.test" -test.run '^TestOfficialCoreRelayPoolFailover$' -test.v -test.timeout 140s
           run_case relay-pool-degraded-outage sudo env GLIVELA_RELAY_POOL_CORE_TEST=1 GLIVELA_XRAY_BINARY="$RUNNER_TEMP/native-runtime/xray" unshare --net "$RUNNER_TEMP/glivela-dns.test" -test.run '^TestOfficialCoreRelayPoolDegradedAndOutage$' -test.v -test.timeout 140s
           run_case relay-pool-eih-isolation sudo env GLIVELA_RELAY_POOL_CORE_TEST=1 GLIVELA_XRAY_BINARY="$RUNNER_TEMP/native-runtime/xray" unshare --net "$RUNNER_TEMP/glivela-dns.test" -test.run '^TestOfficialCoreSinglePortEIHAndIsolation$' -test.v -test.timeout 120s
+          run_case landing-group-dispatch sudo env GLIVELA_RELAY_POOL_CORE_TEST=1 GLIVELA_XRAY_BINARY="$RUNNER_TEMP/native-runtime/xray" unshare --net "$RUNNER_TEMP/glivela-dns.test" -test.run '^TestOfficialCoreLandingGroupDispatch$' -test.v -test.timeout 45s
           wait_cases
       - name: Verify actual entry account authentication in isolated namespace
         run: |
