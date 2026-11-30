@@ -1,13 +1,14 @@
 # Manual subscription order
 
-In **账户 → account details → 订阅排序**, move the currently publishable proxies
+In **账户与订阅 → 账户详情 → 订阅排序**, move the currently publishable proxies
 up or down and save. The same account's OpenClash/Mihomo proxy selection group
 uses that order after the client refreshes its subscription. The link-list
 format uses the same relative order for the proxy kinds it supports. `DIRECT`
-remains last. Internal chain dependencies stay attached to their original proxy.
+remains last.
 
 Names are display-only. Order is keyed by the existing native credential and
-protocol, route ID or client-chain ID. Saving changes only account presentation
+protocol or route ID (historical client-chain IDs remain read-only compatible
+after client-side chain retirement). Saving changes only account presentation
 data in the existing encrypted `business.json`; it does not project node plans,
 advance account policy revisions, regenerate keys/tokens, edit routes or alter
 traffic. Consistent controller backups already contain this business file.

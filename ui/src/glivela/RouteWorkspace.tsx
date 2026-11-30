@@ -29,7 +29,7 @@ const proxyTypeLabel = (route: Route) => proxyTypeLabels[routeTopologyKind(route
 function PooledLatencyCell({ summary }: { summary: PooledRouteSummary }) {
   if (summary.blockedByEmptyPool) {
     return (
-      <span className="gl-status" data-tone="warning" title="中转池内没有已准入的可用候选，线路按 Fail-Closed 阻断，不回退直连。">
+      <span className="gl-status" data-tone="warning" title="中转池内没有已准入的可用候选，线路按安全阻断策略暂停转发，不会回退直连。">
         池空阻断
       </span>
     );
@@ -78,6 +78,8 @@ export function RouteWorkspace({
   onFocusRouteResolved,
   onRefreshInventory,
   onOpenAccountSubscription,
+  onOpenNodes,
+  onOpenManagePools,
   onCreateRoute,
   onCreateAccount,
 }: {
@@ -94,6 +96,8 @@ export function RouteWorkspace({
   onFocusRouteResolved?: (seq: number) => void;
   onRefreshInventory?: () => void;
   onOpenAccountSubscription?: (accountId: string, routeIds?: string[]) => void;
+  onOpenNodes?: () => void;
+  onOpenManagePools?: () => void;
   onCreateRoute?: () => void;
   onCreateAccount?: () => void;
 }) {
@@ -103,6 +107,8 @@ export function RouteWorkspace({
   const [deleteKey, setDeleteKey] = useState("");
   const [pendingFocus, setPendingFocus] = useState<{ seq: number; routeId: string; accountId?: string; label?: string } | null>(null);
   const lastHandledFocusSeq = useRef(0);
+  const probeSectionRef = useRef<HTMLElement | null>(null);
+  const speedSectionRef = useRef<HTMLDivElement | null>(null);
   const speed = useLinkSpeed(loadSpeeds, active);
   const rows = inventory.routes;
   const poolsById = new Map((inventory.relayPools ?? []).map((p) => [p.id, p]));
@@ -148,7 +154,7 @@ export function RouteWorkspace({
           enabled: false,
           label: "池空阻断",
           tone: "warning" as const,
-          detail: "中转池当前没有已准入的可用中转，线路按 Fail-Closed 阻断，不会回退直连。",
+          detail: "中转池当前没有已准入的可用中转，线路已按安全策略阻断，不会回退直连。",
         };
       }
       if (!inventory.runtimes.some((node) => node.id === row.entryId && node.runtimeReady)) {
@@ -160,7 +166,7 @@ export function RouteWorkspace({
       }
       return {
         enabled: true,
-        detail: `线路已启用，当前有 ${admitted} 个已准入中转候选；实际健康与延迟以入口 burstObservatory 采样为准。`,
+        detail: `线路已启用，当前有 ${admitted} 个已准入中转候选；实际健康与延迟以入口路径探活采样为准。`,
       };
     }
     if (row.relayId && [row.entryId, row.relayId, row.egressId].some((id) => !inventory.runtimes.some((node) => node.id === id && node.runtimeReady))) {
@@ -184,6 +190,82 @@ export function RouteWorkspace({
   const currentProxyType = current ? proxyTypeLabel(current) : "";
   const currentPooled = current && !current.landingGroup?.active ? pooledSummary(current) : undefined;
   const currentDeliveryStage = current ? evaluateLiveRouteStage(inventory, current, latency.now) : undefined;
+  const currentTroubleshootCauses = (() => {
+    if (!current) return [] as string[];
+    const causes: string[] = [];
+    const runtimesById = new Map(inventory.runtimes.map((rt) => [rt.id, rt]));
+    if (!current.enabled) {
+      causes.push("该线路开关已关闭。");
+    } else {
+      const account = inventory.accounts.find((a) => a.account.id === current.accountId);
+      if (account && !account.account.plan.enabled) {
+        causes.push(`所属账户「${accountName(current.accountId)}」当前已停用。`);
+      }
+      if (current.state === "policy-disabled") {
+        causes.push("账户额度已满或已过到期时间，策略限制了该线路放行。");
+      }
+      const checkNode = (id: string, roleLabel: string) => {
+        const pause = inventory.availability?.nodes[id];
+        if (isSuspensionActive(pause, latency.now)) {
+          causes.push(`${roleLabel}「${nodeName(id)}」处于临时停用状态（${pause?.reason === "traffic-exhausted" ? "流量用尽" : "维护"}）。`);
+          return;
+        }
+        const rt = runtimesById.get(id);
+        if (!rt || !rt.runtimeReady) {
+          causes.push(`${roleLabel}「${nodeName(id)}」尚未上报就绪回执或当前离线。`);
+        }
+      };
+      checkNode(current.entryId, "入口");
+      if (current.relayId) checkNode(current.relayId, "中转");
+      if (!current.landingGroup?.active) {
+        for (const lId of landingIds(current)) checkNode(lId, lId === current.ipv4EgressId ? "IPv4 落地" : "固定出口落地");
+      } else {
+        if (!current.landingGroup.applied) causes.push("入口尚未回报当前落地组配置应用回执。");
+        if (current.landingGroup.primaryGroupId && current.landingGroup.primaryReadyIds.length === 0) {
+          causes.push(`落地组「${groupName(current.landingGroup.primaryGroupId)}」当前 0 台路径通过探测。`);
+        }
+        if (current.landingGroup.ipv4GroupId && current.landingGroup.ipv4ReadyIds.length === 0) {
+          causes.push(`IPv4 落地组「${groupName(current.landingGroup.ipv4GroupId)}」当前 0 台路径通过探测。`);
+        }
+      }
+      if (currentPooled) {
+        if (currentPooled.blockedByEmptyPool) {
+          causes.push(`中转池「${poolName(current.relayPoolId)}」暂无已准入的可用中转（线路已阻断，不会回退直连）。`);
+        } else {
+          for (const path of currentPooled.paths) {
+            if (path.telemetry.state === "unhealthy") {
+              causes.push(
+                `经「${nodeName(path.relayNodeId)}」路径探活失败${path.telemetry.lastErrorReason ? `（${path.telemetry.lastErrorReason}）` : ""}。`,
+              );
+            }
+          }
+        }
+      } else if (!current.relayId && !current.landingGroup?.active) {
+        for (const lId of landingIds(current)) {
+          const sample = routeLatency(current, lId);
+          if (sample?.state === "unreachable") {
+            causes.push(`入口「${nodeName(current.entryId)}」到「${nodeName(lId)}」最近 3 次 TCP 探活均不可达。`);
+          } else if (sample?.state === "unavailable") {
+            causes.push(`入口「${nodeName(current.entryId)}」到「${nodeName(lId)}」探活不可用（节点离线或暂停）。`);
+          } else if (sample && (sample.state === "stale" || (sample.checkedAt && latency.now - Date.parse(sample.checkedAt) > 120_000))) {
+            causes.push(`到「${nodeName(lId)}」的 TCP 探活结果已过期，可在下方「TCP 连接记录」查看或触发全量 TCP 探活。`);
+          }
+        }
+      }
+      if (latency.error) {
+        causes.push(`延迟探活刷新失败：${latency.error}`);
+      }
+    }
+    return causes;
+  })();
+  const currentHasNodeIssue = Boolean(
+    current &&
+      (paused(current.entryId) ||
+        (!current.landingGroup?.active && landingIds(current).some(paused)) ||
+        (current.relayId ? paused(current.relayId) : false) ||
+        !inventory.runtimes.some((n) => n.id === current.entryId && n.runtimeReady) ||
+        (!current.landingGroup?.active && landingIds(current).some((id) => !inventory.runtimes.some((n) => n.id === id && n.runtimeReady)))),
+  );
 
   useEffect(() => {
     if (!visible || !focusRouteRequest || focusRouteRequest.seq === lastHandledFocusSeq.current) return;
@@ -503,6 +585,68 @@ export function RouteWorkspace({
               ) : null}
             </div>
           ) : null}
+          <div className="gl-route-diag-card" role="note" aria-label="断线排查与当前已知原因">
+            {currentTroubleshootCauses.length > 0 ? (
+              <>
+                <strong>当前已知原因：</strong>
+                <ul>
+                  {currentTroubleshootCauses.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p className="gl-context-copy">
+                控制端当前未发现明显阻断；如客户端断线或偏慢，可直接核对下方探活记录{!isThreeHop(current) && !current.landingGroup?.active ? "与线路测速" : ""}。
+              </p>
+            )}
+            <div className="gl-overview-actions">
+              {!isThreeHop(current) && !current.landingGroup?.active ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => probeSectionRef.current?.scrollIntoView?.({ block: "start", behavior: "auto" })}
+                  >
+                    查看探活记录
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => speedSectionRef.current?.scrollIntoView?.({ block: "start", behavior: "auto" })}
+                  >
+                    定位线路测速
+                  </Button>
+                </>
+              ) : currentPooled ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => probeSectionRef.current?.scrollIntoView?.({ block: "start", behavior: "auto" })}
+                  >
+                    查看路径探活
+                  </Button>
+                  {onRefreshInventory ? (
+                    <Button type="button" variant="outline" onClick={onRefreshInventory}>
+                      <RefreshCw />
+                      刷新状态
+                    </Button>
+                  ) : null}
+                  {onOpenManagePools && (currentPooled.blockedByEmptyPool || currentPooled.unhealthyCount > 0) ? (
+                    <Button type="button" variant="outline" onClick={onOpenManagePools}>
+                      检查中转池
+                    </Button>
+                  ) : null}
+                </>
+              ) : null}
+              {onOpenNodes && currentHasNodeIssue ? (
+                <Button type="button" variant="outline" onClick={onOpenNodes}>
+                  检查节点状态
+                </Button>
+              ) : null}
+            </div>
+          </div>
           <div className="gl-route-definitions">
             {(
               [
@@ -592,13 +736,13 @@ export function RouteWorkspace({
           </details>
 
           {current.landingGroup?.active ? null : currentPooled ? (
-            <section className="gl-route-latencies">
+            <section ref={probeSectionRef} className="gl-route-latencies">
               <h3>完整路径探活与逐段 TCP 延迟</h3>
               <p className="gl-context-copy">
-                端到端探活来自入口 burstObservatory；第一跳（入口 → 中转）与第二跳（中转 → 落地）为节点间 24000 端口 TCP 建连采样，便于定位具体哪一跳异常，采样异常不会触发节点重启或配置重载。
+                端到端探活来自入口路径探活（burstObservatory）；第一跳（入口 → 中转）与第二跳（中转 → 落地）为节点间 24000 端口 TCP 建连采样，便于定位具体哪一跳异常，采样异常不会触发节点重启或配置重载。
               </p>
               {currentPooled.paths.length === 0 ? (
-                <p className="gl-context-copy">关联中转池当前没有成员（Fail-Closed 阻断）。</p>
+                <p className="gl-context-copy">关联中转池当前没有成员（已按安全策略阻断，不会回退直连）。</p>
               ) : (
                 <ul className="gl-route-pool-paths">
                   {currentPooled.paths.map((path) => (
@@ -634,6 +778,9 @@ export function RouteWorkspace({
                           </small>
                         </div>
                       </div>
+                      {path.telemetry.state === "unhealthy" && path.telemetry.lastErrorReason ? (
+                        <p className="gl-inline-error">最近探活失败原因：{path.telemetry.lastErrorReason}</p>
+                      ) : null}
                       {path.admitted || path.leg1Latency || path.leg2Latency ? (
                         <div className="gl-route-pool-legs">
                           <div className="gl-route-pool-leg-row" data-leg="1" data-probe-key={path.leg1ProbeKey}>
@@ -675,8 +822,24 @@ export function RouteWorkspace({
             <p className="gl-context-copy">三跳线路暂不显示直连测速或 MTU 结果；请通过客户端验证。</p>
           ) : (
             <>
-              <section className="gl-route-latencies">
-                <h3>TCP 连接记录</h3>
+              <section ref={probeSectionRef} className="gl-route-latencies">
+                <div className="gl-route-section-head">
+                  <h3>TCP 连接记录</h3>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={latency.busy}
+                    title="向控制端请求全量刷新所有符合条件的 TCP 探活目标（含中转池逐段 TCP 检测，非单条线路单独探活）"
+                    onClick={() => void latency.refresh(true)}
+                  >
+                    <RefreshCw className={latency.busy ? "gl-spinning" : ""} />
+                    {latency.busy ? "检测中…" : "触发全量 TCP 探活"}
+                  </Button>
+                </div>
+                <p className="gl-context-copy">
+                  说明：「触发全量 TCP 探活」会向控制端请求刷新所有符合条件的 TCP 探活目标（含中转池逐段 TCP 检测），并非仅探测当前单条线路。
+                </p>
                 {landingIds(current).map((landingId) => (
                   <div className="gl-route-latency-detail" key={landingId}>
                     <p><NodeLabel name={nodeName(landingId)} regionCode={regions?.get(landingId)} /></p>
@@ -695,24 +858,26 @@ export function RouteWorkspace({
                   disabled={disabled}
                 />
               ))}
-              {landingIds(current).map((landingId) => (
-                <LinkSpeed
-                  key={`${current.id}/${landingId}`}
-                  entryId={current.entryId}
-                  entryName={nodeName(current.entryId)}
-                  entryRegionCode={regions?.get(current.entryId)}
-                  landingId={landingId}
-                  landingName={nodeName(landingId)}
-                  landingRegionCode={regions?.get(landingId)}
-                  reason={reason(current, landingId)}
-                  disabled={disabled}
-                  control={speed}
-                />
-              ))}
+              <div ref={speedSectionRef}>
+                {landingIds(current).map((landingId) => (
+                  <LinkSpeed
+                    key={`${current.id}/${landingId}`}
+                    entryId={current.entryId}
+                    entryName={nodeName(current.entryId)}
+                    entryRegionCode={regions?.get(current.entryId)}
+                    landingId={landingId}
+                    landingName={nodeName(landingId)}
+                    landingRegionCode={regions?.get(landingId)}
+                    reason={reason(current, landingId)}
+                    disabled={disabled}
+                    control={speed}
+                  />
+                ))}
+              </div>
             </>
           )}
 
-          <section>
+          <section className="gl-route-impact-actions" aria-label="线路操作与影响范围">
             <Button
               className="gl-wide"
               variant="outline"
@@ -729,6 +894,15 @@ export function RouteWorkspace({
             >
               {current.hideNative ? "显示单跳 VLESS" : "隐藏单跳 VLESS"}
             </Button>
+            <p className="gl-route-action-impact">
+              {current.hideNative
+                ? hiddenBySibling(current)
+                  ? `仅取消当前线路对账户「${accountName(current.accountId)}」在入口「${nodeName(current.entryId)}」的隐藏标记；同账户在此入口仍有其他启用中的转发线路设置了隐藏，需全部关闭后单跳 VLESS 节点才会恢复显示。不影响其他账户或其他入口。`
+                  : `仅恢复账户「${accountName(current.accountId)}」订阅中入口「${nodeName(current.entryId)}」的单跳 VLESS 节点，不影响转发线路、其他账户或其他入口；修改后需刷新客户端订阅。`
+                : current.enabled
+                  ? `仅影响账户「${accountName(current.accountId)}」订阅中入口「${nodeName(current.entryId)}」的单跳 VLESS 节点（改为隐藏），不影响转发线路、其他账户或其他入口；修改后需刷新客户端订阅。`
+                  : `仅记录在账户「${accountName(current.accountId)}」的这条线路上；当前线路未启用，重新启用后才会在订阅中隐藏入口「${nodeName(current.entryId)}」的单跳 VLESS 节点。`}
+            </p>
             <Button
               className="gl-wide"
               variant="outline"
@@ -737,6 +911,11 @@ export function RouteWorkspace({
             >
               {current.enabled ? (listState(current).enabled ? "停用线路" : "关闭线路开关") : "启用线路"}
             </Button>
+            <p className="gl-route-action-impact">
+              {current.enabled
+                ? `仅停用账户「${accountName(current.accountId)}」的这条转发线路（${nodeName(current.entryId)} → ${groupedName(current, current.egressId)}${current.ipv4EgressId ? ` + IPv4 ${groupedName(current, current.ipv4EgressId)}` : ""}），并将其移出该账户的新订阅（客户端需刷新订阅），不影响其他账户、其他线路或节点本身。${current.hideNative && !hiddenBySibling(current) ? `同时因本线路停用，入口「${nodeName(current.entryId)}」的单跳 VLESS 节点将恢复出现在该账户订阅中。` : ""}`
+                : `仅重新启用账户「${accountName(current.accountId)}」的这条转发线路；需待节点应用并核验通过后才会重新进入该账户订阅，不影响其他账户或其他线路。${current.hideNative ? `启用后将同时隐藏该账户在入口「${nodeName(current.entryId)}」的单跳 VLESS 节点。` : ""}`}
+            </p>
             {deleteKey === selected ? (
               <div className="gl-route-delete-confirm" role="group" aria-label="确认删除线路">
                 <p>

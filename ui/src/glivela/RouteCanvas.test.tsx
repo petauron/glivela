@@ -974,11 +974,25 @@ describe("RouteCanvas UI & Sheet interactions", () => {
       expect(document.body.textContent).toContain("Entry A");
       expect(document.body.textContent).not.toContain("复用此入口组新建另一条走法");
 
-      // Classic form switch works cleanly
+      // Classic form switch guards non-empty canvas draft before discarding
       const classicBtn = [...document.body.querySelectorAll("button")].find((b) =>
         b.textContent?.includes("切换到经典表单"),
       ) as HTMLButtonElement;
       await act(async () => classicBtn.click());
+      expect(div.querySelector('[data-testid="mode-state"]')?.textContent).toBe("canvas");
+      expect(document.body.textContent).toContain("切换将放弃当前画布草稿");
+
+      const keepEditingBtn = [...document.body.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("继续编辑画布"),
+      ) as HTMLButtonElement;
+      await act(async () => keepEditingBtn.click());
+      expect(document.body.textContent).not.toContain("切换将放弃当前画布草稿");
+
+      await act(async () => classicBtn.click());
+      const discardAndSwitchBtn = [...document.body.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("放弃草稿并切换"),
+      ) as HTMLButtonElement;
+      await act(async () => discardAndSwitchBtn.click());
       expect(div.querySelector('[data-testid="mode-state"]')?.textContent).toBe("classic");
     } finally {
       await act(async () => root.unmount());
@@ -1439,6 +1453,127 @@ describe("RouteCanvas UI & Sheet interactions", () => {
       expect(div.querySelector('[data-preset-kind="fixed-relay"]')?.textContent).toContain("Shared HK Pool");
       expect(div.textContent).toContain("Shared HK Pool");
       expect(executeBatch).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      div.remove();
+    }
+  });
+
+  it("disambiguates duplicate-name accounts with identical desiredRevision in canvas account selector and summary", async () => {
+    const inv = baseInventory({
+      accounts: [
+        {
+          account: {
+            id: "acct-dup-1",
+            displayName: "测试账户",
+            desiredRevision: "7",
+            plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
+          },
+          entryIds: ["entry-a"],
+          usage: [],
+          schedule: { nextResetAt: "" },
+          traffic: {},
+        },
+        {
+          account: {
+            id: "acct-dup-2",
+            displayName: "测试账户",
+            desiredRevision: "7",
+            plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: false },
+          },
+          entryIds: ["entry-b"],
+          usage: [],
+          schedule: { nextResetAt: "" },
+          traffic: {},
+        },
+      ],
+    });
+    const names = namesOf(inv);
+    const div = document.createElement("div");
+    document.body.append(div);
+    const root = createRoot(div);
+    try {
+      await act(async () => {
+        root.render(
+          <RouteCanvas
+            inventory={inv}
+            names={names}
+            now={Date.now()}
+            busy={false}
+            executeBatch={async () => {}}
+            onRefreshInventory={async () => inv}
+            onClose={() => {}}
+          />,
+        );
+      });
+      const select = div.querySelector<HTMLSelectElement>('select[aria-label="线路所属账户"]');
+      expect(select).not.toBeNull();
+      const optionLabels = [...select!.options].map((opt) => ({ value: opt.value, text: opt.textContent }));
+      expect(optionLabels.find((o) => o.value === "acct-dup-1")?.text).toBe("测试账户（acct-dup-1）");
+      expect(optionLabels.find((o) => o.value === "acct-dup-2")?.text).toBe("测试账户（acct-dup-2） · 已停用");
+      expect(optionLabels.some((o) => o.text?.includes("R7"))).toBe(false);
+
+      const draft = createInitialCanvasDraft(inv, { accountId: "acct-dup-2" });
+      const check = validateRouteCanvasDraft(inv, names, { ...draft, started: true }, Date.now());
+      expect(check.summary.accountName).toBe("测试账户（acct-dup-2）");
+      expect(check.runtimeNotices.join(" ")).toContain("测试账户（acct-dup-2）");
+    } finally {
+      await act(async () => root.unmount());
+      div.remove();
+    }
+  });
+
+  it("offers direct single-route shortcut from blank canvas and actionable relay fallback when entries share no authorized direct landing", async () => {
+    const inv = baseInventory({
+      runtimes: baseInventory().runtimes.map((rt) =>
+        rt.id === "entry-a" ? { ...rt, peers: [] } : rt,
+      ),
+    });
+    const names = namesOf(inv);
+    const onSwitchToClassic = vi.fn();
+    const div = document.createElement("div");
+    document.body.append(div);
+    const root = createRoot(div);
+    try {
+      await act(async () => {
+        root.render(
+          <RouteCanvas
+            inventory={inv}
+            names={names}
+            now={Date.now()}
+            busy={false}
+            executeBatch={async () => {}}
+            onRefreshInventory={async () => inv}
+            onSwitchToClassicForm={onSwitchToClassic}
+            onClose={() => {}}
+          />,
+        );
+      });
+
+      // Blank canvas offers single-route simple form shortcut and switches immediately when untouched
+      const simpleBtn = [...div.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("单条常规转发（简单表单）"),
+      ) as HTMLButtonElement;
+      expect(simpleBtn).toBeDefined();
+      await act(async () => simpleBtn.click());
+      expect(onSwitchToClassic).toHaveBeenCalledTimes(1);
+
+      // Start canvas -> add Entry A (which has no direct peers) -> step 3 offers actionable switch to 3-hop relay
+      const startBtn = [...div.querySelectorAll("button")].find((b) => b.textContent?.includes("新建入口组")) as HTMLButtonElement;
+      await act(async () => startBtn.click());
+      const addEntryBtn = div.querySelector('button[aria-label="加入入口组 Entry A"]') as HTMLButtonElement;
+      await act(async () => addEntryBtn.click());
+      const step3Tab = [...div.querySelectorAll('button[role="tab"]')].find((b) =>
+        b.textContent?.includes("固定出口"),
+      ) as HTMLButtonElement;
+      await act(async () => step3Tab.click());
+
+      const fallbackBtn = [...div.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("添加中转改走三跳"),
+      ) as HTMLButtonElement;
+      expect(fallbackBtn).toBeDefined();
+      await act(async () => fallbackBtn.click());
+      expect(div.querySelector(".gl-rc-flow-board")?.getAttribute("data-relay-mode")).toBe("existing-pool");
     } finally {
       await act(async () => root.unmount());
       div.remove();

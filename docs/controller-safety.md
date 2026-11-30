@@ -116,6 +116,8 @@ archived tasks successful or delete their source history to make a cutover pass.
 
 ## Runtime availability thresholds
 
+> **Superseded**: Periodic timed health leases, failure-streak gate withdrawals, and probe-triggered subscription withdrawal described below have been superseded by [startup-only route readiness](startup-readiness.md). Keep this section only as historical design context.
+
 The node monitor requires two consecutive successes to open a peer gate and
 three consecutive network probe failures to close it. An intervening success
 clears the failure streak. The first two failures retain a `degraded` receipt,

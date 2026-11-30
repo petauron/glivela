@@ -2786,3 +2786,45 @@ it("renders per-leg TCP latencies alongside Observatory end-to-end telemetry in 
     div.remove();
   }
 });
+
+it("prioritizes first-use setup card above empty relay-pool notice on RouteOverview when there are zero routes and zero pools", async () => {
+  const now = Date.parse("2026-11-30T10:00:00Z");
+  const inv = fixtureInventory(now);
+  const emptyInv: Inventory = {
+    ...inv,
+    routes: [],
+    relayPools: [],
+  };
+  const names = new Map(emptyInv.nodes.map((n) => [n.id, n.name]));
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    await act(async () => {
+      root.render(
+        <RelayPoolWorkspace
+          inventory={emptyInv}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: new Map(), now, error: "" }}
+          onCreateRoute={vi.fn()}
+          onCreateAccount={vi.fn()}
+          onOpenNodes={vi.fn()}
+        />,
+      );
+    });
+    const firstSetup = div.querySelector<HTMLElement>('section[aria-label="首次配置引导"]');
+    const poolsSec = div.querySelector<HTMLElement>('section[aria-label="已配置中转池"]');
+    expect(firstSetup).not.toBeNull();
+    expect(poolsSec).not.toBeNull();
+    expect(Boolean(firstSetup && poolsSec && firstSetup.compareDocumentPosition(poolsSec) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(firstSetup?.textContent).toContain("首次线路配置状态");
+    expect(firstSetup?.querySelectorAll("button")).toHaveLength(1);
+    expect(div.querySelector(".gl-empty")).toBeNull();
+    expect(poolsSec?.textContent).toContain("暂未配置中转池");
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});

@@ -1,5 +1,7 @@
 # Same-host entry and landing
 
+> **Current status note**: For new unified `Glivela Node` installations, roles can be enrolled and activated on demand with `glivela activate-node-role` (see [Installing a unified node](operator-configuration.md#installing-a-unified-node)). In addition, client-side chains referenced in the historical workflow notes below have been retired (see [Retired client-side chains](../README.md#retired-client-side-chains)); configure server-forwarded two-hop routes, dynamic relay pools, or landing groups instead.
+
 Use the `node-pair` bootstrap for an installation that needs both roles.
 One Glivela manager supervises two existing single-role runtimes and two Xray
 workers. Each role retains its own certificate, runtime directory, worker

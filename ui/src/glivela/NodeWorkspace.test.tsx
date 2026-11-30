@@ -85,3 +85,73 @@ it("deduplicates same physical host via verifiable entry endpoint.nodeId, never 
   expect(div.textContent).not.toContain("个角色");
  } finally { await act(async () => root.unmount()); div.remove(); vi.unstubAllGlobals(); }
 });
+
+it("distinguishes zero reported nodes from empty search/filter results in NodeWorkspace", async () => {
+ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+ const emptyInventory: Inventory = {
+  state: "owned",
+  accounts: [],
+  endpoints: [],
+  nodes: [],
+  routes: [],
+  runtimes: [],
+ };
+ const onRefresh = vi.fn();
+ const div = document.createElement("div"); document.body.append(div); const root = createRoot(div);
+ try {
+  await act(async () => root.render(<NodeWorkspace onEgressSaved={vi.fn(async () => {})} onRefresh={onRefresh} inventory={emptyInventory} names={new Map()} quality={{ results: { targets: [], checks: [] }, records: [], error: "", busy: false, startCheck: vi.fn(), reload: vi.fn() }} network={{ nodes: new Map(), error: "", busy: false, now: Date.now(), run: vi.fn(async () => true) }} disabled={false} onNetwork={vi.fn()} onPause={vi.fn()} onRetire={vi.fn()} />));
+  expect(div.textContent).toContain("还没有已上报的节点");
+  expect(div.textContent).toContain("activate-node-role");
+  expect(div.textContent).not.toContain("清除筛选");
+  expect(div.querySelectorAll('a[href^="https://github.com/petauron/glivela/blob/main/"]').length).toBeGreaterThanOrEqual(2);
+  const refreshBtn = [...div.querySelectorAll("button")].find((b) => b.textContent?.includes("刷新节点状态")) as HTMLButtonElement;
+  expect(refreshBtn).toBeDefined();
+  await act(async () => refreshBtn.click());
+  expect(onRefresh).toHaveBeenCalledTimes(1);
+
+  // With 1 reported node and a non-matching search query, shows filter-empty copy + 清除筛选
+  const populated: Inventory = {
+   ...emptyInventory,
+   nodes: [{ id: "host-1", name: "Tokyo Node" }],
+   runtimes: [{ id: "host-1", role: "entry", revision: "1", runtimeReady: true, reportedAt: "", peers: [] }],
+  };
+  await act(async () => root.render(<NodeWorkspace onEgressSaved={vi.fn(async () => {})} inventory={populated} names={hostNames(populated)} quality={{ results: { targets: [], checks: [] }, records: [], error: "", busy: false, startCheck: vi.fn(), reload: vi.fn() }} network={{ nodes: new Map(), error: "", busy: false, now: Date.now(), run: vi.fn(async () => true) }} disabled={false} onNetwork={vi.fn()} onPause={vi.fn()} onRetire={vi.fn()} />));
+  const searchInput = div.querySelector<HTMLInputElement>('input[aria-label="搜索节点"]')!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  await act(async () => {
+   setter?.call(searchInput, "not-matching-anything");
+   searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(div.textContent).toContain("当前搜索或用途筛选下没有匹配的节点");
+  expect(div.textContent).toContain("清除筛选");
+ } finally { await act(async () => root.unmount()); div.remove(); vi.unstubAllGlobals(); }
+});
+
+it("renders distinct state-specific guidance for empty, awaiting-handover, and storage-unverified non-owned states", async () => {
+ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+ const cases = [
+  { state: "empty", mustContain: ["尚未初始化业务数据", "docs/fresh-install.md"], mustNotContain: ["等待完成离线数据接管"] },
+  { state: "awaiting-handover", mustContain: ["等待完成离线数据接管", "tools/legacy-export/README.md"], mustNotContain: ["业务账本校验未通过"] },
+  { state: "storage-unverified", mustContain: ["业务账本校验未通过", "docs/controller-ledger-storage.md"], mustNotContain: ["离线数据接管"] },
+ ] as const;
+ const div = document.createElement("div"); document.body.append(div); const root = createRoot(div);
+ try {
+  for (const tc of cases) {
+   const inv: Inventory = { state: tc.state, accounts: [], endpoints: [], nodes: [], routes: [], runtimes: [] };
+   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    const op = String(url).split("/v1/admin/")[1];
+    const payload = op === "business" ? inv : op === "route-latencies" ? { latencies: [] } : op === "network-optimization" ? { nodes: [] } : op === "ip-quality" ? { targets: [], checks: [] } : { ok: true };
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+   }));
+   await act(async () => root.render(<GlivelaControl key={tc.state} standalone initialPage="nodes" />));
+   for (let i = 0; i < 4; i += 1) {
+    await act(async () => { await Promise.resolve(); });
+   }
+   const alert = div.querySelector<HTMLElement>(`[data-non-owned-state="${tc.state}"]`);
+   expect(alert).not.toBeNull();
+   expect(alert?.querySelector('a[href^="https://github.com/petauron/glivela/blob/main/"]')).not.toBeNull();
+   for (const expected of tc.mustContain) expect(alert?.textContent).toContain(expected);
+   for (const forbidden of tc.mustNotContain) expect(alert?.textContent).not.toContain(forbidden);
+  }
+ } finally { await act(async () => root.unmount()); div.remove(); vi.unstubAllGlobals(); }
+});

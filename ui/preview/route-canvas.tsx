@@ -17,7 +17,7 @@ import type { SubscriptionOrderItem, SubscriptionOrderView } from "../src/glivel
 import "../src/style.css";
 import "../src/glivela/Panel.css";
 
-type AccountScenario = "single" | "multi" | "empty-routes" | "no-accounts" | "local-snapshot";
+type AccountScenario = "single" | "multi" | "empty-routes" | "no-accounts" | "empty-controller" | "awaiting-handover" | "local-snapshot";
 type SnapshotBannerState =
   | { kind: "synthetic" }
   | { kind: "loading" }
@@ -39,7 +39,9 @@ function parseInitialParams(): { scenario: AccountScenario; view: RouteWorkspace
     rawSource === "single" ||
     rawSource === "multi" ||
     rawSource === "empty-routes" ||
-    rawSource === "no-accounts"
+    rawSource === "no-accounts" ||
+    rawSource === "empty-controller" ||
+    rawSource === "awaiting-handover"
       ? rawSource
       : "single";
   const rawView = params.get("view");
@@ -73,6 +75,18 @@ function syntheticCert(seed: number): string {
 
 function buildSyntheticInventory(accountScenario: AccountScenario): Inventory {
   const nowIso = new Date().toISOString();
+  if (accountScenario === "empty-controller") {
+    return {
+      state: "empty",
+      availability: { revision: "0", nodes: {} },
+      accounts: [],
+      endpoints: [],
+      nodes: [],
+      runtimes: [],
+      relayPools: [],
+      routes: [],
+    };
+  }
   const baseAccounts = [
     {
       account: {
@@ -97,7 +111,7 @@ function buildSyntheticInventory(accountScenario: AccountScenario): Inventory {
             account: {
               id: "acct-demo-1b",
               displayName: "演示主账户",
-              desiredRevision: "7",
+              desiredRevision: "12",
               plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
             },
             entryIds: ["entry-sh", "entry-gd"],
@@ -182,7 +196,8 @@ function buildSyntheticInventory(accountScenario: AccountScenario): Inventory {
   }
 
   return {
-    state: "owned",
+    state: accountScenario === "awaiting-handover" ? "awaiting-handover" : "owned",
+    availability: { revision: "1", nodes: {} },
     accounts,
     endpoints: [
       { id: "ep-sh", entryId: "entry-sh", nodeId: "entry-sh", name: "模拟上海入口", retired: false },
@@ -1083,8 +1098,20 @@ function PreviewApp() {
 
       if (operation === "accounts") {
         const accountId = String(payload.id ?? `acct-demo-${Date.now()}`);
-        const displayName = String(payload.displayName ?? "新建演示账户");
-        const entryIds = Array.isArray(payload.entryIds) ? payload.entryIds.map((e) => String(e)) : ["entry-sh", "entry-gd"];
+        const rawName = typeof payload.name === "string" ? payload.name : typeof payload.displayName === "string" ? payload.displayName : "";
+        const displayName = rawName.trim() || "新建演示账户";
+        const entryIds = Array.isArray(payload.entryIds) ? payload.entryIds.map((e) => String(e)) : [];
+        if (entryIds.length === 0) {
+          appendLog("accounts", `拒绝创建 ${displayName}：缺少授权入口`, "error");
+          return textResponse("account creation not confirmed", 409);
+        }
+        const rawPlan = payload.plan && typeof payload.plan === "object" ? (payload.plan as Record<string, unknown>) : {};
+        const plan = {
+          totalBytes: typeof rawPlan.totalBytes === "string" ? rawPlan.totalBytes : "0",
+          expiryTime: typeof rawPlan.expiryTime === "string" ? rawPlan.expiryTime : "0",
+          resetDays: typeof rawPlan.resetDays === "number" && Number.isFinite(rawPlan.resetDays) ? rawPlan.resetDays : 0,
+          enabled: typeof rawPlan.enabled === "boolean" ? rawPlan.enabled : true,
+        };
         server.accounts = [
           ...server.accounts,
           {
@@ -1092,7 +1119,7 @@ function PreviewApp() {
               id: accountId,
               displayName,
               desiredRevision: "1",
-              plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
+              plan,
             },
             entryIds,
             usage: [],
@@ -1101,8 +1128,56 @@ function PreviewApp() {
           },
         ];
         serverInventoryRef.current = server;
-        appendLog("accounts", `新建演示账户 ${displayName}（${accountId}）`, "ok");
+        appendLog("accounts", `新建演示账户 ${displayName}（${accountId} · ${entryIds.length} 个入口）`, "ok");
         return jsonResponse({ accountId, desiredRevision: "1" });
+      }
+
+      if (operation === "account-plan") {
+        const accountId = String(payload.accountId ?? "");
+        const acc = server.accounts.find((a) => a.account.id === accountId);
+        if (!acc) return textResponse("account not found", 404);
+        const rawPlan = payload.plan && typeof payload.plan === "object" ? (payload.plan as Record<string, unknown>) : {};
+        acc.account.plan = {
+          totalBytes: typeof rawPlan.totalBytes === "string" ? rawPlan.totalBytes : acc.account.plan.totalBytes,
+          expiryTime: typeof rawPlan.expiryTime === "string" ? rawPlan.expiryTime : acc.account.plan.expiryTime,
+          resetDays: typeof rawPlan.resetDays === "number" && Number.isFinite(rawPlan.resetDays) ? rawPlan.resetDays : acc.account.plan.resetDays,
+          enabled: typeof rawPlan.enabled === "boolean" ? rawPlan.enabled : acc.account.plan.enabled,
+        };
+        acc.account.desiredRevision = (BigInt(acc.account.desiredRevision) + 1n).toString();
+        serverInventoryRef.current = server;
+        appendLog("account-plan", `更新账户 ${acc.account.displayName}（R${acc.account.desiredRevision}）`, "ok");
+        return jsonResponse({ accountId, desiredRevision: acc.account.desiredRevision });
+      }
+
+      if (operation === "account-reset") {
+        const accountId = String(payload.accountId ?? "");
+        const acc = server.accounts.find((a) => a.account.id === accountId);
+        if (!acc) return textResponse("account not found", 404);
+        acc.usage = acc.usage.map((u) => ({ ...u, baseline: u.observed }));
+        acc.account.desiredRevision = (BigInt(acc.account.desiredRevision) + 1n).toString();
+        serverInventoryRef.current = server;
+        appendLog("account-reset", `重置账户 ${acc.account.displayName} 当前周期用量`, "ok");
+        return jsonResponse({ accountId, desiredRevision: acc.account.desiredRevision });
+      }
+
+      if (operation === "availability") {
+        const id = String(payload.id ?? "");
+        const reason = String(payload.reason ?? "");
+        const resumeAt = typeof payload.resumeAt === "string" ? payload.resumeAt : undefined;
+        const currentAvail = server.availability ?? { revision: "1", nodes: {} };
+        const nextNodes = { ...currentAvail.nodes };
+        if (reason === "resume") {
+          delete nextNodes[id];
+        } else if (id) {
+          nextNodes[id] = { reason, changedAt: new Date().toISOString(), ...(resumeAt ? { resumeAt } : {}) };
+        }
+        server.availability = {
+          revision: (BigInt(currentAvail.revision || "0") + 1n).toString(),
+          nodes: nextNodes,
+        };
+        serverInventoryRef.current = server;
+        appendLog("availability", `${reason === "resume" ? "恢复验证" : "临时停用"}节点 ${id}`, "ok");
+        return jsonResponse(server.availability);
       }
 
       if (operation === "socket-cutover" && payload.action === "inspect") {
@@ -1252,9 +1327,11 @@ function PreviewApp() {
               [
                 ["local-snapshot", "本地脱敏快照（只读）"],
                 ["single", "单账户（含池与直连）"],
-                ["multi", "多账户（含同名）"],
+                ["multi", "多账户（含同名同修订）"],
                 ["empty-routes", "无线路空态"],
                 ["no-accounts", "无账户空态"],
+                ["empty-controller", "未初始化（empty）"],
+                ["awaiting-handover", "待接管（handover）"],
               ] as const
             ).map(([id, label]) => (
               <button

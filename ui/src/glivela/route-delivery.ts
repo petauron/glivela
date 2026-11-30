@@ -1,4 +1,4 @@
-import { formatNodeWithFlag, isSuspensionActive } from "./control-format";
+import { amount, formatNodeWithFlag, isSuspensionActive, used } from "./control-format";
 import type { Account, Inventory, Route } from "./control-types";
 
 export type DeliveredRouteRef = {
@@ -79,13 +79,25 @@ export function accountDisplayLabel(
 ): string {
   const account = accounts.find((item) => item.account.id === accountId);
   if (!account) return accountId;
+  const baseName = account.account.displayName.trim();
   const sameNameCount = accounts.filter(
-    (item) => item.account.displayName === account.account.displayName,
+    (item) => item.account.displayName.trim() === baseName,
   ).length;
+  if (!baseName) {
+    return account.account.id;
+  }
   if (sameNameCount > 1) {
     return `${account.account.displayName}（${account.account.id}）`;
   }
   return account.account.displayName;
+}
+
+export function accountOptionLabel(
+  accounts: readonly Account[],
+  account: Account,
+): string {
+  const label = accountDisplayLabel(accounts, account.account.id);
+  return account.account.plan.enabled ? label : `${label} · 已停用`;
 }
 
 export function deliveredRouteDisplayLabel(
@@ -269,8 +281,8 @@ export function evaluateTrackedRoutesInSubscription(params: {
         routeStage,
         status: "stale-draft",
         summary: matched
-          ? `当前保留你的排序草稿（上次读取曾包含：${matched.name}），但配置已变化，不能确认当前仍可发布；请先保存顺序或重新读取后再分发。`
-          : "当前保留你的排序草稿，尚未重新读取最新订阅清单；保存顺序或重新读取后可核对该线路是否已进入订阅。",
+          ? `已保留排序草稿（上次读取曾包含：${matched.name}）；清单尚未重新读取，不能确认当前仍可发布，请先保存顺序或重新读取后再分发。`
+          : "已保留排序草稿；清单尚未重新读取，保存顺序或重新读取后可核对该线路是否已进入订阅。",
         tone: "warning",
       };
     }
@@ -306,4 +318,168 @@ export function evaluateTrackedRoutesInSubscription(params: {
       tone: "warning",
     };
   });
+}
+
+export type EmptySubscriptionDiagnosis = {
+  determined: boolean;
+  items: Array<{ cause: string; nextStep: string; target?: "nodes" | "routes" | "account-plan" }>;
+};
+
+// Derive only verified, reliable causes for an empty publishable subscription from
+// current inventory facts. When no observable field explains why items is empty,
+// return determined: false rather than guessing.
+export function diagnoseEmptySubscription(params: {
+  inventory: Inventory;
+  account: Account;
+  now: number;
+  names?: ReadonlyMap<string, string>;
+}): EmptySubscriptionDiagnosis {
+  const { inventory, account, now, names } = params;
+  const nodeName = (id: string) => names?.get(id) ?? id;
+  const items: EmptySubscriptionDiagnosis["items"] = [];
+  const plan = account.account.plan;
+
+  if (!plan.enabled) {
+    items.push({
+      cause: "该账户当前处于停用状态。",
+      nextStep: "在下方账户配置中开启「启用账户」并保存，然后点击同步重新核对。",
+      target: "account-plan",
+    });
+  }
+
+  if (plan.expiryTime && plan.expiryTime !== "0") {
+    const expiryMs = Number(plan.expiryTime);
+    if (Number.isFinite(expiryMs) && expiryMs <= now) {
+      items.push({
+        cause: `该账户已超过到期时间（${new Date(expiryMs).toLocaleString()}）。`,
+        nextStep: "在下方账户配置中延后到期时间或勾选「不限到期时间」并保存。",
+        target: "account-plan",
+      });
+    }
+  }
+
+  try {
+    const limit = BigInt(plan.totalBytes || "0");
+    if (limit > 0n) {
+      const consumed = BigInt(used(account));
+      if (consumed >= limit) {
+        items.push({
+          cause: `该账户本周期用量已达上限（${amount(consumed.toString())} / ${amount(plan.totalBytes)}）。`,
+          nextStep: "在下方提高总额度，或执行「重置当前周期用量」。",
+          target: "account-plan",
+        });
+      }
+    }
+  } catch {
+    // Ignore malformed numeric strings rather than crashing diagnostics.
+  }
+
+  const accountRoutes = inventory.routes.filter((r) => r.accountId === account.account.id);
+  const enabledRoutes = accountRoutes.filter((r) => r.enabled);
+  const runtimesById = new Map(inventory.runtimes.map((rt) => [rt.id, rt]));
+  const paused = (id: string) => isSuspensionActive(inventory.availability?.nodes[id], now);
+  const partialHints: EmptySubscriptionDiagnosis["items"] = [];
+
+  if (Array.isArray(account.entryIds)) {
+    if (account.entryIds.length === 0) {
+      items.push({
+        cause: "该账户当前未关联任何活跃（非退役）入口节点。",
+        nextStep: "前往「节点」页确认活跃入口状态，或改用关联了活跃入口的账户。",
+        target: "nodes",
+      });
+    } else {
+      const pausedEntries = account.entryIds.filter((id) => paused(id));
+      const notReadyEntries = account.entryIds.filter((id) => {
+        if (paused(id)) return false;
+        const rt = runtimesById.get(id);
+        return !rt || !rt.runtimeReady;
+      });
+      const unavailableSet = new Set([...pausedEntries, ...notReadyEntries]);
+      const activeEntries = account.entryIds.filter((id) => !unavailableSet.has(id));
+      const hiddenActiveEntries = activeEntries.filter((id) =>
+        enabledRoutes.some((r) => r.entryId === id && r.hideNative),
+      );
+      const publishableRoutes = enabledRoutes.filter(
+        (r) =>
+          r.state === "verified" &&
+          (!r.relayPoolId || (r.activeRelayIds ? r.activeRelayIds.length : r.activeRelays ?? 0) > 0),
+      );
+
+      if (pausedEntries.length === account.entryIds.length) {
+        items.push({
+          cause: `该账户已授权的全部入口（${pausedEntries.map(nodeName).join("、")}）目前均处于临时停用状态。`,
+          nextStep: "在「节点」或「诊断」页恢复节点验证后再同步订阅清单。",
+          target: "nodes",
+        });
+      } else if (unavailableSet.size === account.entryIds.length) {
+        const parts: string[] = [];
+        if (pausedEntries.length > 0) parts.push(`临时停用：${pausedEntries.map(nodeName).join("、")}`);
+        if (notReadyEntries.length > 0) parts.push(`尚未上报就绪回执：${notReadyEntries.map(nodeName).join("、")}`);
+        items.push({
+          cause: `该账户已授权的全部入口当前均不可用（${parts.join("；")}）。`,
+          nextStep: "前往「节点」页确认入口在线并显示「已应用」，随后点击上方同步按钮。",
+          target: "nodes",
+        });
+      } else if (activeEntries.length > 0 && hiddenActiveEntries.length === activeEntries.length && publishableRoutes.length === 0) {
+        items.push({
+          cause:
+            unavailableSet.size > 0
+              ? "该账户其余在线入口的单跳 VLESS 节点均已被转发线路隐藏，且当前没有已通过核验的转发线路。"
+              : `该账户所有已授权入口的单跳 VLESS 节点均已被转发线路隐藏，且对应 ${enabledRoutes.length} 条转发线路尚未通过核验或处于受限状态。`,
+          nextStep: "前往「线路」页等待转发线路核验通过，或先取消「隐藏单跳 VLESS」。",
+          target: "routes",
+        });
+      } else if (pausedEntries.length > 0 || notReadyEntries.length > 0) {
+        const parts: string[] = [];
+        if (pausedEntries.length > 0) parts.push(`临时停用：${pausedEntries.map(nodeName).join("、")}`);
+        if (notReadyEntries.length > 0) parts.push(`未就绪：${notReadyEntries.map(nodeName).join("、")}`);
+        partialHints.push({
+          cause: `部分入口状态待查（${parts.join("；")}），但单凭此项不足以说明整个订阅为何为空。`,
+          nextStep: "可前往「节点」页核对这些入口，并同时检查其余入口的端点与发布门禁。",
+          target: "nodes",
+        });
+      }
+    }
+  }
+
+  const blockedPooled = enabledRoutes.filter(
+    (r) => r.relayPoolId && (r.activeRelayIds ? r.activeRelayIds.length : r.activeRelays ?? 0) === 0,
+  );
+  if (blockedPooled.length > 0) {
+    if (items.length > 0) {
+      items.push({
+        cause: `该账户另有 ${blockedPooled.length} 条池化转发线路暂无可用中转候选（已阻断，不回退直连）。`,
+        nextStep: "前往「线路」页查看受阻断线路并检查对应中转池成员状态。",
+        target: "routes",
+      });
+    } else {
+      partialHints.push({
+        cause: `部分池化转发线路状态待查（${blockedPooled.length} 条暂无可用中转候选），但单凭此项不足以说明为何无其他可发布节点。`,
+        nextStep: "前往「线路」页检查受阻断线路及中转池成员，同时核对入口直连状态。",
+        target: "routes",
+      });
+    }
+  }
+  const policyDisabledRoutes = enabledRoutes.filter((r) => r.state === "policy-disabled");
+  if (policyDisabledRoutes.length > 0 && items.length === 0) {
+    partialHints.push({
+      cause: `部分线路状态待查（${policyDisabledRoutes.length} 条处于策略受限状态），但单凭此项不足以单独确认整个订阅为空。`,
+      nextStep: "核对下方账户启用状态、额度与到期时间后重新同步。",
+      target: "account-plan",
+    });
+  }
+
+  if (items.length === 0) {
+    return {
+      determined: false,
+      items: [
+        {
+          cause: "根据当前面板可读字段，无法直接判断整个订阅为何为空（可能受入口端点配置、订阅发布门禁或同步延迟影响）。",
+          nextStep: "请核对控制端运行日志与入口端点配置，或稍后点击上方同步按钮重新读取。",
+        },
+        ...partialHints,
+      ],
+    };
+  }
+  return { determined: true, items };
 }

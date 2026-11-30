@@ -7,7 +7,104 @@ import { LatencyCell, latencyKey, type RouteLatency } from "./RouteLatency";
 import { NodeLabel } from "./NodeLabel";
 import { formatNodeWithFlag } from "./control-format";
 import type { Inventory, Plan } from "./control-types";
+import { accountOptionLabel } from "./route-delivery";
 const unlimited: Plan = { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true };
+const PLAN_UNIT = 1073741824n;
+const MAX_PLAN_BYTES = 18446744073709551615n;
+
+function formatQuotaGiB(totalBytes: string): string {
+  const n = BigInt(totalBytes);
+  return n === 0n ? "0" : `${n / PLAN_UNIT}.${((n % PLAN_UNIT) * 1000n / PLAN_UNIT).toString().padStart(3, "0")}`.replace(/\.?0+$/, "");
+}
+
+function formatPlanDateInput(value: string): string {
+  if (value === "0") return "";
+  const d = new Date(Number(value));
+  if (!Number.isFinite(d.getTime())) return "";
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function summarizePlan(plan: Plan): string {
+  const parts: string[] = [];
+  parts.push(plan.totalBytes === "0" ? "不限额" : `${formatQuotaGiB(plan.totalBytes)} GiB`);
+  if (plan.expiryTime === "0") {
+    parts.push("不限到期");
+  } else {
+    const ms = Number(plan.expiryTime);
+    parts.push(Number.isFinite(ms) ? `${new Date(ms).toLocaleDateString()} 到期` : "已设到期");
+  }
+  if (plan.resetDays > 0) parts.push(`每 ${plan.resetDays} 天重置`);
+  if (!plan.enabled) parts.push("创建后先停用");
+  return parts.join(" · ");
+}
+
+function PlanFields({
+  plan,
+  quota,
+  date,
+  error,
+  disabled,
+  onPlanChange,
+  onQuotaChange,
+  onDateChange,
+  onErrorChange,
+  onDirty,
+}: {
+  plan: Plan;
+  quota: string;
+  date: string;
+  error: string;
+  disabled: boolean;
+  onPlanChange: (next: Plan) => void;
+  onQuotaChange: (next: string) => void;
+  onDateChange: (next: string) => void;
+  onErrorChange: (next: string) => void;
+  onDirty?: () => void;
+}) {
+  return <>
+    <Field><FieldLabel>总额度（GiB，0 不限）<Input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,9})?" disabled={disabled} value={quota} onChange={event => {
+      onDirty?.();
+      const value = event.target.value;
+      onQuotaChange(value);
+      if (!/^[0-9]+(?:\.[0-9]{1,9})?$/.test(value)) {
+        onErrorChange("请输入有效的额度，最多 9 位小数。");
+        return;
+      }
+      const [whole, fraction = ""] = value.split(".");
+      const bytes = BigInt(whole) * PLAN_UNIT + BigInt(fraction || "0") * PLAN_UNIT / 10n ** BigInt(fraction.length);
+      if (bytes > MAX_PLAN_BYTES) {
+        onErrorChange("额度超出支持范围。");
+        return;
+      }
+      onErrorChange("");
+      onPlanChange({ ...plan, totalBytes: String(bytes) });
+    }} /></FieldLabel></Field>
+    <Field><FieldLabel>到期时间<Input type="datetime-local" disabled={disabled || plan.expiryTime === "0"} required={plan.expiryTime !== "0"} value={date} onChange={e => {
+      onDirty?.();
+      onDateChange(e.target.value);
+      const value = new Date(e.target.value).getTime();
+      if (Number.isFinite(value)) onPlanChange({ ...plan, expiryTime: String(value) });
+    }} /></FieldLabel><label className="gl-checkbox"><input type="checkbox" disabled={disabled} checked={plan.expiryTime === "0"} onChange={e => {
+      onDirty?.();
+      if (e.target.checked) {
+        onPlanChange({ ...plan, expiryTime: "0" });
+      } else {
+        const value = Date.now() + 30 * 86400000;
+        onDateChange(formatPlanDateInput(String(value)));
+        onPlanChange({ ...plan, expiryTime: String(value) });
+      }
+    }} />不限到期时间</label></Field>
+    <Field><FieldLabel>周期天数（0 不重置）<Input type="number" min={0} max={3650} required disabled={disabled} value={plan.resetDays} onChange={event => {
+      onDirty?.();
+      onPlanChange({ ...plan, resetDays: Number(event.target.value) });
+    }} /></FieldLabel></Field>
+    <Field><FieldLabel className="gl-toggle-label">启用账户<input className="gl-toggle" type="checkbox" role="switch" disabled={disabled} checked={plan.enabled} onChange={event => {
+      onDirty?.();
+      onPlanChange({ ...plan, enabled: event.target.checked });
+    }} /></FieldLabel></Field>
+    {error ? <p role="alert" className="text-destructive">{error}</p> : null}
+  </>;
+}
 export function AvailabilityEditor({ inventory, names, regions, disabled, save, initialNodeID = "", expanded = false }: { expanded?: boolean; initialNodeID?: string; inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean> }) {
   const formID = useId();
   const [id, setID] = useState(initialNodeID);
@@ -36,41 +133,117 @@ export function AvailabilityEditor({ inventory, names, regions, disabled, save, 
   </FieldGroup></form></details>;
 }
 
-export function PlanEditor({ initial, disabled, onSave, onDirtyChange }: { initial: Plan; disabled: boolean; onSave: (plan: Plan) => Promise<boolean>; onDirtyChange?: (dirty:boolean)=>void }) {
- const [plan,setPlan]=useState(initial);
- const unit=1073741824n;
- const [quota,setQuota]=useState(()=>{const n=BigInt(initial.totalBytes);return n===0n?"0":`${n/unit}.${((n%unit)*1000n/unit).toString().padStart(3,"0")}`.replace(/\.?0+$/,"");});
- const [error,setError]=useState("");
- const dateValue=(value:string)=>{if(value==="0")return "";const d=new Date(Number(value));if(!Number.isFinite(d.getTime()))return "";return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);};
- const [date,setDate]=useState(()=>dateValue(initial.expiryTime));
- return <form onSubmit={async event=>{event.preventDefault();if(!error&&await onSave(plan))onDirtyChange?.(false);}}><FieldGroup>
-  <Field><FieldLabel>总额度（GiB，0 不限）<Input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,9})?" disabled={disabled} value={quota} onChange={event=>{onDirtyChange?.(true);const value=event.target.value;setQuota(value);if(!/^[0-9]+(?:\.[0-9]{1,9})?$/.test(value)){setError("请输入有效的额度，最多 9 位小数。");return;}const [whole,fraction=""]=value.split(".");const bytes=BigInt(whole)*unit+BigInt(fraction||"0")*unit/10n**BigInt(fraction.length);if(bytes>18446744073709551615n){setError("额度超出支持范围。");return;}setError("");setPlan({...plan,totalBytes:String(bytes)});}}/></FieldLabel></Field>
-  <Field><FieldLabel>到期时间<Input type="datetime-local" disabled={disabled||plan.expiryTime==="0"} required={plan.expiryTime!=="0"} value={date} onChange={e=>{onDirtyChange?.(true);setDate(e.target.value);const value=new Date(e.target.value).getTime();if(Number.isFinite(value))setPlan({...plan,expiryTime:String(value)});}}/></FieldLabel><label className="gl-checkbox"><input type="checkbox" disabled={disabled} checked={plan.expiryTime==="0"} onChange={e=>{onDirtyChange?.(true);if(e.target.checked)setPlan({...plan,expiryTime:"0"});else {const value=Date.now()+30*86400000;setDate(dateValue(String(value)));setPlan({...plan,expiryTime:String(value)});}}}/>不限到期时间</label></Field>
-  <Field><FieldLabel>周期天数（0 不重置）<Input type="number" min={0} max={3650} required disabled={disabled} value={plan.resetDays} onChange={event=>{onDirtyChange?.(true);setPlan({...plan,resetDays:Number(event.target.value)});}}/></FieldLabel></Field>
-  <Field><FieldLabel className="gl-toggle-label">启用账户<input className="gl-toggle" type="checkbox" role="switch" disabled={disabled} checked={plan.enabled} onChange={event=>{onDirtyChange?.(true);setPlan({...plan,enabled:event.target.checked});}}/></FieldLabel></Field>
-  {error?<p role="alert" className="text-destructive">{error}</p>:null}<Button className="gl-wide" type="submit" disabled={disabled||!!error}>保存账户配置</Button>
- </FieldGroup></form>;
+export function PlanEditor({ initial, disabled, onSave, onDirtyChange }: { initial: Plan; disabled: boolean; onSave: (plan: Plan) => Promise<boolean>; onDirtyChange?: (dirty: boolean) => void }) {
+  const [plan, setPlan] = useState(initial);
+  const [quota, setQuota] = useState(() => formatQuotaGiB(initial.totalBytes));
+  const [error, setError] = useState("");
+  const [date, setDate] = useState(() => formatPlanDateInput(initial.expiryTime));
+  return <form onSubmit={async event => { event.preventDefault(); if (!error && await onSave(plan)) onDirtyChange?.(false); }}><FieldGroup>
+    <PlanFields
+      plan={plan}
+      quota={quota}
+      date={date}
+      error={error}
+      disabled={disabled}
+      onPlanChange={setPlan}
+      onQuotaChange={setQuota}
+      onDateChange={setDate}
+      onErrorChange={setError}
+      onDirty={() => onDirtyChange?.(true)}
+    />
+    <Button className="gl-wide" type="submit" disabled={disabled || !!error}>保存账户配置</Button>
+  </FieldGroup></form>;
 }
 
-export function CreateAccount({ inventory, names, regions, disabled, save }: { inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean> }) {
+export function CreateAccount({ inventory, names, regions, disabled, save, onOpenNodes }: { inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean>; onOpenNodes?: () => void }) {
   const id = useRef(crypto.randomUUID());
   const [name, setName] = useState("");
   const [entries, setEntries] = useState<string[]>([]);
+  const [plan, setPlan] = useState<Plan>(unlimited);
+  const [quota, setQuota] = useState(() => formatQuotaGiB(unlimited.totalBytes));
+  const [date, setDate] = useState("");
+  const [planError, setPlanError] = useState("");
+  const activeEndpoints = inventory.endpoints.filter(e => !e.retired);
   useEffect(() => {
     if (inventory.accounts.some(item => item.account.id === id.current)) {
       id.current = crypto.randomUUID();
       setName("");
       setEntries([]);
+      setPlan(unlimited);
+      setQuota(formatQuotaGiB(unlimited.totalBytes));
+      setDate("");
+      setPlanError("");
     }
   }, [inventory.accounts]);
-  return <details open className="gl-form-disclosure"><summary className="cursor-pointer">新增账户</summary><form className="mt-3" onSubmit={event => { event.preventDefault(); if (entries.length && name.trim()) void save("accounts", { id: id.current, name: name.trim(), entryIds: entries, plan: unlimited }); }}><FieldGroup><Field><FieldLabel>名称<Input required value={name} disabled={disabled} onChange={event => setName(event.target.value)} /></FieldLabel></Field>{inventory.endpoints.filter(e => !e.retired).map(endpoint => <Field key={endpoint.id}><FieldLabel><input type="checkbox" disabled={disabled} checked={entries.includes(endpoint.entryId)} onChange={event => setEntries(event.target.checked ? [...entries, endpoint.entryId] : entries.filter(id => id !== endpoint.entryId))} /><NodeLabel name={names.get(endpoint.entryId) ?? endpoint.entryId} regionCode={regions?.get(endpoint.entryId)} /></FieldLabel></Field>)}<Button type="submit" disabled={disabled || entries.length === 0}>创建（默认不限额，随后编辑）</Button></FieldGroup></form></details>;
+  return <details open className="gl-form-disclosure"><summary className="cursor-pointer">新增账户</summary><form className="mt-3" onSubmit={event => {
+    event.preventDefault();
+    if (activeEndpoints.length && entries.length && name.trim() && !planError) {
+      void save("accounts", { id: id.current, name: name.trim(), entryIds: entries, plan });
+    }
+  }}><FieldGroup>
+    <Field>
+      <FieldLabel>名称<Input required value={name} disabled={disabled} placeholder="例如：家庭主账户" onChange={event => setName(event.target.value)} /></FieldLabel>
+      <FieldDescription>账户名称创建后当前不支持在线修改，请直接填写便于辨识的正式名称。</FieldDescription>
+    </Field>
+    {activeEndpoints.length === 0 ? (
+      <div className="gl-rc-alerts" role="alert">
+        <h4>当前没有可用的活跃入口节点</h4>
+        <p>创建账户时必须至少勾选 1 个活跃入口以生成基础凭证。请先在「节点」页确认已有入口完成登记并处于非退役状态，再回来新增账户。</p>
+        {onOpenNodes ? (
+          <div className="mt-2">
+            <Button type="button" variant="outline" onClick={onOpenNodes}>前往「节点」页检查</Button>
+          </div>
+        ) : null}
+      </div>
+    ) : (
+      <div className="gl-create-account-entries">
+        <FieldLabel>授权可用入口（必选，已选 {entries.length}/{activeEndpoints.length}）</FieldLabel>
+        <FieldDescription>勾选入口会为该账户生成基础凭证并授权单跳代理；节点就绪后，这些入口的单跳节点会出现在账户订阅中（后续配置转发线路时可按需开启「隐藏单跳 VLESS」）。</FieldDescription>
+        <div className="mt-2 flex flex-col gap-2">
+          {activeEndpoints.map(endpoint => (
+            <Field key={endpoint.id}>
+              <FieldLabel>
+                <input
+                  type="checkbox"
+                  disabled={disabled}
+                  checked={entries.includes(endpoint.entryId)}
+                  onChange={event => setEntries(event.target.checked ? [...entries, endpoint.entryId] : entries.filter(entryId => entryId !== endpoint.entryId))}
+                />
+                <NodeLabel name={names.get(endpoint.entryId) ?? endpoint.entryId} regionCode={regions?.get(endpoint.entryId)} />
+              </FieldLabel>
+            </Field>
+          ))}
+        </div>
+        {entries.length === 0 ? <FieldDescription>请至少勾选 1 个入口后创建。</FieldDescription> : null}
+      </div>
+    )}
+    <details className="gl-context-details gl-create-account-plan">
+      <summary>额度与到期设置（当前：{summarizePlan(plan)}，可选创建前设置）</summary>
+      <div className="mt-3">
+        <FieldGroup>
+          <PlanFields
+            plan={plan}
+            quota={quota}
+            date={date}
+            error={planError}
+            disabled={disabled}
+            onPlanChange={setPlan}
+            onQuotaChange={setQuota}
+            onDateChange={setDate}
+            onErrorChange={setPlanError}
+          />
+        </FieldGroup>
+      </div>
+    </details>
+    <Button type="submit" disabled={disabled || activeEndpoints.length === 0 || entries.length === 0 || !name.trim() || !!planError}>创建账户</Button>
+  </FieldGroup></form></details>;
 }
 
-export function CreateRoute({ inventory, names, regions, disabled, save, latencies, now, latencyFailed }: { inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean>; latencies: Map<string, RouteLatency>; now: number; latencyFailed: boolean }) {
+export function CreateRoute({ inventory, names, regions, disabled, save, latencies, now, latencyFailed, onDirtyChange, onOpenAccounts, onOpenNodes }: { inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean>; latencies: Map<string, RouteLatency>; now: number; latencyFailed: boolean; onDirtyChange?: (dirty: boolean) => void; onOpenAccounts?: () => void; onOpenNodes?: () => void }) {
   const formID = useId();
   const id = useRef(crypto.randomUUID());
   const [mode, setMode] = useState<"two-hop" | "pooled">("two-hop");
-  const [accountID, setAccountID] = useState("");
+  const [accountID, setAccountID] = useState(() => (inventory.accounts.length === 1 ? inventory.accounts[0].account.id : ""));
   const [entryID, setEntryID] = useState("");
   const [relayPoolID, setRelayPoolID] = useState("");
   const [egressID, setEgressID] = useState("");
@@ -82,15 +255,40 @@ export function CreateRoute({ inventory, names, regions, disabled, save, latenci
   const [udp, setUdp] = useState(false);
   const [hideNative, setHideNative] = useState(false);
   useEffect(() => {
+    if (!accountID && inventory.accounts.length === 1) {
+      setAccountID(inventory.accounts[0].account.id);
+    }
+  }, [accountID, inventory.accounts]);
+  useEffect(() => {
     if (inventory.routes.some(item => item.id === id.current)) {
       id.current = crypto.randomUUID();
-      setAccountID(""); setEntryID(""); setRelayPoolID(""); setEgressID("");
+      setAccountID(inventory.accounts.length === 1 ? inventory.accounts[0].account.id : "");
+      setEntryID(""); setRelayPoolID(""); setEgressID("");
       setLandingAddress(""); setExpectedExit(""); setEgressIp(""); setIngressFamily("auto"); setRouteName("");
       setUdp(false); setHideNative(false);
     }
-  }, [inventory.routes]);
+  }, [inventory.accounts, inventory.routes]);
+  const isDirty = Boolean(
+    mode !== "two-hop" ||
+    (inventory.accounts.length > 1 && accountID) ||
+    entryID ||
+    relayPoolID ||
+    egressID ||
+    landingAddress.trim() ||
+    expectedExit.trim() ||
+    egressIp.trim() ||
+    ingressFamily !== "auto" ||
+    routeName.trim() ||
+    udp ||
+    hideNative,
+  );
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
   const account = inventory.accounts.find(a => a.account.id === accountID);
-  const entry = inventory.runtimes.find(node => node.role === "entry" && node.id === entryID);
+  const entryRuntimes = inventory.runtimes.filter(node => node.role === "entry");
+  const entry = entryRuntimes.find(node => node.id === entryID);
+  const entryUnauthorized = Boolean(account && entryID && Array.isArray(account.entryIds) && !account.entryIds.includes(entryID));
   const pools = inventory.relayPools ?? [];
   const selectedPool = pools.find(pool => pool.id === relayPoolID);
   const twoHopLandings = entry?.peers ?? [];
@@ -98,8 +296,8 @@ export function CreateRoute({ inventory, names, regions, disabled, save, latenci
   const selectedLandingRuntime = pooledLandings.find(node => node.id === egressID);
   const entryCapableForPool = !!entry?.relayPoolCapable;
   const canSubmit = mode === "two-hop"
-    ? !!account && !!entry && twoHopLandings.includes(egressID)
-    : !!account && !!entry && entryCapableForPool && !!selectedPool && !!selectedLandingRuntime;
+    ? !!account && !!entry && !entryUnauthorized && twoHopLandings.includes(egressID)
+    : !!account && !!entry && !entryUnauthorized && entryCapableForPool && !!selectedPool && !!selectedLandingRuntime;
   return <form onSubmit={event => {
     event.preventDefault();
     if (!canSubmit || !account || !entry) return;
@@ -135,13 +333,29 @@ export function CreateRoute({ inventory, names, regions, disabled, save, latenci
     if (udp) payload.udp = true;
     void save("routes", payload);
   }}><FieldGroup>
+    {inventory.accounts.length === 0 ? (
+      <div className="gl-rc-alerts" role="alert">
+        <p>当前还没有可用账户，请先在「账户与订阅」新增账户后再创建线路。</p>
+        {onOpenAccounts ? <div className="mt-2"><Button type="button" variant="outline" onClick={onOpenAccounts}>前往账户与订阅</Button></div> : null}
+      </div>
+    ) : null}
+    {entryRuntimes.length === 0 ? (
+      <div className="gl-rc-alerts" role="alert">
+        <p>当前还没有已登记的入口节点，请先在「节点」页确认入口角色已启用并上报。</p>
+        {onOpenNodes ? <div className="mt-2"><Button type="button" variant="outline" onClick={onOpenNodes}>前往节点页检查</Button></div> : null}
+      </div>
+    ) : null}
     <div className="gl-segment" role="group" aria-label="线路类型">
       <button type="button" aria-pressed={mode === "two-hop"} onClick={() => { setMode("two-hop"); setEgressID(""); }}>双跳代理</button>
       <button type="button" aria-pressed={mode === "pooled"} onClick={() => { setMode("pooled"); setEgressID(""); }}>三跳代理</button>
     </div>
     <FieldDescription>{mode === "pooled" ? "入口 → 中转池成员 → 出口" : "入口 → 出口"}</FieldDescription>
-    <Field><FieldLabel htmlFor={`${formID}-account`}>账户</FieldLabel><SelectControl id={`${formID}-account`} aria-label="账户" required disabled={disabled} value={accountID} onValueChange={setAccountID} placeholder="请选择" options={inventory.accounts.map(a => ({ value: a.account.id, label: a.account.displayName }))} /></Field>
-    <Field><FieldLabel htmlFor={`${formID}-entry`}>入口</FieldLabel><SelectControl id={`${formID}-entry`} aria-label="入口" required disabled={disabled} value={entryID} onValueChange={value => { setEntryID(value); setEgressID(""); }} placeholder="请选择" options={inventory.runtimes.filter(n => n.role === "entry").map(n => ({ value: n.id, label: `${formatNodeWithFlag(names.get(n.id) ?? n.id, regions?.get(n.id))}${mode === "pooled" && !n.relayPoolCapable ? "（尚未上报中转池能力）" : ""}` }))} /></Field>
+    <Field><FieldLabel htmlFor={`${formID}-account`}>账户</FieldLabel><SelectControl id={`${formID}-account`} aria-label="账户" required disabled={disabled || inventory.accounts.length === 0} value={accountID} onValueChange={setAccountID} placeholder="请选择" options={inventory.accounts.map(a => ({ value: a.account.id, label: accountOptionLabel(inventory.accounts, a) }))} /></Field>
+    <Field>
+      <FieldLabel htmlFor={`${formID}-entry`}>入口</FieldLabel>
+      <SelectControl id={`${formID}-entry`} aria-label="入口" required disabled={disabled || entryRuntimes.length === 0} value={entryID} onValueChange={value => { setEntryID(value); setEgressID(""); }} placeholder="请选择" options={entryRuntimes.map(n => ({ value: n.id, label: `${formatNodeWithFlag(names.get(n.id) ?? n.id, regions?.get(n.id))}${account && Array.isArray(account.entryIds) && !account.entryIds.includes(n.id) ? "（该账户未授权）" : ""}${mode === "pooled" && !n.relayPoolCapable ? "（尚未上报中转池能力）" : ""}` }))} />
+      {entryUnauthorized ? <p role="alert" className="gl-inline-error">所选账户未授权此入口的基础凭证，无法保存；请切换已授权该入口的账户，或前往「账户与订阅」新建包含该入口的账户。</p> : null}
+    </Field>
     {mode === "pooled" ? <>
       <Field>
         <FieldLabel htmlFor={`${formID}-pool`}>中转池</FieldLabel>
@@ -181,13 +395,17 @@ export function CreateRoute({ inventory, names, regions, disabled, save, latenci
         <Field><FieldLabel htmlFor={`${formID}-expected-exit`}>期望出口 IP（可选）<Input id={`${formID}-expected-exit`} disabled={disabled} placeholder={selectedLandingRuntime?.egressIp ? `默认：${selectedLandingRuntime.egressIp}` : "留空沿用落地默认出口"} value={expectedExit} onChange={event => setExpectedExit(event.target.value)} /></FieldLabel></Field>
       </div>
       <Field><FieldLabel htmlFor={`${formID}-ingress-family`}>入口到中转地址族</FieldLabel><SelectControl id={`${formID}-ingress-family`} aria-label="入口到中转地址族" disabled={disabled} value={ingressFamily} onValueChange={setIngressFamily} options={[{ value: "auto", label: "自动（优先兼容的 IPv6 / IPv4）" }, { value: "ipv4", label: "仅 IPv4" }, { value: "ipv6", label: "仅 IPv6" }]} /></Field>
-      {entry && !entryCapableForPool ? <p role="alert" className="gl-inline-error">该入口尚未上报中转池渲染能力，暂不可提交三跳代理；请先升级入口并确认回执能力。</p> : null}
+      {entry && !entryCapableForPool ? <p role="alert" className="gl-inline-error">该入口尚未上报中转池渲染能力，暂不可提交三跳代理；请先升级入口并确认回执能力，或切回「双跳代理」。</p> : null}
     </> : <>
-      <Field><FieldLabel htmlFor={`${formID}-landing`}>已授权落地</FieldLabel><SelectControl id={`${formID}-landing`} aria-label="已授权落地" required disabled={disabled} value={egressID} onValueChange={setEgressID} placeholder="请选择" options={twoHopLandings.map(id => ({ value: id, label: `${formatNodeWithFlag(names.get(id) ?? id, regions?.get(id))}${optionLatency(latencies.get(latencyKey(entryID, id)), now, latencyFailed)}` }))} /></Field>
+      <Field>
+        <FieldLabel htmlFor={`${formID}-landing`}>已授权落地</FieldLabel>
+        <SelectControl id={`${formID}-landing`} aria-label="已授权落地" required disabled={disabled || !entryID || twoHopLandings.length === 0} value={egressID} onValueChange={setEgressID} placeholder={entryID && twoHopLandings.length === 0 ? "当前入口暂无已授权落地" : "请选择"} options={twoHopLandings.map(id => ({ value: id, label: `${formatNodeWithFlag(names.get(id) ?? id, regions?.get(id))}${optionLatency(latencies.get(latencyKey(entryID, id)), now, latencyFailed)}` }))} />
+        {entryID && twoHopLandings.length === 0 ? <p role="alert" className="gl-inline-error">该入口暂未获得任何固定落地的授权；请先在控制端为该入口登记对等落地授权，或切到上方「三跳代理」经中转池连接已登记落地。</p> : null}
+      </Field>
       {entryID && egressID ? <div className="text-sm"><span className="text-muted-foreground">落地传输端口 TCP 1080 参考延迟：</span><LatencyCell value={latencies.get(latencyKey(entryID, egressID))} now={now} failed={latencyFailed} /></div> : null}
     </>}
     <Field><FieldLabel className="gl-toggle-label" htmlFor={`${formID}-udp`}>启用 UDP（XUDP）<input id={`${formID}-udp`} className="gl-toggle" type="checkbox" role="switch" disabled={disabled} checked={udp} onChange={event => setUdp(event.target.checked)} /></FieldLabel><FieldDescription>在既有 SS2022 TCP 隧道内承载 XUDP；UDP 443 保持阻断。</FieldDescription></Field>
-    <Field><FieldLabel className="gl-toggle-label" htmlFor={`${formID}-hide-native`}>隐藏单跳 VLESS<input id={`${formID}-hide-native`} className="gl-toggle" type="checkbox" role="switch" aria-describedby={`${formID}-hide-native-hint`} disabled={disabled} checked={hideNative} onChange={event => setHideNative(event.target.checked)} /></FieldLabel><FieldDescription id={`${formID}-hide-native-hint`}>在订阅中隐藏该入口的单跳 VLESS 节点，保留原身份与历史流量。</FieldDescription></Field>
+    <Field><FieldLabel className="gl-toggle-label" htmlFor={`${formID}-hide-native`}>隐藏单跳 VLESS<input id={`${formID}-hide-native`} className="gl-toggle" type="checkbox" role="switch" aria-describedby={`${formID}-hide-native-hint`} disabled={disabled} checked={hideNative} onChange={event => setHideNative(event.target.checked)} /></FieldLabel><FieldDescription id={`${formID}-hide-native-hint`}>仅对当前所选账户与入口生效：在订阅中隐藏该入口的单跳 VLESS 节点，保留转发线路、其他账户与其他入口，不影响原身份与历史流量。</FieldDescription></Field>
     <Button type="submit" disabled={disabled || !canSubmit}>{mode === "pooled" ? "新增三跳代理" : "新增线路"}</Button>
   </FieldGroup></form>;
 }

@@ -21,6 +21,67 @@ export function reported(value: string) {
 }
 export const routeLabels: Record<string,string> = { verified: "当前验证通过", disabled: "已停用", "temporarily-suspended": "临时停用 · 延期验证", "policy-disabled": "配额或账户策略停用", unverified: "待验证 / 验证过期" };
 
+const REPO_DOC_BASE = "https://github.com/petauron/glivela/blob/main/";
+
+export function repoDocURL(path: string): string {
+ return `${REPO_DOC_BASE}${path}`;
+}
+
+export type NonOwnedStateInfo = {
+ title: string;
+ detail: string;
+ shortReason: string;
+ docs: Array<{ label: string; path: string }>;
+};
+
+export function describeNonOwnedState(state: string): NonOwnedStateInfo {
+ if (state === "empty") {
+  return {
+   title: "控制端尚未初始化业务数据（状态：empty）",
+   detail:
+    "应用已安装不等于业务已初始化；当前处于只读保护，面板不会自动初始化或覆盖已有数据。全新部署请停用控制端后离线执行 glivela initialize-business → activate-controller → enroll-nodes；若从旧环境迁移，请按迁移文档完成导出、adopt-final 与控制器启用；完成后点击「刷新状态」。",
+   shortReason: "控制端尚未初始化业务数据（状态：empty），完成初始化或迁移接管前仅可浏览，无法保存。",
+   docs: [
+    { label: "docs/fresh-install.md（全新初始化）", path: "docs/fresh-install.md" },
+    { label: "tools/legacy-export/README.md（迁移接管）", path: "tools/legacy-export/README.md" },
+   ],
+  };
+ }
+ if (state === "awaiting-handover") {
+  return {
+   title: "已加载迁移暂存快照，等待完成离线数据接管（状态：awaiting-handover）",
+   detail:
+    "当前已读取迁移暂存快照，管理操作暂不可用且不会覆盖原环境数据。请确认旧写入方已停止，按迁移文档完成终态快照、adopt-final 与必要的 activate-controller / enroll-nodes，重启控制端后点击「刷新状态」。",
+   shortReason: "控制端已加载迁移快照（状态：awaiting-handover），完成离线数据接管前仅可浏览，无法保存。",
+   docs: [
+    { label: "tools/legacy-export/README.md（迁移接管）", path: "tools/legacy-export/README.md" },
+   ],
+  };
+ }
+ if (state === "storage-unverified") {
+  return {
+   title: "控制端业务账本校验未通过（状态：storage-unverified）",
+   detail:
+    "为保护已有账户、凭据和账本不被损坏，当前禁止写入操作。请检查控制端存储密钥文件、状态目录与运行日志，按文档核对或从已验证加密备份恢复后再刷新状态。",
+   shortReason: "控制端业务账本校验未通过（状态：storage-unverified），核对或恢复前禁止写入。",
+   docs: [
+    { label: "docs/controller-ledger-storage.md（账本存储与恢复）", path: "docs/controller-ledger-storage.md" },
+    { label: "docs/controller-safety.md（控制端保护说明）", path: "docs/controller-safety.md" },
+   ],
+  };
+ }
+ return {
+  title: `当前状态：${state}（尚未确认业务数据归属）`,
+  detail:
+   "管理操作暂不可用，面板不会自动初始化或覆盖已有数据。全新部署请按初始化文档完成离线初始化；迁移部署请按迁移文档完成离线接管；完成后点击「刷新状态」。",
+  shortReason: `当前控制端状态为「${state}」，未确认业务归属前仅可浏览，无法保存。`,
+  docs: [
+   { label: "docs/fresh-install.md（全新初始化）", path: "docs/fresh-install.md" },
+   { label: "tools/legacy-export/README.md（迁移接管）", path: "tools/legacy-export/README.md" },
+  ],
+ };
+}
+
 export type PhysicalHostGroup = {
  id: string;
  runtimes: Runtime[];

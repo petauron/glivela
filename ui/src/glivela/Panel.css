@@ -130,6 +130,34 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
 .gl-checkbox{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--gl-muted);margin-top:7px;}
 .gl-workspace input[type="checkbox"],.gl-panel-sheet input[type="checkbox"]{accent-color:var(--gl-accent);flex-shrink:0;}
 .gl-secret-field{display:flex;flex-direction:column;gap:8px;margin-top:16px;color:var(--gl-muted);font-size:13px;}
+.gl-secret-step{display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--gl-line);border-radius:7px;background:var(--gl-bg);}
+.gl-secret-step label{display:flex;flex-direction:column;gap:6px;color:var(--gl-text);font-weight:500;}
+.gl-account-rename-note{margin:-12px 0 18px!important;font-size:12px!important;}
+.gl-sub-empty-diagnosis{display:flex;flex-direction:column;gap:8px;}
+.gl-sub-diagnosis-list{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:5px;font-size:12.5px;line-height:18px;}
+.gl-node-zero-empty{padding:28px 16px;}
+.gl-node-zero-empty p{max-width:68ch;line-height:1.7;}
+.gl-route-diag-card{margin-top:14px;padding:11px 12px;border:1px solid var(--gl-line);border-radius:8px;background:var(--gl-bg);display:flex;flex-direction:column;gap:8px;font-size:12.5px;}
+.gl-route-diag-card ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px;}
+.gl-route-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;}
+.gl-route-section-head h3{margin:0!important;}
+.gl-route-action-impact{margin:6px 0 12px!important;font-size:12px!important;line-height:18px!important;color:var(--gl-muted);}
+.gl-diag-triage{display:flex;flex-direction:column;gap:12px;}
+.gl-diag-summary-strip{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:12.5px;color:var(--gl-muted);padding:8px 12px;border-radius:7px;border:1px solid var(--gl-line);background:var(--gl-control);}
+.gl-diag-route-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;}
+.gl-diag-route-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--gl-line);border-radius:8px;background:var(--gl-bg);}
+.gl-diag-route-row>div{display:flex;flex-direction:column;gap:4px;min-width:0;}
+.gl-overview-first-setup{display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid color-mix(in srgb,var(--gl-accent) 35%,var(--gl-line));border-radius:var(--radius);background:color-mix(in srgb,var(--gl-panel) 50%,var(--gl-bg));}
+.gl-overview-first-setup h2{font-size:16px;font-weight:600;line-height:22px;}
+.gl-overview-first-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:0;padding:10px 12px;border-radius:7px;border:1px solid var(--gl-line);background:var(--gl-bg);}
+.gl-overview-first-stats dt{font-size:11.5px;color:var(--gl-muted);}
+.gl-overview-first-stats dd{margin:3px 0 0;font-size:13px;font-weight:550;}
+.gl-overview-first-steps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;font-size:13px;line-height:20px;}
+.gl-rc-blank-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;}
+.gl-rc-account-empty{display:flex;align-items:center;flex-wrap:wrap;gap:8px;}
+.gl-rc-sidebar-next{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--gl-line);border-radius:8px;background:var(--gl-bg);}
+.gl-create-account-entries{display:flex;flex-direction:column;gap:4px;}
+.gl-create-account-plan{border:1px solid var(--gl-line);border-radius:7px;padding:10px 12px;}
 .gl-route-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:-4px;margin-bottom:18px;}
 .gl-route-heading{display:grid;grid-template-columns:44px 28px minmax(0,1fr);gap:8px;align-items:start;min-width:0;}
 .gl-route-label{min-width:0;}
@@ -1236,4 +1264,19 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
  border-radius:calc(var(--radius) * .6);
  background:var(--gl-control);
  color:var(--gl-text);
+}
+.gl-doc-links {
+ display:flex;
+ flex-wrap:wrap;
+ gap:6px 12px;
+ margin-top:6px;
+ font-size:12.5px;
+}
+.gl-doc-links a {
+ color:var(--gl-accent);
+ text-decoration:underline;
+ text-underline-offset:2px;
+}
+.gl-doc-links a:hover {
+ opacity:.85;
 }
