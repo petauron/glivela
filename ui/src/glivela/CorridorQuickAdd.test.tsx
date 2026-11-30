@@ -13,6 +13,7 @@ import {
   type SaveSessionState,
 } from "./route-canvas-model";
 import {
+  buildPoolAddExitPreset,
   canUseCorridorQuickAdd,
   createInitialQuickAddDraft,
   evaluateQuickAddEntryCandidates,
@@ -695,6 +696,85 @@ describe("corridor-quick-add-model", () => {
 });
 
 describe("CorridorQuickAdd UI and GlivelaControl topology routing", () => {
+  it("adds fixed exits for the pool's existing account entries and reconciles a lost save response", async () => {
+    const server = buildSyntheticInventory();
+    const unrelated = structuredClone(server.accounts[0]);
+    unrelated.account.id = "acct-unrelated";
+    unrelated.entryIds = ["entry-new-a"];
+    server.accounts.unshift(unrelated);
+    const account = server.accounts[1].account;
+    const pool = server.relayPools![0];
+    const poolOnlyExit = server.runtimes.find((rt) => rt.id === "exit-direct")!;
+    poolOnlyExit.publicIpv4 = undefined;
+    const writes: Record<string, unknown>[] = [];
+    const container = mount(
+      <CorridorQuickAdd
+        inventory={structuredClone(server)}
+        names={namesOf(server)}
+        relayHostAddresses={new Map([[poolOnlyExit.id, { ipv4: [], ipv6: ["2001:db8::34"] }]])}
+        now={Date.parse("2026-11-30T00:00:00Z")}
+        busy={false}
+        preset={buildPoolAddExitPreset(pool)}
+        executeBatch={async (runner) => {
+          await runner({
+            executeOp: async <T,>(operation: string, body: unknown): Promise<T> => {
+              expect(operation).toBe("routes");
+              const payload = body as Record<string, unknown>;
+              expect(payload.expectedRevision).toBe(account.desiredRevision);
+              writes.push(payload);
+              account.desiredRevision = (BigInt(account.desiredRevision) + 1n).toString();
+              server.routes.push({
+                id: String(payload.id),
+                accountId: String(payload.accountId),
+                entryId: String(payload.entryId),
+                egressId: String(payload.egressId),
+                relayPoolId: String(payload.relayPoolId),
+                landingAddress: String(payload.landingAddress),
+                port: 24000,
+                enabled: true,
+                hideNative: false,
+                state: "reconciling",
+              });
+              if (writes.length === 1) throw new Error("save response lost");
+              return { desiredRevision: account.desiredRevision, state: "reconciling" } as T;
+            },
+            reloadInventory: async () => structuredClone(server),
+          });
+        }}
+        onRefreshInventory={async () => structuredClone(server)}
+        onClose={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain("沿用 2 个入口");
+    expect(container.querySelector('[aria-label="线路所属账户"]')).toBeNull();
+    expect(container.querySelector('[aria-label="选择入口节点"]')).toBeNull();
+    expect(container.querySelector('[aria-label="选择出口 Relay Core"]')).toBeNull();
+    const alpha = container.querySelector<HTMLInputElement>('[aria-label="选择出口 Exit Alpha"]')!;
+    expect(alpha.disabled).toBe(true);
+    expect(findButtonByText(container, "请选择固定出口").disabled).toBe(true);
+
+    const beta = container.querySelector<HTMLInputElement>('[aria-label="选择出口 Exit Beta"]')!;
+    const direct = container.querySelector<HTMLInputElement>('[aria-label="选择出口 Exit Direct"]')!;
+    await act(async () => beta.click());
+    await act(async () => direct.click());
+    const address = container.querySelector<HTMLInputElement>('[aria-label="Exit Direct的落地连接地址"]')!;
+    expect(address.value).toBe("2001:db8::34");
+    expect(writes).toHaveLength(0);
+
+    await act(async () => findButtonByText(container, "确认添加（3 条线路）").click());
+    expect(writes).toHaveLength(1);
+    expect(container.querySelector('[data-save-phase="partial"]')).not.toBeNull();
+    expect(container.querySelector('[data-row-status="saved"]')).not.toBeNull();
+    await act(async () => findButtonByText(container, "仅重试待保存项（剩余 2 条）").click());
+    expect(container.querySelector('[data-save-phase="done"]')).not.toBeNull();
+    expect(writes.map((payload) => [payload.entryId, payload.egressId, payload.landingAddress])).toEqual([
+      ["entry-existing", "exit-direct", "2001:db8::34"],
+      ["entry-partial", "exit-2", "2001:db8::32"],
+      ["entry-partial", "exit-direct", "2001:db8::34"],
+    ]);
+    expect(writes.every((payload) => payload.accountId === account.id && payload.relayPoolId === pool.id)).toBe(true);
+  });
+
   it("renders a clean entry picker for a multi-exit pool corridor, supports unchecking exits, submits in one confirm, and switches to full canvas without writes", async () => {
     const now = Date.parse("2026-11-30T00:00:00Z");
     const serverInv = buildSyntheticInventory();
@@ -842,6 +922,15 @@ describe("CorridorQuickAdd UI and GlivelaControl topology routing", () => {
       '[data-corridor-action="add-entry"][data-corridor-id="corridor-pool-pool-syn-relay"]',
     )!;
     expect(poolAddBtn).not.toBeNull();
+    const poolNode = container.querySelector<SVGGElement>(
+      '[role="button"][aria-label^="中转池 Synthetic Pool ·"]',
+    )!;
+    expect(poolNode).not.toBeNull();
+    await act(async () => poolNode.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await act(async () => findButtonByText(container, "添加出口").click());
+    expect(document.body.querySelector('[aria-label="选择固定出口"]')).not.toBeNull();
+    expect(writes).toHaveLength(0);
+    await act(async () => findButtonByText(document.body, "取消").click());
     await act(async () => poolAddBtn.dispatchEvent(new MouseEvent("click", { bubbles: true })));
 
     expect(document.body.querySelector(".gl-corridor-quick-add-sheet")).not.toBeNull();

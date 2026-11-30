@@ -83,6 +83,7 @@ export type RouteCanvasPreset = {
   egressId?: string;
   corridorExitIds?: string[];
   corridorAccountId?: string;
+  addPoolExit?: boolean;
   initialStep?: CanvasStep;
   contextTitle: string;
   contextNote: string;
@@ -413,7 +414,7 @@ export function hasSavedProgress(draft: RouteCanvasDraft): boolean {
   );
 }
 
-function isPlausibleIpLiteral(raw: string): boolean {
+export function isPlausibleIpLiteral(raw: string): boolean {
   const value = raw.trim();
   if (!value) return true;
   if (/\s|[/?#@[\]]/.test(value)) return false;

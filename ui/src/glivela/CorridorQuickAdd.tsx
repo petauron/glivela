@@ -2,11 +2,13 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { ArrowRight, Check, CheckCircle2, RefreshCw, Search, Shuffle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { SelectControl } from "@/components/SelectControl";
 import type { Inventory } from "./control-types";
 import { formatNodeWithFlag, nodeRegionSearchText } from "./control-format";
 import { NodeLabel } from "./NodeLabel";
 import type { DeliveredRouteRef, RecentRouteDelivery } from "./route-delivery";
+import type { RelayHostAddresses } from "./relay-pool-model";
 import {
   createIdleSaveSession,
   type IngressFamilyChoice,
@@ -15,9 +17,14 @@ import {
 } from "./route-canvas-model";
 import {
   createInitialQuickAddDraft,
+  defaultPoolExitAddress,
   evaluateQuickAddEntryCandidates,
   executeCorridorQuickAddSave,
   hasQuickAddSavedProgress,
+  hasExistingCorridorRoute,
+  isValidPoolExitAddress,
+  poolExitAccounts,
+  poolExitEntryIds,
   validateCorridorQuickAddDraft,
   type CorridorQuickAddDraft,
 } from "./corridor-quick-add-model";
@@ -26,6 +33,7 @@ export function CorridorQuickAdd({
   inventory,
   names,
   regions,
+  relayHostAddresses,
   now,
   busy,
   preset,
@@ -41,6 +49,7 @@ export function CorridorQuickAdd({
   inventory: Inventory;
   names: Map<string, string>;
   regions?: Map<string, string>;
+  relayHostAddresses?: ReadonlyMap<string, RelayHostAddresses>;
   now: number;
   busy: boolean;
   preset: RouteCanvasPreset;
@@ -62,6 +71,7 @@ export function CorridorQuickAdd({
   const [draft, setDraft] = useState<CorridorQuickAddDraft>(() => createInitialQuickAddDraft(inventory, preset));
   const [session, setSession] = useState<SaveSessionState>(() => createIdleSaveSession());
   const [search, setSearch] = useState("");
+  const addingExit = draft.exitAddresses !== undefined;
 
   const inventoryRef = useRef(inventory);
   inventoryRef.current = inventory;
@@ -92,10 +102,10 @@ export function CorridorQuickAdd({
 
   // Auto-preselect when a single account arrives after mount (and no writes have begun)
   useEffect(() => {
-    if (!draft.accountId && inventory.accounts.length === 1 && !partialProgress && !isSubmitting) {
+    if (!addingExit && !draft.accountId && inventory.accounts.length === 1 && !partialProgress && !isSubmitting) {
       setDraft((prev) => (prev.accountId ? prev : { ...prev, accountId: inventory.accounts[0].account.id }));
     }
-  }, [draft.accountId, inventory.accounts, isSubmitting, partialProgress]);
+  }, [addingExit, draft.accountId, inventory.accounts, isSubmitting, partialProgress]);
 
   const nodeName = useCallback((id: string) => names.get(id) ?? id, [names]);
   const nodeLabelText = useCallback(
@@ -112,9 +122,25 @@ export function CorridorQuickAdd({
   );
 
   const candidates = useMemo(
-    () => evaluateQuickAddEntryCandidates(inventory, names, draft, now),
-    [draft, inventory, names, now],
+    () => addingExit ? [] : evaluateQuickAddEntryCandidates(inventory, names, draft, now),
+    [addingExit, draft, inventory, names, now],
   );
+  const accountOptions = useMemo(
+    () => addingExit ? poolExitAccounts(inventory, draft.existingPoolId) : inventory.accounts,
+    [addingExit, draft.existingPoolId, inventory],
+  );
+  const exitRuntimes = useMemo(
+    () => new Map(inventory.runtimes.map((runtime) => [runtime.id, runtime])),
+    [inventory.runtimes],
+  );
+  const visibleExitIds = useMemo(() => {
+    if (!addingExit) return [];
+    const query = search.trim().toLowerCase();
+    const selected = new Set(draft.selectedExitIds);
+    return draft.availableExitIds
+      .filter((id) => selected.has(id) || nodeLabelText(id).toLowerCase().includes(query))
+      .sort((a, b) => nodeName(a).localeCompare(nodeName(b)));
+  }, [addingExit, draft.availableExitIds, draft.selectedExitIds, nodeLabelText, nodeName, search]);
 
   const validation = useMemo(
     () => validateCorridorQuickAddDraft(inventory, names, draft, now, busy || isSubmitting),
@@ -186,11 +212,16 @@ export function CorridorQuickAdd({
   };
 
   const toggleExit = (exitId: string) => {
-    if (draft.availableExitIds.length <= 1) return;
+    if (!addingExit && draft.availableExitIds.length <= 1) return;
     updateDraftEditable((prev) => {
       const exists = prev.selectedExitIds.includes(exitId);
+      const exitAddresses = prev.exitAddresses;
+      const runtime = exitRuntimes.get(exitId);
       return {
         ...prev,
+        exitAddresses: exitAddresses && runtime && !exists && !exitAddresses[exitId]
+          ? { ...exitAddresses, [exitId]: defaultPoolExitAddress(inventory, prev, runtime, relayHostAddresses?.get(exitId)) }
+          : exitAddresses,
         selectedExitIds: exists
           ? prev.selectedExitIds.filter((id) => id !== exitId)
           : prev.availableExitIds.filter((id) => id === exitId || prev.selectedExitIds.includes(id)),
@@ -258,9 +289,9 @@ export function CorridorQuickAdd({
     }
   };
 
-  const selectedAccount = inventory.accounts.find((a) => a.account.id === draft.accountId);
+  const selectedAccount = accountOptions.find((a) => a.account.id === draft.accountId);
   const singleMatchingAccount =
-    inventory.accounts.length === 1 && draft.accountId === inventory.accounts[0].account.id;
+    accountOptions.length === 1 && draft.accountId === accountOptions[0].account.id;
   const completedEntryIds = useMemo(() => {
     const done = new Set<string>();
     if (session.phase === "done") {
@@ -337,7 +368,7 @@ export function CorridorQuickAdd({
                 ) : null}
               </div>
             </div>
-            <div className="gl-qa-context-row gl-qa-context-exits">
+            {!addingExit ? <div className="gl-qa-context-row gl-qa-context-exits">
               <span className="gl-qa-context-label">
                 <ArrowRight aria-hidden="true" />
                 目标出口{isMultiExit ? `（${draft.selectedExitIds.length}/${draft.availableExitIds.length}）` : ""}
@@ -375,7 +406,7 @@ export function CorridorQuickAdd({
                   默认全选当前走廊出口，点按可取消不需要的出口；已存在的线路组合会自动跳过。
                 </p>
               ) : null}
-            </div>
+            </div> : null}
           </>
         ) : (
           <div className="gl-qa-context-row">
@@ -400,15 +431,15 @@ export function CorridorQuickAdd({
         )}
 
         {singleMatchingAccount ? (
-          <div className="gl-qa-account-inline" data-account-id={inventory.accounts[0].account.id}>
-            所属账户：{inventory.accounts[0].account.displayName}
+          <div className="gl-qa-account-inline" data-account-id={accountOptions[0].account.id}>
+            所属账户：{accountOptions[0].account.displayName}
           </div>
         ) : null}
       </section>
 
-      {inventory.accounts.length === 0 ? (
+      {accountOptions.length === 0 ? (
         <p role="alert" className="gl-status" data-tone="warning">
-          当前暂无可用账户，请先在「账户」页新增账户。
+          {addingExit ? "此池暂无可复用的现有入口。" : "当前暂无可用账户，请先在「账户」页新增账户。"}
         </p>
       ) : !singleMatchingAccount ? (
         <div className="gl-qa-account-select">
@@ -420,10 +451,17 @@ export function CorridorQuickAdd({
               disabled={draftLocked}
               value={selectedAccount ? draft.accountId : ""}
               onValueChange={(value) => {
-                updateDraftEditable((prev) => ({ ...prev, accountId: value }));
+                const account = accountOptions.find((item) => item.account.id === value);
+                updateDraftEditable((prev) => ({
+                  ...prev,
+                  accountId: value,
+                  selectedEntryIds: addingExit
+                    ? account ? poolExitEntryIds(inventory, prev.existingPoolId, account) : []
+                    : prev.selectedEntryIds,
+                }));
               }}
               placeholder="请选择所属账户…"
-              options={inventory.accounts.map((item) => ({
+              options={accountOptions.map((item) => ({
                 value: item.account.id,
                 label: `${item.account.displayName}（R${item.account.desiredRevision}${item.account.plan.enabled ? "" : " · 已停用"}）`,
               }))}
@@ -435,8 +473,88 @@ export function CorridorQuickAdd({
         </div>
       ) : null}
 
-      {/* Main Entry Node Picker */}
-      <section className="gl-qa-picker" aria-label="选择入口节点">
+      {addingExit ? (
+        <section className="gl-qa-picker" aria-label="选择固定出口">
+          {draft.selectedEntryIds.length > 0 ? (
+            <p className="gl-qa-context-hint">
+              沿用 {draft.selectedEntryIds.length} 个入口 · {draft.selectedEntryIds.map(nodeLabelText).join("、")}
+            </p>
+          ) : null}
+          <div className="gl-qa-picker-title">
+            <h3>选择固定出口</h3>
+            <span className="gl-rc-count-pill">已选 {draft.selectedExitIds.length} 台</span>
+          </div>
+          {draft.availableExitIds.length > 5 ? (
+            <label className="gl-search gl-qa-search">
+              <Search aria-hidden="true" />
+              <input
+                aria-label="搜索固定出口"
+                placeholder="搜索出口名称…"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </label>
+          ) : null}
+          {visibleExitIds.length === 0 ? (
+            <p className="gl-qa-empty">{search.trim() ? "未找到匹配的出口。" : "当前暂无可添加的落地节点。"}</p>
+          ) : null}
+          <ul className="gl-qa-entry-list" aria-label="可添加的固定出口">
+            {visibleExitIds.map((id) => {
+              const checked = draft.selectedExitIds.includes(id);
+              const address = draft.exitAddresses?.[id] ?? "";
+              const alreadyConnected = draft.selectedEntryIds.length > 0 && draft.selectedEntryIds.every((entryId) =>
+                hasExistingCorridorRoute(inventory.routes, draft.accountId, entryId, draft.relayMode, draft.existingPoolId, id, true),
+              );
+              const validAddress = isValidPoolExitAddress(address);
+              const fieldId = `${formId}-landing-${id}`;
+              return (
+                <li key={id}>
+                  <label className="gl-qa-entry-row" data-selected={checked || undefined}>
+                    <input
+                      type="checkbox"
+                      aria-label={`选择出口 ${nodeName(id)}`}
+                      checked={checked}
+                      disabled={draftLocked || !selectedAccount || (!checked && alreadyConnected)}
+                      onChange={() => toggleExit(id)}
+                    />
+                    <span className="gl-qa-entry-main">
+                      <strong><NodeLabel name={nodeName(id)} regionCode={regions?.get(id)} /></strong>
+                      {alreadyConnected ? (
+                        <small className="gl-qa-entry-note">已接入全部入口</small>
+                      ) : !exitRuntimes.get(id)?.runtimeReady ? (
+                        <small className="gl-qa-entry-note">等待节点就绪</small>
+                      ) : null}
+                    </span>
+                  </label>
+                  {checked && !alreadyConnected ? (
+                    <Field className="mt-2">
+                      <FieldLabel htmlFor={fieldId}>落地连接地址</FieldLabel>
+                      <Input
+                        id={fieldId}
+                        aria-label={`${nodeName(id)}的落地连接地址`}
+                        aria-invalid={!validAddress}
+                        aria-describedby={!validAddress ? `${fieldId}-help` : undefined}
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={address}
+                        disabled={draftLocked}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          updateDraftEditable((prev) => ({
+                            ...prev,
+                            exitAddresses: { ...prev.exitAddresses, [id]: value },
+                          }));
+                        }}
+                      />
+                      {!validAddress ? <FieldDescription id={`${fieldId}-help`}>填写这台落地的公网 IPv4 或 IPv6 地址。</FieldDescription> : null}
+                    </Field>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : <section className="gl-qa-picker" aria-label="选择入口节点">
         <header className="gl-qa-picker-head">
           <div className="gl-qa-picker-title">
             <h3>选择入口节点</h3>
@@ -569,10 +687,9 @@ export function CorridorQuickAdd({
             </details>
           )
         ) : null}
-      </section>
+      </section>}
 
-      {/* Collapsed Advanced Options */}
-      <details className="gl-rc-advanced">
+      {!addingExit ? <details className="gl-rc-advanced">
         <summary>
           高级选项（默认：UDP {draft.advanced.udp ? "开启" : "关闭"} · 入口直连
           {draft.advanced.hideNative ? "隐藏" : "保留"}
@@ -644,7 +761,7 @@ export function CorridorQuickAdd({
             </Field>
           ) : null}
         </div>
-      </details>
+      </details> : null}
 
       {/* Deduplication note (when partially skipping existing combinations) */}
       {session.phase === "idle" && validation.skippedExistingCount > 0 && validation.plannedCount > 0 ? (
@@ -842,6 +959,8 @@ export function CorridorQuickAdd({
               >
                 {isSubmitting
                   ? "正在提交…"
+                  : addingExit && draft.selectedExitIds.length === 0
+                    ? "请选择固定出口"
                   : validation.needsEntrySelection
                     ? "请选择入口节点"
                     : validation.plannedCount > 0

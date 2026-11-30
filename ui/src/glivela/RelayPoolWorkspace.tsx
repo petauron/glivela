@@ -8,6 +8,7 @@ import type { SpeedBody, SpeedList } from "./LinkSpeed";
 import { useControlRequest } from "./ControlAccess";
 import { NodeLabel } from "./NodeLabel";
 import { formatNodeWithFlag } from "./control-format";
+import { buildPoolAddExitPreset, poolExitAccounts } from "./corridor-quick-add-model";
 import type {
   Inventory,
   RelayPoolMemberView,
@@ -228,6 +229,9 @@ export function RelayPoolWorkspace({
   const runtimesById = useMemo(() => new Map(inventory.runtimes.map((rt) => [rt.id, rt])), [inventory.runtimes]);
   const nodeName = (id: string) => names.get(id) ?? id;
   const nodeLabelText = (id: string) => formatNodeWithFlag(nodeName(id), regions?.get(id));
+  const openAddPoolExit = onCreateRoute
+    ? (pool: RelayPoolView) => onCreateRoute(buildPoolAddExitPreset(pool))
+    : undefined;
 
   const submitPoolMutation = async (pool: RelayPoolView, nextMembers: RelayPoolMemberView[]) => {
     await save(
@@ -528,6 +532,7 @@ export function RelayPoolWorkspace({
           onAddEntryToCorridor={
             effectiveDisabled || !onCreateRoute ? undefined : (preset) => onCreateRoute(preset)
           }
+          onAddPoolExit={openAddPoolExit}
         />
       ) : null}
 
@@ -602,6 +607,17 @@ export function RelayPoolWorkspace({
                         </p>
                       </div>
                       <div className="gl-pool-card-actions">
+                        {openAddPoolExit ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={manageDisabled || poolExitAccounts(inventory, pool.id).length === 0}
+                            onClick={() => openAddPoolExit(pool)}
+                          >
+                            <Plus aria-hidden="true" />
+                            添加出口
+                          </Button>
+                        ) : null}
                         <Button type="button" variant="outline" disabled={manageDisabled} onClick={() => setPoolEditorTarget({ mode: "edit", id: pool.id })}>
                           <Settings2 />
                           编辑池
