@@ -23,6 +23,14 @@ func reconcileOwnedRouteChecks(nodes map[string]Node, business *businessState, n
 		if node.Desired.Landing == nil || !node.Desired.Landing.HasServerListener() || !runtimeFresh(node, now) || len(node.RouteEntries) == 0 {
 			continue
 		}
+		landingPause, landingPaused := pauses[node.ID]
+		if availabilitySuspended(landingPause, landingPaused, now) {
+			continue
+		}
+		landingBarrier := availabilityBarrier(landingPause)
+		if !landingBarrier.IsZero() && (!node.ReportedAt.After(landingBarrier) || !now.After(landingBarrier)) {
+			continue
+		}
 		snapshot := ""
 		if business != nil && business.material.Ownership != nil {
 			snapshot = business.snapshotID
@@ -42,9 +50,10 @@ func reconcileOwnedRouteChecks(nodes map[string]Node, business *businessState, n
 		complete := true
 		for id, authorized := range node.RouteEntries {
 			pause, paused := pauses[id]
-			if paused && (pause.ResumeAt.IsZero() || now.Before(pause.ResumeAt)) {
+			if availabilitySuspended(pause, paused, now) {
 				continue
 			}
+			entryBarrier := availabilityBarrier(pause)
 			entry, enrolled := nodes[authorized.CertificateID]
 			if !enrolled || entry.ID != id || entry.Desired.EntryNetwork == nil || entry.Desired.EntryNetwork.Source == nil || entry.Desired.EntryNetwork.Source.Address != authorized.Address {
 				complete = false
@@ -67,15 +76,26 @@ func reconcileOwnedRouteChecks(nodes map[string]Node, business *businessState, n
 			old, exists := node.Checks[id]
 			request.AttemptID = old.Request.AttemptID
 			reuse := exists && old.CertificateID == authorized.CertificateID && reflect.DeepEqual(old.Request, request) && !old.IssuedAt.After(now)
-			if paused {
-				reuse = reuse && old.IssuedAt.After(pause.ResumeAt) && old.IssuedAt.After(pause.ChangedAt)
+			if !landingBarrier.IsZero() {
+				reuse = reuse && old.IssuedAt.After(landingBarrier)
 			}
-			// Accepted or failed startup checks remain stable for this exact
-			// configuration. Only a new configuration or explicit retry creates
-			// another attempt, never a wall-clock health renewal.
+			if !entryBarrier.IsZero() {
+				reuse = reuse && old.IssuedAt.After(entryBarrier)
+			}
+			// Accepted startup checks remain stable for this exact
+			// configuration and are never renewed by wall clock. Failed checks
+			// retry with bounded exponential backoff and expired pending checks
+			// reissue once both runtimes and entry peer health are fresh.
+			retries := 0
 			if reuse {
-				checks[id] = old
-				continue
+				if !routeCheckReadyForRetry(old, entry, node, entryBarrier, now) {
+					checks[id] = old
+					continue
+				}
+				retries = min(max(old.Retries, 0)+1, routeCheckMaxBackoffSteps)
+			} else if !entryBarrier.IsZero() && !now.After(entryBarrier) {
+				complete = false
+				break
 			}
 			attempt, err := newRouteAttempt()
 			if err != nil {
@@ -86,7 +106,7 @@ func reconcileOwnedRouteChecks(nodes map[string]Node, business *businessState, n
 				complete = false
 				break
 			}
-			checks[id] = RouteCheck{CertificateID: authorized.CertificateID, Request: request, IssuedAt: now}
+			checks[id] = RouteCheck{CertificateID: authorized.CertificateID, Request: request, IssuedAt: now, Retries: retries}
 		}
 		if !complete {
 			continue
@@ -97,4 +117,35 @@ func reconcileOwnedRouteChecks(nodes map[string]Node, business *businessState, n
 		}
 	}
 	return nil
+}
+
+func availabilityBarrier(a Availability) time.Time {
+	if a.ResumeAt.After(a.ChangedAt) {
+		return a.ResumeAt
+	}
+	return a.ChangedAt
+}
+
+func availabilitySuspended(a Availability, ok bool, now time.Time) bool {
+	return ok && (a.ResumeAt.IsZero() || now.Before(a.ResumeAt))
+}
+
+func routeCheckReadyForRetry(old RouteCheck, entry, landing Node, entryBarrier, now time.Time) bool {
+	if !runtimeFresh(entry, now) || !entryPeerFresh(entry, landing, now) {
+		return false
+	}
+	if !entryBarrier.IsZero() && (!now.After(entryBarrier) || !entry.ReportedAt.After(entryBarrier) || entry.Receipt == nil || entry.Receipt.EntryHealth == nil || !entry.Receipt.EntryHealth.SampledAt.After(entryBarrier)) {
+		return false
+	}
+	if old.Result == nil {
+		return now.Sub(old.IssuedAt) > routeCheckAttemptTTL
+	}
+	if old.Result.Passed {
+		return false
+	}
+	completedAt := old.ReceivedAt
+	if completedAt.IsZero() {
+		completedAt = old.IssuedAt
+	}
+	return !now.Before(completedAt.Add(routeCheckRetryDelay(old.Retries)))
 }
