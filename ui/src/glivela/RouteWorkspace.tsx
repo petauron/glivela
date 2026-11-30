@@ -17,6 +17,7 @@ import {
   summarizePooledRoute,
   type PooledRouteSummary,
 } from "./relay-pool-model";
+import { usePrivacy } from "./PrivacyContext";
 
 const proxyTypeLabels = {
   "two-hop": "双跳代理",
@@ -101,6 +102,7 @@ export function RouteWorkspace({
   onCreateRoute?: () => void;
   onCreateAccount?: () => void;
 }) {
+  const privacy = usePrivacy();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [selected, setSelected] = useState("");
@@ -112,17 +114,17 @@ export function RouteWorkspace({
   const speed = useLinkSpeed(loadSpeeds, active);
   const rows = inventory.routes;
   const poolsById = new Map((inventory.relayPools ?? []).map((p) => [p.id, p]));
-  const nodeName = (id: string) => names.get(id) ?? id;
+  const nodeName = (id: string) => (privacy.masked ? privacy.nodeName(id, names.get(id)) : (names.get(id) ?? id));
   const nodeLabelText = (id: string) => formatNodeWithFlag(nodeName(id), regions?.get(id));
-  const poolName = (id?: string) => (id ? poolsById.get(id)?.name ?? id : "");
-  const groupName = (id: string) => inventory.landingGroups?.find((item) => item.id === id)?.name ?? id;
+  const poolName = (id?: string) => (id ? privacy.poolName(id, poolsById.get(id)?.name ?? id) : "");
+  const groupName = (id: string) => privacy.landingGroupName(id, inventory.landingGroups?.find((item) => item.id === id)?.name ?? id);
   const groupedName = (row: Route, landingId: string) => {
     const binding = row.landingGroup;
     const groupId = landingId === row.ipv4EgressId ? binding?.ipv4GroupId : binding?.primaryGroupId;
     return binding?.active && groupId ? groupName(groupId) : nodeName(landingId);
   };
   const label = (row: Route) => `${nodeName(row.entryId)} → ${groupedName(row, row.egressId)}`;
-  const accountName = (id: string) => accountDisplayLabel(inventory.accounts, id);
+  const accountName = (id: string) => privacy.accountName(id, accountDisplayLabel(inventory.accounts, id));
   const landingIds = (row: Route) => [...new Set([row.egressId, row.ipv4EgressId].filter((id): id is string => !!id))];
   const isThreeHop = (row: Route) => !!row.relayId || !!row.relayPoolId;
   const routeLatency = (row: Route, landingId: string) =>
@@ -176,7 +178,7 @@ export function RouteWorkspace({
   };
 
   const matchesSearch = (row: Route, q: string) =>
-    `${proxyTypeLabel(row)} ${label(row)} ${row.name ?? ""} ${row.id} ${nodeName(row.entryId)} ${nodeRegionSearchText(regions?.get(row.entryId))} ${row.relayId ? `${nodeName(row.relayId)} ${nodeRegionSearchText(regions?.get(row.relayId))}` : ""} ${poolName(row.relayPoolId)} ${poolName(row.pendingRelayPoolId)} ${landingIds(row).map((id) => `${groupedName(row, id)} ${nodeRegionSearchText(regions?.get(id))}`).join(" ")} ${accountName(row.accountId)}`
+    `${proxyTypeLabel(row)} ${label(row)} ${privacy.routeCustomName(row.name)} ${privacy.masked ? "" : row.id} ${nodeName(row.entryId)} ${nodeRegionSearchText(regions?.get(row.entryId))} ${row.relayId ? `${nodeName(row.relayId)} ${nodeRegionSearchText(regions?.get(row.relayId))}` : ""} ${poolName(row.relayPoolId)} ${poolName(row.pendingRelayPoolId)} ${landingIds(row).map((id) => `${groupedName(row, id)} ${nodeRegionSearchText(regions?.get(id))}`).join(" ")} ${accountName(row.accountId)}`
       .toLocaleLowerCase()
       .includes(q.toLocaleLowerCase());
   const matchesFilter = (row: Route, f: string) =>
@@ -235,7 +237,7 @@ export function RouteWorkspace({
           for (const path of currentPooled.paths) {
             if (path.telemetry.state === "unhealthy") {
               causes.push(
-                `经「${nodeName(path.relayNodeId)}」路径探活失败${path.telemetry.lastErrorReason ? `（${path.telemetry.lastErrorReason}）` : ""}。`,
+                `经「${nodeName(path.relayNodeId)}」路径探活失败${path.telemetry.lastErrorReason ? `（${privacy.sanitizeMessage(path.telemetry.lastErrorReason)}）` : ""}。`,
               );
             }
           }
@@ -253,7 +255,7 @@ export function RouteWorkspace({
         }
       }
       if (latency.error) {
-        causes.push(`延迟探活刷新失败：${latency.error}`);
+        causes.push(`延迟探活刷新失败：${privacy.sanitizeMessage(latency.error)}`);
       }
     }
     return causes;
@@ -388,7 +390,7 @@ export function RouteWorkspace({
         {pendingFocus ? (
           <div className="gl-delivery-missing-bar" role="status">
             <span>
-              目标线路（{pendingFocus.label || pendingFocus.routeId}）暂未出现在当前本地清单中；如刚完成保存，可点击刷新状态同步（不会重复写入）。
+              目标线路（{privacy.masked ? (pendingFocus.label ? privacy.sanitizeMessage(pendingFocus.label) : privacy.identifier(pendingFocus.routeId)) : (pendingFocus.label || pendingFocus.routeId)}）暂未出现在当前本地清单中；如刚完成保存，可点击刷新状态同步（不会重复写入）。
             </span>
             <div className="gl-delivery-missing-actions">
               {onRefreshInventory ? (
@@ -413,7 +415,7 @@ export function RouteWorkspace({
         ) : null}
         {latency.error ? (
           <p role="status" className="gl-inline-error">
-            {latency.error}
+            {privacy.sanitizeMessage(latency.error)}
           </p>
         ) : null}
         {[...latency.values.values()].some((value) => value.historyUnavailable) ? (
@@ -423,7 +425,7 @@ export function RouteWorkspace({
         ) : null}
         {speed.connectionError ? (
           <p role="status" className="gl-inline-error">
-            测速结果暂时无法更新：{speed.connectionError}
+            测速结果暂时无法更新：{privacy.sanitizeMessage(speed.connectionError)}
           </p>
         ) : null}
         <div className="gl-table-scroll">
@@ -459,7 +461,7 @@ export function RouteWorkspace({
                           : "",
                       row.pendingLegacyCutover ? `待切池 ${poolName(row.pendingRelayPoolId)}` : "",
                       row.retiringLegacyTransport ? "旧三跳退场中" : "",
-                      row.name ?? "",
+                      privacy.routeCustomName(row.name),
                       row.hideNative ? (row.enabled ? "隐藏单跳 VLESS" : "已设隐藏单跳 VLESS") : "",
                       inventory.accounts.length > 1 ? accountName(row.accountId) : "",
                     ]
@@ -662,8 +664,8 @@ export function RouteWorkspace({
                     : []),
                 { title: "落地", value: groupedName(current, current.egressId), nodeId: current.landingGroup?.active && current.landingGroup.primaryGroupId ? undefined : current.egressId },
                 ...(current.ipv4EgressId ? [{ title: "IPv4 落地", value: groupedName(current, current.ipv4EgressId), nodeId: current.landingGroup?.active && current.landingGroup.ipv4GroupId ? undefined : current.ipv4EgressId }] : []),
-                ...(current.landingAddress && !(current.landingGroup?.active && current.landingGroup.primaryGroupId) ? [{ title: "落地地址", value: `${current.landingAddress}:${current.port || 24000}` }] : []),
-                ...(current.egressIp ? [{ title: "指定出口", value: current.egressIp }] : []),
+                ...(current.landingAddress && !(current.landingGroup?.active && current.landingGroup.primaryGroupId) ? [{ title: "落地地址", value: privacy.addressPort(current.landingAddress, current.port || 24000) }] : []),
+                ...(current.egressIp ? [{ title: "指定出口", value: privacy.ip(current.egressIp) }] : []),
                 ...(current.ingressFamily ? [{ title: "入中转地址族", value: current.ingressFamily.toUpperCase() }] : []),
                 { title: "账户", value: accountName(current.accountId) },
                 {
@@ -732,7 +734,7 @@ export function RouteWorkspace({
           <details className="gl-context-details gl-route-verification">
             <summary>查看验证信息</summary>
             <p>{state(current)}</p>
-            <p className="gl-secondary">线路 ID：{current.id}</p>
+            <p className="gl-secondary">线路 ID：{privacy.identifier(current.id)}</p>
           </details>
 
           {current.landingGroup?.active ? null : currentPooled ? (
@@ -779,7 +781,7 @@ export function RouteWorkspace({
                         </div>
                       </div>
                       {path.telemetry.state === "unhealthy" && path.telemetry.lastErrorReason ? (
-                        <p className="gl-inline-error">最近探活失败原因：{path.telemetry.lastErrorReason}</p>
+                        <p className="gl-inline-error">最近探活失败原因：{privacy.sanitizeMessage(path.telemetry.lastErrorReason)}</p>
                       ) : null}
                       {path.admitted || path.leg1Latency || path.leg2Latency ? (
                         <div className="gl-route-pool-legs">

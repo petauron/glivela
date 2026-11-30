@@ -6,6 +6,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { SelectControl } from "@/components/SelectControl";
 import { useControlRequest } from "./ControlAccess";
 import type { Runtime } from "./control-types";
+import { usePrivacy } from "./PrivacyContext";
 
 type Policy = "auto" | "ipv4_only" | "ipv6_only";
 type EgressView = {
@@ -32,6 +33,7 @@ const egressErrors: Record<string, string> = {
 };
 
 export function NodeEgress({ node, disabled, onSaved }: { node: Runtime; disabled: boolean; onSaved: () => Promise<void> }) {
+  const privacy = usePrivacy();
   const manage = useControlRequest();
   const id = useId();
   const [view, setView] = useState<EgressView>();
@@ -86,11 +88,11 @@ export function NodeEgress({ node, disabled, onSaved }: { node: Runtime; disable
         <FieldDescription id={`${id}-hint`}>为单跳代理选择入口节点向外访问时使用的地址族。客户端连接入口的地址族由入口配置决定。</FieldDescription>
         {Object.values(view.blockedPolicies ?? {}).map(code => <p key={code} className="gl-secondary">{egressErrors[code]}</p>)}
       </Field> : <>
-        <Field data-disabled={locked}><FieldLabel htmlFor={`${id}-address`}>落地绑定出口地址</FieldLabel><Input id={`${id}-address`} aria-describedby={`${id}-address-hint`} required maxLength={45} disabled={locked} value={address} onChange={event => { setAddress(event.target.value); setNotice(""); setError(""); }}/><FieldDescription id={`${id}-address-hint`}>填写本机网卡已分配的 IPv4 或 IPv6 地址；地址族决定落地出口。NAT 主机填写本机绑定地址。</FieldDescription></Field>
-        {view.linkedEntries > 0 ? <Field data-disabled={locked}><FieldLabel htmlFor={`${id}-expected`}>实际公网出口 IP</FieldLabel><Input id={`${id}-expected`} readOnly value={expectedExit}/><FieldDescription>{view.linkedEntries} 个服务端入口已绑定此公网出口。当前仅可调整仍使用相同公网出口的本机绑定地址，不能在此切换地址族或公网 IP；已有线路保持不变。</FieldDescription></Field> : null}
+        <Field data-disabled={locked}><FieldLabel htmlFor={`${id}-address`}>落地绑定出口地址</FieldLabel><Input id={`${id}-address`} type={privacy.masked ? "password" : "text"} aria-describedby={`${id}-address-hint`} required maxLength={45} disabled={locked} value={address} onChange={event => { setAddress(event.target.value); setNotice(""); setError(""); }}/><FieldDescription id={`${id}-address-hint`}>填写本机网卡已分配的 IPv4 或 IPv6 地址；地址族决定落地出口。NAT 主机填写本机绑定地址。</FieldDescription></Field>
+        {view.linkedEntries > 0 ? <Field data-disabled={locked}><FieldLabel htmlFor={`${id}-expected`}>实际公网出口 IP</FieldLabel><Input id={`${id}-expected`} readOnly value={privacy.ip(expectedExit)}/><FieldDescription>{view.linkedEntries} 个服务端入口已绑定此公网出口。当前仅可调整仍使用相同公网出口的本机绑定地址，不能在此切换地址族或公网 IP；已有线路保持不变。</FieldDescription></Field> : null}
       </>}
       {view.readOnlyReason ? <p role="status">{egressErrors[view.readOnlyReason]}</p> : null}
-      <p className="gl-secondary">当前已保存：{entry ? policies.find(option => option.value === view.nativeEgress)?.label : `${view.egressIp?.includes(":") ? "IPv6" : "IPv4"} · ${view.egressIp}`} · 修订 {view.revision} · 本次读取：{ready ? "节点已应用" : "节点尚未确认应用"}</p>
+      <p className="gl-secondary">当前已保存：{entry ? policies.find(option => option.value === view.nativeEgress)?.label : `${view.egressIp?.includes(":") ? "IPv6" : "IPv4"} · ${privacy.ip(view.egressIp)}`} · 修订 {view.revision} · 本次读取：{ready ? "节点已应用" : "节点尚未确认应用"}</p>
       <div><Button type="submit" disabled={locked || !changed || !!reason || !entry && (!address.trim() || view.linkedEntries > 0 && !expectedExit.trim())}>{saving ? "正在保存…" : "保存出口选择"}</Button></div>
     </> : null}
     {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}

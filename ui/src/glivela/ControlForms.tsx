@@ -7,6 +7,7 @@ import { LatencyCell, latencyKey, type RouteLatency } from "./RouteLatency";
 import { NodeLabel } from "./NodeLabel";
 import { formatNodeWithFlag } from "./control-format";
 import type { Inventory, Plan } from "./control-types";
+import { usePrivacy } from "./PrivacyContext";
 import { accountOptionLabel } from "./route-delivery";
 const unlimited: Plan = { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true };
 const PLAN_UNIT = 1073741824n;
@@ -106,14 +107,16 @@ function PlanFields({
   </>;
 }
 export function AvailabilityEditor({ inventory, names, regions, disabled, save, initialNodeID = "", expanded = false }: { expanded?: boolean; initialNodeID?: string; inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean> }) {
+  const privacy = usePrivacy();
   const formID = useId();
   const [id, setID] = useState(initialNodeID);
   const [reason, setReason] = useState("traffic-exhausted");
   const [resumeAt, setResumeAt] = useState("");
   const [error, setError] = useState("");
-  const entries = new Map(inventory.endpoints.filter(e => !e.retired).map(e => [e.entryId, formatNodeWithFlag(names.get(e.entryId) ?? e.entryId, regions?.get(e.entryId))]));
-  for (const n of inventory.runtimes) if (!entries.has(n.id)) entries.set(n.id, formatNodeWithFlag(names.get(n.id) ?? n.id, regions?.get(n.id)));
-  if (inventory.state === "empty") for (const n of inventory.nodes) if (!entries.has(n.id)) entries.set(n.id, formatNodeWithFlag(names.get(n.id) ?? n.name, regions?.get(n.id)));
+  const nodeName = (nodeId: string, fallback?: string) => (privacy.masked ? privacy.nodeName(nodeId, names.get(nodeId) ?? fallback) : (names.get(nodeId) ?? fallback ?? nodeId));
+  const entries = new Map(inventory.endpoints.filter(e => !e.retired).map(e => [e.entryId, formatNodeWithFlag(nodeName(e.entryId), regions?.get(e.entryId))]));
+  for (const n of inventory.runtimes) if (!entries.has(n.id)) entries.set(n.id, formatNodeWithFlag(nodeName(n.id), regions?.get(n.id)));
+  if (inventory.state === "empty") for (const n of inventory.nodes) if (!entries.has(n.id)) entries.set(n.id, formatNodeWithFlag(nodeName(n.id, n.name), regions?.get(n.id)));
   const state = inventory.availability;
   const pause = state?.nodes[id];
   const reset = inventory.endpoints.find(e => e.entryId === id)?.nextResetAt;
@@ -156,6 +159,7 @@ export function PlanEditor({ initial, disabled, onSave, onDirtyChange }: { initi
 }
 
 export function CreateAccount({ inventory, names, regions, disabled, save, onOpenNodes }: { inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean>; onOpenNodes?: () => void }) {
+  const privacy = usePrivacy();
   const id = useRef(crypto.randomUUID());
   const [name, setName] = useState("");
   const [entries, setEntries] = useState<string[]>([]);
@@ -164,6 +168,7 @@ export function CreateAccount({ inventory, names, regions, disabled, save, onOpe
   const [date, setDate] = useState("");
   const [planError, setPlanError] = useState("");
   const activeEndpoints = inventory.endpoints.filter(e => !e.retired);
+  const nodeName = (nodeId: string) => (privacy.masked ? privacy.nodeName(nodeId, names.get(nodeId)) : (names.get(nodeId) ?? nodeId));
   useEffect(() => {
     if (inventory.accounts.some(item => item.account.id === id.current)) {
       id.current = crypto.randomUUID();
@@ -182,7 +187,7 @@ export function CreateAccount({ inventory, names, regions, disabled, save, onOpe
     }
   }}><FieldGroup>
     <Field>
-      <FieldLabel>名称<Input required value={name} disabled={disabled} placeholder="例如：家庭主账户" onChange={event => setName(event.target.value)} /></FieldLabel>
+      <FieldLabel>名称<Input type={privacy.masked ? "password" : "text"} required value={name} disabled={disabled} placeholder="例如：家庭主账户" onChange={event => setName(event.target.value)} /></FieldLabel>
       <FieldDescription>账户名称创建后当前不支持在线修改，请直接填写便于辨识的正式名称。</FieldDescription>
     </Field>
     {activeEndpoints.length === 0 ? (
@@ -209,7 +214,7 @@ export function CreateAccount({ inventory, names, regions, disabled, save, onOpe
                   checked={entries.includes(endpoint.entryId)}
                   onChange={event => setEntries(event.target.checked ? [...entries, endpoint.entryId] : entries.filter(entryId => entryId !== endpoint.entryId))}
                 />
-                <NodeLabel name={names.get(endpoint.entryId) ?? endpoint.entryId} regionCode={regions?.get(endpoint.entryId)} />
+                <NodeLabel name={nodeName(endpoint.entryId)} regionCode={regions?.get(endpoint.entryId)} />
               </FieldLabel>
             </Field>
           ))}
@@ -240,6 +245,9 @@ export function CreateAccount({ inventory, names, regions, disabled, save, onOpe
 }
 
 export function CreateRoute({ inventory, names, regions, disabled, save, latencies, now, latencyFailed, onDirtyChange, onOpenAccounts, onOpenNodes }: { inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean>; latencies: Map<string, RouteLatency>; now: number; latencyFailed: boolean; onDirtyChange?: (dirty: boolean) => void; onOpenAccounts?: () => void; onOpenNodes?: () => void }) {
+  const privacy = usePrivacy();
+  const displayInventory = privacy.displayInventory(inventory);
+  const nodeName = (nodeId: string) => (privacy.masked ? privacy.nodeName(nodeId, names.get(nodeId)) : (names.get(nodeId) ?? nodeId));
   const formID = useId();
   const id = useRef(crypto.randomUUID());
   const [mode, setMode] = useState<"two-hop" | "pooled">("two-hop");
@@ -350,16 +358,16 @@ export function CreateRoute({ inventory, names, regions, disabled, save, latenci
       <button type="button" aria-pressed={mode === "pooled"} onClick={() => { setMode("pooled"); setEgressID(""); }}>三跳代理</button>
     </div>
     <FieldDescription>{mode === "pooled" ? "入口 → 中转池成员 → 出口" : "入口 → 出口"}</FieldDescription>
-    <Field><FieldLabel htmlFor={`${formID}-account`}>账户</FieldLabel><SelectControl id={`${formID}-account`} aria-label="账户" required disabled={disabled || inventory.accounts.length === 0} value={accountID} onValueChange={setAccountID} placeholder="请选择" options={inventory.accounts.map(a => ({ value: a.account.id, label: accountOptionLabel(inventory.accounts, a) }))} /></Field>
+    <Field><FieldLabel htmlFor={`${formID}-account`}>账户</FieldLabel><SelectControl id={`${formID}-account`} aria-label="账户" required disabled={disabled || inventory.accounts.length === 0} value={accountID} onValueChange={setAccountID} placeholder="请选择" options={displayInventory.accounts.map(a => ({ value: a.account.id, label: accountOptionLabel(displayInventory.accounts, a) }))} /></Field>
     <Field>
       <FieldLabel htmlFor={`${formID}-entry`}>入口</FieldLabel>
-      <SelectControl id={`${formID}-entry`} aria-label="入口" required disabled={disabled || entryRuntimes.length === 0} value={entryID} onValueChange={value => { setEntryID(value); setEgressID(""); }} placeholder="请选择" options={entryRuntimes.map(n => ({ value: n.id, label: `${formatNodeWithFlag(names.get(n.id) ?? n.id, regions?.get(n.id))}${account && Array.isArray(account.entryIds) && !account.entryIds.includes(n.id) ? "（该账户未授权）" : ""}${mode === "pooled" && !n.relayPoolCapable ? "（尚未上报中转池能力）" : ""}` }))} />
+      <SelectControl id={`${formID}-entry`} aria-label="入口" required disabled={disabled || entryRuntimes.length === 0} value={entryID} onValueChange={value => { setEntryID(value); setEgressID(""); }} placeholder="请选择" options={entryRuntimes.map(n => ({ value: n.id, label: `${formatNodeWithFlag(nodeName(n.id), regions?.get(n.id))}${account && Array.isArray(account.entryIds) && !account.entryIds.includes(n.id) ? "（该账户未授权）" : ""}${mode === "pooled" && !n.relayPoolCapable ? "（尚未上报中转池能力）" : ""}` }))} />
       {entryUnauthorized ? <p role="alert" className="gl-inline-error">所选账户未授权此入口的基础凭证，无法保存；请切换已授权该入口的账户，或前往「账户与订阅」新建包含该入口的账户。</p> : null}
     </Field>
     {mode === "pooled" ? <>
       <Field>
         <FieldLabel htmlFor={`${formID}-pool`}>中转池</FieldLabel>
-        <SelectControl id={`${formID}-pool`} aria-label="中转池" required disabled={disabled || pools.length === 0} value={relayPoolID} onValueChange={setRelayPoolID} placeholder={pools.length ? "请选择中转池" : "请先在「线路 → 高级管理」创建中转池"} options={pools.map(pool => ({ value: pool.id, label: `${pool.name}（${pool.members.filter(m => !m.drained && !m.nodeSuspended && m.runtimeReady).length}/${pool.members.length} 就绪 · expected=${pool.strategy.expected}）` }))} />
+        <SelectControl id={`${formID}-pool`} aria-label="中转池" required disabled={disabled || pools.length === 0} value={relayPoolID} onValueChange={setRelayPoolID} placeholder={pools.length ? "请选择中转池" : "请先在「线路 → 高级管理」创建中转池"} options={pools.map(pool => ({ value: pool.id, label: `${privacy.poolName(pool.id, pool.name)}（${pool.members.filter(m => !m.drained && !m.nodeSuspended && m.runtimeReady).length}/${pool.members.length} 就绪 · expected=${pool.strategy.expected}）` }))} />
       </Field>
       <Field>
         <FieldLabel htmlFor={`${formID}-pooled-landing`}>固定出口落地</FieldLabel>
@@ -369,37 +377,37 @@ export function CreateRoute({ inventory, names, regions, disabled, save, latenci
           // ChangeRoute applies its authoritative IPv6Only / Transport default.
           setLandingAddress("");
           setExpectedExit("");
-        }} placeholder="请选择已登记落地" options={pooledLandings.map(node => ({ value: node.id, label: `${formatNodeWithFlag(names.get(node.id) ?? node.id, regions?.get(node.id))}${node.egressIp ? ` · 出口 ${node.egressIp}` : ""}${node.occupiedPort24000?.length ? " · 24000 待切窗" : ""}` }))} />
+        }} placeholder="请选择已登记落地" options={pooledLandings.map(node => ({ value: node.id, label: `${formatNodeWithFlag(nodeName(node.id), regions?.get(node.id))}${node.egressIp ? ` · 出口 ${privacy.ip(node.egressIp)}` : ""}${node.occupiedPort24000?.length ? " · 24000 待切窗" : ""}` }))} />
       </Field>
-      <Field><FieldLabel htmlFor={`${formID}-route-name`}>线路备注名（可选）<Input id={`${formID}-route-name`} disabled={disabled} placeholder="例如：日本固定出口（池化）" value={routeName} onChange={event => setRouteName(event.target.value)} /></FieldLabel></Field>
+      <Field><FieldLabel htmlFor={`${formID}-route-name`}>线路备注名（可选）<Input id={`${formID}-route-name`} type={privacy.masked ? "password" : "text"} disabled={disabled} placeholder="例如：日本固定出口（池化）" value={routeName} onChange={event => setRouteName(event.target.value)} /></FieldLabel></Field>
       <Field>
         <FieldLabel htmlFor={`${formID}-landing-address`}>
           落地连接地址（留空使用后端默认地址）
-          <Input id={`${formID}-landing-address`} disabled={disabled} placeholder="留空交给控制面按落地默认传输地址选择" value={landingAddress} onChange={event => setLandingAddress(event.target.value)} />
+          <Input id={`${formID}-landing-address`} type={privacy.masked ? "password" : "text"} disabled={disabled} placeholder="留空交给控制面按落地默认传输地址选择" value={landingAddress} onChange={event => setLandingAddress(event.target.value)} />
         </FieldLabel>
         {selectedLandingRuntime && (selectedLandingRuntime.publicIpv4 || selectedLandingRuntime.publicIpv6) ? (
           <div className="gl-address-hints" role="group" aria-label="落地公网候选地址">
             <Button type="button" variant="outline" disabled={disabled || landingAddress === ""} onClick={() => setLandingAddress("")}>使用后端默认</Button>
             {selectedLandingRuntime.publicIpv4 ? (
-              <Button type="button" variant="outline" disabled={disabled} onClick={() => setLandingAddress(selectedLandingRuntime.publicIpv4!)}>指定 IPv4：{selectedLandingRuntime.publicIpv4}</Button>
+              <Button type="button" variant="outline" disabled={disabled} onClick={() => setLandingAddress(selectedLandingRuntime.publicIpv4!)}>指定 IPv4：{privacy.ip(selectedLandingRuntime.publicIpv4)}</Button>
             ) : null}
             {selectedLandingRuntime.publicIpv6 ? (
-              <Button type="button" variant="outline" disabled={disabled} onClick={() => setLandingAddress(selectedLandingRuntime.publicIpv6!)}>指定 IPv6：{selectedLandingRuntime.publicIpv6}</Button>
+              <Button type="button" variant="outline" disabled={disabled} onClick={() => setLandingAddress(selectedLandingRuntime.publicIpv6!)}>指定 IPv6：{privacy.ip(selectedLandingRuntime.publicIpv6)}</Button>
             ) : null}
           </div>
         ) : null}
         <FieldDescription>双栈落地默认留空时由控制面选择默认传输地址；若中转池仅配置 IPv4 出站，请勿强制指定 IPv6 地址。</FieldDescription>
       </Field>
       <div className="gl-pool-member-ip-grid">
-        <Field><FieldLabel htmlFor={`${formID}-egress-ip`}>指定出口源 IP（可选）<Input id={`${formID}-egress-ip`} disabled={disabled} placeholder="留空沿用落地默认出口" value={egressIp} onChange={event => setEgressIp(event.target.value)} /></FieldLabel></Field>
-        <Field><FieldLabel htmlFor={`${formID}-expected-exit`}>期望出口 IP（可选）<Input id={`${formID}-expected-exit`} disabled={disabled} placeholder={selectedLandingRuntime?.egressIp ? `默认：${selectedLandingRuntime.egressIp}` : "留空沿用落地默认出口"} value={expectedExit} onChange={event => setExpectedExit(event.target.value)} /></FieldLabel></Field>
+        <Field><FieldLabel htmlFor={`${formID}-egress-ip`}>指定出口源 IP（可选）<Input id={`${formID}-egress-ip`} type={privacy.masked ? "password" : "text"} disabled={disabled} placeholder="留空沿用落地默认出口" value={egressIp} onChange={event => setEgressIp(event.target.value)} /></FieldLabel></Field>
+        <Field><FieldLabel htmlFor={`${formID}-expected-exit`}>期望出口 IP（可选）<Input id={`${formID}-expected-exit`} type={privacy.masked ? "password" : "text"} disabled={disabled} placeholder={selectedLandingRuntime?.egressIp ? `默认：${privacy.ip(selectedLandingRuntime.egressIp)}` : "留空沿用落地默认出口"} value={expectedExit} onChange={event => setExpectedExit(event.target.value)} /></FieldLabel></Field>
       </div>
       <Field><FieldLabel htmlFor={`${formID}-ingress-family`}>入口到中转地址族</FieldLabel><SelectControl id={`${formID}-ingress-family`} aria-label="入口到中转地址族" disabled={disabled} value={ingressFamily} onValueChange={setIngressFamily} options={[{ value: "auto", label: "自动（优先兼容的 IPv6 / IPv4）" }, { value: "ipv4", label: "仅 IPv4" }, { value: "ipv6", label: "仅 IPv6" }]} /></Field>
       {entry && !entryCapableForPool ? <p role="alert" className="gl-inline-error">该入口尚未上报中转池渲染能力，暂不可提交三跳代理；请先升级入口并确认回执能力，或切回「双跳代理」。</p> : null}
     </> : <>
       <Field>
         <FieldLabel htmlFor={`${formID}-landing`}>已授权落地</FieldLabel>
-        <SelectControl id={`${formID}-landing`} aria-label="已授权落地" required disabled={disabled || !entryID || twoHopLandings.length === 0} value={egressID} onValueChange={setEgressID} placeholder={entryID && twoHopLandings.length === 0 ? "当前入口暂无已授权落地" : "请选择"} options={twoHopLandings.map(id => ({ value: id, label: `${formatNodeWithFlag(names.get(id) ?? id, regions?.get(id))}${optionLatency(latencies.get(latencyKey(entryID, id)), now, latencyFailed)}` }))} />
+        <SelectControl id={`${formID}-landing`} aria-label="已授权落地" required disabled={disabled || !entryID || twoHopLandings.length === 0} value={egressID} onValueChange={setEgressID} placeholder={entryID && twoHopLandings.length === 0 ? "当前入口暂无已授权落地" : "请选择"} options={twoHopLandings.map(id => ({ value: id, label: `${formatNodeWithFlag(nodeName(id), regions?.get(id))}${optionLatency(latencies.get(latencyKey(entryID, id)), now, latencyFailed)}` }))} />
         {entryID && twoHopLandings.length === 0 ? <p role="alert" className="gl-inline-error">该入口暂未获得任何固定落地的授权；请先在控制端为该入口登记对等落地授权，或切到上方「三跳代理」经中转池连接已登记落地。</p> : null}
       </Field>
       {entryID && egressID ? <div className="text-sm"><span className="text-muted-foreground">落地传输端口 TCP 1080 参考延迟：</span><LatencyCell value={latencies.get(latencyKey(entryID, egressID))} now={now} failed={latencyFailed} /></div> : null}

@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Inventory, LandingGroup, LandingGroupMember, Route } from "./control-types";
 import { accountOptionLabel } from "./route-delivery";
+import { usePrivacy } from "./PrivacyContext";
 
 type Save = (operation: string, body: unknown) => Promise<boolean>;
 type GroupForm = { id: string; revision: string; name: string; members: LandingGroupMember[] };
@@ -13,12 +14,14 @@ export function LandingGroupWorkspace({ inventory, names, disabled, save }: {
   disabled: boolean;
   save: Save;
 }) {
+  const privacy = usePrivacy();
   const [draft, setDraft] = useState<GroupForm | null>(null);
   const [candidate, setCandidate] = useState("");
   const [removeId, setRemoveId] = useState("");
   const [createRoute, setCreateRoute] = useState(false);
   const groups = inventory.landingGroups ?? [];
-  const nodeName = (id: string) => names.get(id) ?? id;
+  const nodeName = (id: string) => (privacy.masked ? privacy.nodeName(id, names.get(id)) : (names.get(id) ?? id));
+  const groupLabel = (group: Pick<LandingGroup, "id" | "name">) => privacy.landingGroupName(group.id, group.name);
   const candidates = inventory.runtimes.filter((runtime) =>
     runtime.role === "landing" && runtime.certificateId &&
     !draft?.members.some((member) => member.nodeId === runtime.id),
@@ -63,8 +66,8 @@ export function LandingGroupWorkspace({ inventory, names, disabled, save }: {
       {createRoute ? <CreateLandingGroupRoute inventory={inventory} names={names} disabled={disabled} save={save} onSaved={() => setCreateRoute(false)} /> : null}
       {draft ? (
         <form className="gl-pool-card gl-landing-group-binding" onSubmit={(event) => void submit(event)}>
-          <label>组名<Input required maxLength={512} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
-          {draft.revision !== "0" ? <small>组 ID　{draft.id}</small> : null}
+          <label>组名<Input type={privacy.masked ? "password" : "text"} required maxLength={512} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
+          {draft.revision !== "0" ? <small>组 ID　{privacy.identifier(draft.id)}</small> : null}
           <p className="gl-context-copy">从上到下按优先级选路。首个可用成员承接新连接。</p>
           <ol className="gl-landing-group-members">
             {draft.members.map((member, index) => (
@@ -98,7 +101,7 @@ export function LandingGroupWorkspace({ inventory, names, disabled, save }: {
           return (
             <article className="gl-pool-card" key={group.id}>
               <header className="gl-pool-card-header">
-                <div><h3>{group.name}</h3><p>{group.availableMemberIds.length}/{group.members.length} 台节点就绪 · {references.length} 条关联线路</p></div>
+                <div><h3>{groupLabel(group)}</h3><p>{group.availableMemberIds.length}/{group.members.length} 台节点就绪 · {references.length} 条关联线路</p></div>
                 <div className="gl-pool-card-actions">
                   <Button type="button" variant="outline" disabled={disabled || draft !== null} onClick={() => edit(group)}>编辑</Button>
                   {removeId === group.id ? (
@@ -136,6 +139,8 @@ function CreateLandingGroupRoute({ inventory, names, disabled, save, onSaved }: 
   save: Save;
   onSaved: () => void;
 }) {
+  const privacy = usePrivacy();
+  const displayInventory = privacy.displayInventory(inventory);
   const [accountId, setAccountId] = useState("");
   const [entryId, setEntryId] = useState("");
   const [primary, setPrimary] = useState("");
@@ -145,6 +150,7 @@ function CreateLandingGroupRoute({ inventory, names, disabled, save, onSaved }: 
   const account = inventory.accounts.find((item) => item.account.id === accountId);
   const entries = inventory.runtimes.filter((node) => node.role === "entry" && node.landingGroupCapable && account?.entryIds?.includes(node.id));
   const groups = inventory.landingGroups ?? [];
+  const nodeName = (nodeId: string) => (privacy.masked ? privacy.nodeName(nodeId, names.get(nodeId)) : (names.get(nodeId) ?? nodeId));
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!account || !entryId || !primary) return;
@@ -162,23 +168,23 @@ function CreateLandingGroupRoute({ inventory, names, disabled, save, onSaved }: 
       <h3>新增组线路</h3>
       <label>账户<select required value={accountId} onChange={(event) => { setAccountId(event.target.value); setEntryId(""); }} disabled={disabled}>
         <option value="">选择账户</option>
-        {inventory.accounts.map((item) => <option key={item.account.id} value={item.account.id}>{accountOptionLabel(inventory.accounts, item)}</option>)}
+        {displayInventory.accounts.map((item) => <option key={item.account.id} value={item.account.id}>{accountOptionLabel(displayInventory.accounts, item)}</option>)}
       </select></label>
       <label>入口<select required value={entryId} onChange={(event) => setEntryId(event.target.value)} disabled={disabled || entries.length === 0}>
         <option value="">选择支持落地组的入口</option>
-        {entries.map((entry) => <option key={entry.id} value={entry.id}>{names.get(entry.id) ?? entry.id}</option>)}
+        {entries.map((entry) => <option key={entry.id} value={entry.id}>{nodeName(entry.id)}</option>)}
       </select></label>
       <label>{ipv4 ? "IPv6 落地组" : "落地组"}<select required value={primary} onChange={(event) => setPrimary(event.target.value)} disabled={disabled}>
         <option value="">选择落地组</option>
-        {groups.filter((group) => group.id !== ipv4).map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+        {groups.filter((group) => group.id !== ipv4).map((group) => <option key={group.id} value={group.id}>{privacy.landingGroupName(group.id, group.name)}</option>)}
       </select></label>
       <label>中转<select value={relay} onChange={(event) => setRelay(event.target.value)} disabled={disabled || !!ipv4}>
         <option value="">双跳代理 · 出口组</option>
-        {(inventory.relayPools ?? []).map((pool) => <option key={pool.id} value={pool.id}>{pool.name}</option>)}
+        {(inventory.relayPools ?? []).map((pool) => <option key={pool.id} value={pool.id}>{privacy.poolName(pool.id, pool.name)}</option>)}
       </select></label>
       <label>IPv4 分流<select value={ipv4} onChange={(event) => setIPv4(event.target.value)} disabled={disabled || !!relay}>
         <option value="">关闭 IPv4 分流</option>
-        {groups.filter((group) => group.id !== primary).map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+        {groups.filter((group) => group.id !== primary).map((group) => <option key={group.id} value={group.id}>{privacy.landingGroupName(group.id, group.name)}</option>)}
       </select></label>
       <div><Button type="submit" disabled={disabled || !account || !entryId || !primary}>保存线路</Button></div>
     </form>
@@ -193,11 +199,13 @@ export function LandingGroupRouteEditor({ route, groups, entryCapable, names, di
   disabled: boolean;
   save: Save;
 }) {
+  const privacy = usePrivacy();
   const labelId = useId();
   const [primary, setPrimary] = useState("");
   const [ipv4, setIPv4] = useState("");
   const binding = route.landingGroup;
-  const groupName = (id: string) => groups.find((group) => group.id === id)?.name ?? id;
+  const groupName = (id: string) => privacy.landingGroupName(id, groups.find((group) => group.id === id)?.name ?? id);
+  const memberName = (id: string) => (privacy.masked ? privacy.nodeName(id, names.get(id)) : (names.get(id) ?? id));
   if (!binding && groups.length === 0) return null;
   const change = (action: "prepare" | "activate" | "cancel") => save("landing-group-routes", {
     action,
@@ -219,7 +227,7 @@ export function LandingGroupRouteEditor({ route, groups, entryCapable, names, di
             { id: binding.ipv4GroupId, ready: binding.ipv4ReadyIds, label: "IPv4" },
           ].map(({ id, ready, label }) => id ? (
             <p key={id}><strong>{label}　{groupName(id)}</strong> · {ready.length} 台路径可用
-              {ready.length > 0 ? ` · ${ready.map((member) => names.get(member) ?? member).join("、")}` : ""}
+              {ready.length > 0 ? ` · ${ready.map((member) => memberName(member)).join("、")}` : ""}
             </p>
           ) : null)}
           {!binding.active ? <div className="gl-pool-card-actions">
@@ -237,13 +245,13 @@ export function LandingGroupRouteEditor({ route, groups, entryCapable, names, di
               <label>{route.ipv4EgressId ? "IPv6 落地" : "落地"}
                 <select value={primary} onChange={(event) => setPrimary(event.target.value)} disabled={disabled}>
                   <option value="">保留固定落地</option>
-                  {groups.filter((group) => group.id !== ipv4).map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+                  {groups.filter((group) => group.id !== ipv4).map((group) => <option key={group.id} value={group.id}>{groupName(group.id)}</option>)}
                 </select>
               </label>
               {route.ipv4EgressId ? <label>IPv4 落地
                 <select value={ipv4} onChange={(event) => setIPv4(event.target.value)} disabled={disabled}>
                   <option value="">保留固定落地</option>
-                  {groups.filter((group) => group.id !== primary).map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+                  {groups.filter((group) => group.id !== primary).map((group) => <option key={group.id} value={group.id}>{groupName(group.id)}</option>)}
                 </select>
               </label> : null}
               <Button type="button" variant="outline" disabled={disabled || !route.enabled || !primary && !ipv4}

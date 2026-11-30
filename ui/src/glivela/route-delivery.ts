@@ -105,10 +105,13 @@ export function deliveredRouteDisplayLabel(
   names: Map<string, string>,
   regions?: Map<string, string>,
 ): string {
+  if (ref.entryId && ref.egressId) {
+    const entry = formatNodeWithFlag(names.get(ref.entryId) ?? ref.entryId, regions?.get(ref.entryId));
+    const egress = formatNodeWithFlag(names.get(ref.egressId) ?? ref.egressId, regions?.get(ref.egressId));
+    return `${entry} → ${egress}`;
+  }
   if (ref.label) return ref.label;
-  const entry = formatNodeWithFlag(names.get(ref.entryId) ?? ref.entryId, regions?.get(ref.entryId));
-  const egress = formatNodeWithFlag(names.get(ref.egressId) ?? ref.egressId, regions?.get(ref.egressId));
-  return `${entry} → ${egress}`;
+  return ref.routeId;
 }
 
 export function evaluateRouteDeliveryStage(
@@ -241,8 +244,10 @@ export function evaluateTrackedRoutesInSubscription(params: {
   orderStatus?: SubscriptionOrderStatus;
   now: number;
   refreshPending?: boolean;
+  maskItemName?: (name: string) => string;
 }): RouteSubscriptionPublishCheck[] {
-  const { inventory, accountId, trackedRoutes, orderStatus, now, refreshPending } = params;
+  const { inventory, accountId, trackedRoutes, orderStatus, now, refreshPending, maskItemName } = params;
+  const displayItemName = (name: string) => (maskItemName ? maskItemName(name) : name);
   const scoped = trackedRoutes.filter((ref) => ref.accountId === accountId);
   return scoped.map((routeRef): RouteSubscriptionPublishCheck => {
     const routeStage = evaluateRouteDeliveryStage(inventory, routeRef, now, refreshPending);
@@ -281,7 +286,7 @@ export function evaluateTrackedRoutesInSubscription(params: {
         routeStage,
         status: "stale-draft",
         summary: matched
-          ? `已保留排序草稿（上次读取曾包含：${matched.name}）；清单尚未重新读取，不能确认当前仍可发布，请先保存顺序或重新读取后再分发。`
+          ? `已保留排序草稿（上次读取曾包含：${displayItemName(matched.name)}）；清单尚未重新读取，不能确认当前仍可发布，请先保存顺序或重新读取后再分发。`
           : "已保留排序草稿；清单尚未重新读取，保存顺序或重新读取后可核对该线路是否已进入订阅。",
         tone: "warning",
       };
@@ -292,7 +297,7 @@ export function evaluateTrackedRoutesInSubscription(params: {
         matchedItem: matched,
         routeStage,
         status: "published",
-        summary: `已进入本账户可发布订阅（订阅内名称：${matched.name}）。`,
+        summary: `已进入本账户可发布订阅（订阅内名称：${displayItemName(matched.name)}）。`,
         tone: "good",
       };
     }

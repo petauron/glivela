@@ -7,6 +7,7 @@ import { SelectControl } from "@/components/SelectControl";
 import type { Inventory } from "./control-types";
 import { describeNonOwnedState, formatNodeWithFlag, nodeRegionSearchText } from "./control-format";
 import { NodeLabel } from "./NodeLabel";
+import { usePrivacy } from "./PrivacyContext";
 import {
   accountDisplayLabel,
   accountOptionLabel,
@@ -72,6 +73,7 @@ export function CorridorQuickAdd({
   onSwitchToFullCanvas?: () => void;
   onClose: () => void;
 }) {
+  const privacy = usePrivacy();
   const formId = useId();
   const [draft, setDraft] = useState<CorridorQuickAddDraft>(() => createInitialQuickAddDraft(inventory, preset));
   const [session, setSession] = useState<SaveSessionState>(() => createIdleSaveSession());
@@ -113,7 +115,12 @@ export function CorridorQuickAdd({
     }
   }, [addingExit, draft.accountId, inventory.accounts, isSubmitting, partialProgress]);
 
-  const nodeName = useCallback((id: string) => names.get(id) ?? id, [names]);
+  const displayInventory = useMemo(() => privacy.displayInventory(inventory), [inventory, privacy]);
+  const displayNames = useMemo(() => privacy.displayNames(names), [names, privacy]);
+  const nodeName = useCallback(
+    (id: string) => displayNames.get(id) ?? (privacy.masked ? privacy.nodeName(id) : id),
+    [displayNames, privacy],
+  );
   const nodeLabelText = useCallback(
     (id: string) => formatNodeWithFlag(nodeName(id), regions?.get(id)),
     [nodeName, regions],
@@ -128,12 +135,16 @@ export function CorridorQuickAdd({
   );
 
   const candidates = useMemo(
-    () => addingExit ? [] : evaluateQuickAddEntryCandidates(inventory, names, draft, now),
-    [addingExit, draft, inventory, names, now],
+    () => addingExit ? [] : evaluateQuickAddEntryCandidates(displayInventory, displayNames, draft, now),
+    [addingExit, displayInventory, displayNames, draft, now],
   );
   const accountOptions = useMemo(
     () => addingExit ? poolExitAccounts(inventory, draft.existingPoolId) : inventory.accounts,
     [addingExit, draft.existingPoolId, inventory],
+  );
+  const displayAccountOptions = useMemo(
+    () => addingExit ? poolExitAccounts(displayInventory, draft.existingPoolId) : displayInventory.accounts,
+    [addingExit, draft.existingPoolId, displayInventory],
   );
   const exitRuntimes = useMemo(
     () => new Map(inventory.runtimes.map((runtime) => [runtime.id, runtime])),
@@ -149,8 +160,8 @@ export function CorridorQuickAdd({
   }, [addingExit, draft.availableExitIds, draft.selectedExitIds, nodeLabelText, nodeName, search]);
 
   const validation = useMemo(
-    () => validateCorridorQuickAddDraft(inventory, names, draft, now, busy || isSubmitting),
-    [busy, draft, inventory, isSubmitting, names, now],
+    () => validateCorridorQuickAddDraft(displayInventory, displayNames, draft, now, busy || isSubmitting),
+    [busy, displayInventory, displayNames, draft, isSubmitting, now],
   );
 
   const eligibleEntries = useMemo(() => candidates.filter((item) => item.eligible), [candidates]);
@@ -161,12 +172,12 @@ export function CorridorQuickAdd({
     return candidates.filter(
       (item) =>
         item.name.toLocaleLowerCase().includes(q) ||
-        item.id.toLocaleLowerCase().includes(q) ||
+        (!privacy.masked && item.id.toLocaleLowerCase().includes(q)) ||
         nodeRegionSearchText(regions?.get(item.id)).toLocaleLowerCase().includes(q) ||
-        item.reasons.some((r) => r.toLocaleLowerCase().includes(q)) ||
-        item.notes.some((n) => n.toLocaleLowerCase().includes(q)),
+        item.reasons.some((r) => privacy.sanitizeMessage(r).toLocaleLowerCase().includes(q)) ||
+        item.notes.some((n) => privacy.sanitizeMessage(n).toLocaleLowerCase().includes(q)),
     );
-  }, [candidates, regions, search]);
+  }, [candidates, privacy, regions, search]);
 
   // Never hide a currently-selected entry so the operator can always uncheck it.
   const visibleSelectable = useMemo(
@@ -384,7 +395,7 @@ export function CorridorQuickAdd({
                 三跳代理
               </span>
               <div className="gl-qa-context-value">
-                <strong>{selectedPool?.name ?? draft.existingPoolId}</strong>
+                <strong>{selectedPool ? privacy.poolName(selectedPool.id, selectedPool.name) : privacy.poolName(draft.existingPoolId)}</strong>
                 <small>入口 → 中转池成员 → 出口</small>
                 {selectedPool ? (
                   <small>
@@ -457,7 +468,7 @@ export function CorridorQuickAdd({
 
         {singleMatchingAccount ? (
           <div className="gl-qa-account-inline" data-account-id={accountOptions[0].account.id}>
-            所属账户：{accountOptionLabel(inventory.accounts, accountOptions[0])}
+            所属账户：{accountOptionLabel(displayInventory.accounts, displayAccountOptions[0])}
           </div>
         ) : null}
       </section>
@@ -486,9 +497,9 @@ export function CorridorQuickAdd({
                 }));
               }}
               placeholder="请选择所属账户…"
-              options={accountOptions.map((item) => ({
+              options={displayAccountOptions.map((item) => ({
                 value: item.account.id,
-                label: accountOptionLabel(inventory.accounts, item),
+                label: accountOptionLabel(displayInventory.accounts, item),
               }))}
             />
             {draft.accountId && !selectedAccount ? (
@@ -556,6 +567,7 @@ export function CorridorQuickAdd({
                       <FieldLabel htmlFor={fieldId}>落地连接地址</FieldLabel>
                       <Input
                         id={fieldId}
+                        type={privacy.masked ? "password" : "text"}
                         aria-label={`${nodeName(id)}的落地连接地址`}
                         aria-invalid={!validAddress}
                         aria-describedby={!validAddress ? `${fieldId}-help` : undefined}
@@ -652,9 +664,9 @@ export function CorridorQuickAdd({
                       {isCompletedEntry ? (
                         <small className="gl-qa-entry-note">本次已添加</small>
                       ) : item.reasons.length > 0 ? (
-                        <small className="gl-qa-entry-reason">{item.reasons.join("；")}</small>
+                        <small className="gl-qa-entry-reason">{item.reasons.map((r) => privacy.sanitizeMessage(r)).join("；")}</small>
                       ) : item.notes.length > 0 ? (
-                        <small className="gl-qa-entry-note">{item.notes.join(" · ")}</small>
+                        <small className="gl-qa-entry-note">{item.notes.map((n) => privacy.sanitizeMessage(n)).join(" · ")}</small>
                       ) : null}
                     </span>
                     {isMultiExit && item.newRouteCount > 0 && !invalidSelected && !isCompletedEntry ? (
@@ -683,7 +695,7 @@ export function CorridorQuickAdd({
                       <NodeLabel name={item.name} regionCode={regions?.get(item.id)} />
                     </span>
                     <small className={item.alreadyCoversAllSelectedExits ? "gl-qa-entry-note" : "gl-qa-entry-reason"}>
-                      {item.reasons.join("；")}
+                      {item.reasons.map((r) => privacy.sanitizeMessage(r)).join("；")}
                     </small>
                   </li>
                 ))}
@@ -704,7 +716,7 @@ export function CorridorQuickAdd({
                       <NodeLabel name={item.name} regionCode={regions?.get(item.id)} />
                     </span>
                     <small className={item.alreadyCoversAllSelectedExits ? "gl-qa-entry-note" : "gl-qa-entry-reason"}>
-                      {item.reasons.join("；")}
+                      {item.reasons.map((r) => privacy.sanitizeMessage(r)).join("；")}
                     </small>
                   </li>
                 ))}
@@ -802,7 +814,7 @@ export function CorridorQuickAdd({
           <h4>{session.phase === "partial" ? "当前清单已变化，重试前需先满足以下条件：" : "暂无法提交："}</h4>
           <ul>
             {validation.blockingErrors.map((msg) => (
-              <li key={msg}>{msg}</li>
+              <li key={msg}>{privacy.sanitizeMessage(msg)}</li>
             ))}
           </ul>
         </div>
@@ -814,7 +826,7 @@ export function CorridorQuickAdd({
           <strong>提示（配置符合条件，但运行态尚需节点同步或恢复）：</strong>
           <ul>
             {validation.runtimeNotices.map((msg) => (
-              <li key={msg}>{msg}</li>
+              <li key={msg}>{privacy.sanitizeMessage(msg)}</li>
             ))}
           </ul>
         </div>
@@ -825,10 +837,10 @@ export function CorridorQuickAdd({
         <div className="gl-rc-progress-panel" role="status" aria-live="polite" data-save-phase={session.phase}>
           <p className="gl-rc-progress-summary">
             {session.phase === "done" ? <CheckCircle2 aria-hidden="true" /> : null}
-            {session.summaryMessage}
+            {privacy.sanitizeMessage(session.summaryMessage)}
           </p>
           {session.reconcileError ? (
-            <p className="gl-inline-error">回读状态失败详情：{session.reconcileError}</p>
+            <p className="gl-inline-error">回读状态失败详情：{privacy.sanitizeMessage(session.reconcileError)}</p>
           ) : null}
 
           {needsExternalAck && session.externalRevisionConflict ? (
@@ -846,7 +858,7 @@ export function CorridorQuickAdd({
                 }
               />
               <span>
-                我已核对账户「{selectedAccount ? accountDisplayLabel(inventory.accounts, selectedAccount.account.id) : draft.accountId}」当前修订 R
+                我已核对账户「{selectedAccount ? accountDisplayLabel(displayInventory.accounts, selectedAccount.account.id) : privacy.accountName(draft.accountId)}」当前修订 R
                 {session.externalRevisionConflict.actualRevision}，确认仅继续提交待保存项（不覆盖他人更改）。
               </span>
             </label>
@@ -883,9 +895,9 @@ export function CorridorQuickAdd({
                         : row.status === "saving"
                           ? "提交中…"
                           : row.status === "reconciled-conflict"
-                            ? `冲突：${row.error ?? ""}`
+                            ? `冲突：${privacy.sanitizeMessage(row.error ?? "")}`
                             : row.status === "failed"
-                              ? `失败：${row.error ?? ""}`
+                              ? `失败：${privacy.sanitizeMessage(row.error ?? "")}`
                               : "待保存"}
                     </span>
                     {session.phase === "done" && row.status === "saved" && onViewSavedRoute && !isSubmitting ? (

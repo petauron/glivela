@@ -4,6 +4,7 @@ import { NodeLabel } from "./NodeLabel";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FieldSet, FieldLegend } from "@/components/ui/field";
 import { SelectControl } from "@/components/SelectControl";
+import { usePrivacy } from "./PrivacyContext";
 
 type Mode = "direct" | "ss2022";
 type Sample = { mbps: number; bytes: number; sentBytes: number; seconds: number; retransmits?: number };
@@ -182,6 +183,7 @@ export function RouteSpeedSummary({ test }: { test?: SpeedTest }) {
 export function LinkSpeed({ entryId, entryName, entryRegionCode, landingId, landingName, landingRegionCode, reason, disabled, control }: {
  entryId: string; entryName: string; entryRegionCode?: string; landingId: string; landingName: string; landingRegionCode?: string; reason?: string; disabled: boolean; control: LinkSpeedControl;
 }) {
+ const privacy = usePrivacy();
  const [direct, setDirect] = useState(true);
  const [ss2022, setSS2022] = useState(true);
  const [selectedId, setSelectedId] = useState<string>();
@@ -215,9 +217,9 @@ export function LinkSpeed({ entryId, entryName, entryRegionCode, landingId, land
    <Button className="gl-wide" type="submit" disabled={disabled || control.submitting || control.busy || !!unavailable || !direct && !ss2022}>{control.submitting ? "正在提交…" : control.busy ? latest && inProgress(latest) ? "测速进行中…" : "其他线路测速中" : "开始测速"}</Button>
   </form>
   <p className="gl-speed-channel">{channelText}</p>
-  {unavailable ? <p className="gl-speed-error">{unavailable}</p> : null}
-  {control.error?.pair === pair ? <p className="gl-speed-error" role="alert">{control.error.message}</p> : null}
-  {control.connectionError ? <p className="gl-speed-error" role="status">{control.connectionError} 已有结果保留。</p> : null}
+  {unavailable ? <p className="gl-speed-error">{privacy.sanitizeMessage(unavailable)}</p> : null}
+  {control.error?.pair === pair ? <p className="gl-speed-error" role="alert">{privacy.sanitizeMessage(control.error.message)}</p> : null}
+  {control.connectionError ? <p className="gl-speed-error" role="status">{privacy.sanitizeMessage(control.connectionError)} 已有结果保留。</p> : null}
   <div className="gl-speed-result-heading"><h4>{historical ? "历史结果" : "实时结果"}</h4>{historical ? <Button type="button" size="sm" variant="ghost" onClick={() => setSelectedId(undefined)}>回到最新</Button> : null}</div>
   {test ? <SpeedWindow key={test.id} test={test}/> : <p className="gl-speed-empty">该配对尚未测速。</p>}
   <div className="gl-speed-history" aria-label={`${landingName}测速历史`}>
@@ -235,6 +237,7 @@ function speedState(test: SpeedTest) {
 }
 
 function SpeedWindow({ test }: { test: SpeedTest }) {
+ const privacy = usePrivacy();
  const [selectedSeries, setSelectedSeries] = useState("");
  const choices = test.modes.flatMap(mode => (["upload", "download"] as const).map(direction => ({ value: `${mode}/${direction}`, label: `${mode === "direct" ? "公网直连" : "SS2022 加密"} · ${direction === "upload" ? "↑ 上行" : "↓ 下行"}` })));
  const running = inProgress(test);
@@ -264,6 +267,6 @@ function SpeedWindow({ test }: { test: SpeedTest }) {
   <p className="gl-speed-window-note">每格约一秒，预热不计入图表。平均为接收端结果；{mode === "ss2022" ? "重传为内层 TCP，不能视为公网丢包率。" : "重传次数不是丢包率。"}</p>
   <p className="gl-speed-window-note">本轮流量：线路 {trafficLabel(test.entryWireBytes)} / 落地 {trafficLabel(test.landingWireBytes)}{trafficPolicy(test.policy)}</p>
   {test.progress?.length ? <details className="gl-context-details gl-speed-phases"><summary>执行进度与清理</summary>{test.progress.map(progress => <p className="gl-speed-progress" key={progress.role}>{phaseLabel[progress.role] ?? progress.role} · {progress.confirmedAt ? "结果已确认" : progress.runningAt ? "执行中" : "已接收"}</p>)}<p className="gl-speed-progress">临时资源清理：{test.cleanupConfirmed ? "已确认" : "尚未确认"}</p></details> : null}
-  {[test.error, measurement?.error, directionError].filter((error, index, all) => !!error && all.indexOf(error) === index).map(error => <p className="gl-speed-error" key={error}>{describe(error!)}</p>)}
+  {[test.error, measurement?.error, directionError].filter((error, index, all) => !!error && all.indexOf(error) === index).map(error => <p className="gl-speed-error" key={error}>{privacy.sanitizeMessage(describe(error!))}</p>)}
  </div>;
 }

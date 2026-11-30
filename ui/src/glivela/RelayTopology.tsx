@@ -25,6 +25,7 @@ import {
 } from "./control-format";
 import type { Inventory, RelayPoolView, Runtime } from "./control-types";
 import { accountDisplayLabel } from "./route-delivery";
+import { usePrivacy } from "./PrivacyContext";
 import { buildCorridorAddEntryPreset, type RouteCanvasPreset } from "./route-canvas-model";
 import { poolExitAccounts } from "./corridor-quick-add-model";
 import {
@@ -155,6 +156,7 @@ function AddNodeToPoolAction({
   disabled: boolean;
   onAdd?: (poolId: string, nodeId: string) => void;
 }) {
+  const privacy = usePrivacy();
   const eligiblePools = useMemo(
     () => pools.filter((pool) => !pool.members.some((member) => member.nodeId === nodeId)),
     [pools, nodeId],
@@ -175,16 +177,17 @@ function AddNodeToPoolAction({
   const blocked = disabled || !onAdd;
   if (eligiblePools.length === 1) {
     const target = eligiblePools[0];
+    const targetName = privacy.poolName(target.id, target.name);
     return (
       <Button
         type="button"
         variant="outline"
         disabled={blocked}
-        title={blocked ? "当前为只读模式，无法加入中转池" : `将「${nodeLabel}」加入「${target.name}」草稿`}
+        title={blocked ? "当前为只读模式，无法加入中转池" : `将「${nodeLabel}」加入「${targetName}」草稿`}
         onClick={() => onAdd?.(target.id, nodeId)}
       >
         <Plus />
-        加入中转池「{target.name}」
+        加入中转池「{targetName}」
       </Button>
     );
   }
@@ -196,7 +199,7 @@ function AddNodeToPoolAction({
         disabled={blocked}
         value={effectivePoolId}
         onValueChange={setSelectedPoolId}
-        options={eligiblePools.map((pool) => ({ value: pool.id, label: pool.name }))}
+        options={eligiblePools.map((pool) => ({ value: pool.id, label: privacy.poolName(pool.id, pool.name) }))}
       />
       <Button
         type="button"
@@ -373,7 +376,10 @@ export function RelayTopology({
   onAddEntryToCorridor?: (preset: RouteCanvasPreset) => void;
   onAddPoolExit?: (pool: RelayPoolView) => void;
 }) {
-  const { inventory, names } = useMemo(() => landingGroupTopology(liveInventory, liveNames), [liveInventory, liveNames]);
+  const privacy = usePrivacy();
+  const displayInventory = useMemo(() => privacy.displayInventory(liveInventory), [liveInventory, privacy]);
+  const displayNames = useMemo(() => privacy.displayNames(liveNames), [liveNames, privacy]);
+  const { inventory, names } = useMemo(() => landingGroupTopology(displayInventory, displayNames), [displayInventory, displayNames]);
   const svgId = useId().replace(/[^A-Za-z0-9_-]/g, "") || "corridor";
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -654,7 +660,9 @@ export function RelayTopology({
   };
 
   // Preserved drag-node-to-pool draft interaction (only active when displayed bound pools exist & write-enabled)
-  const allInventoryPools = inventory.relayPools ?? [];
+  const allInventoryPools = liveInventory.relayPools ?? [];
+  const privacyRef = useRef(privacy);
+  privacyRef.current = privacy;
   const displayedPoolHubs = useMemo(
     () => corridors.map((c) => c.hub).filter((h): h is CorridorHubCard => Boolean(h && h.kind === "pool")),
     [corridors],
@@ -768,7 +776,7 @@ export function RelayTopology({
         return;
       }
       if (livePool.members.some((member) => member.nodeId === current.nodeId)) {
-        setDragFeedback(`「${current.nodeName}」已在「${livePool.name}」中，不可重复添加。`);
+        setDragFeedback(`「${current.nodeName}」已在「${privacyRef.current.poolName(livePool.id, livePool.name)}」中，不可重复添加。`);
         return;
       }
       setDragFeedback("");
@@ -1174,7 +1182,7 @@ export function RelayTopology({
         (r) => (r.activeRelayIds ? r.activeRelayIds.length : r.activeRelays ?? 0) === 0,
       ).length;
       const allBlocked = enabledBound.length > 0 && blockedBoundCount === enabledBound.length;
-      const name = pool.name;
+      const name = privacy.poolName(pool.id, pool.name);
       return {
         heading: `中转池：${name}`,
         badge:
@@ -1218,8 +1226,9 @@ export function RelayTopology({
         (p) => p.poolId === selection.poolId && p.relayNodeId === selection.nodeId,
       );
       const name = nodeTitle(selection.nodeId);
+      const poolLabel = privacy.poolName(pool.id, pool.name);
       return {
-        heading: `池成员：${name}（属于 ${pool.name}）`,
+        heading: `池成员：${name}（属于 ${poolLabel}）`,
         badge: member.drained ? "已排空" : member.nodeSuspended ? "节点暂停" : member.runtimeReady ? "成员就绪" : "成员未就绪",
         badgeTone: (member.drained || member.nodeSuspended ? "warning" : member.runtimeReady ? "good" : "muted") as
           | "good"
@@ -1236,7 +1245,7 @@ export function RelayTopology({
       };
     }
     return null;
-  }, [allInventoryPools, hostIndex, inventory.availability, inventory.routes, inventory.runtimes, nodeTitle, now, selection, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges]);
+  }, [allInventoryPools, hostIndex, inventory.availability, inventory.routes, inventory.runtimes, nodeTitle, now, privacy, selection, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges]);
 
   // Execute Overview -> Topology focus transfer, falling back to topology <h2> if target is missing
   useEffect(() => {
@@ -1263,7 +1272,7 @@ export function RelayTopology({
     }
     if (hovered?.kind === "pool") {
       const pool = allInventoryPools.find((p) => p.id === hovered.id);
-      return `动态中转池「${pool?.name ?? hovered.id}」：点击可查看成员状态与各条完整路径。`;
+      return `动态中转池「${privacy.poolName(hovered.id, pool?.name ?? hovered.id)}」：点击可查看成员状态与各条完整路径。`;
     }
     if (hovered?.kind === "member") {
       return `池成员 ${nodeTitle(hovered.nodeId)}：点击可查看路径状态（实时上下行按整池线路测量，不代表单成员独立流量）。`;
@@ -1285,7 +1294,7 @@ export function RelayTopology({
     if (summary.fixedRelayRouteCount > 0) parts.push(`${summary.fixedRelayRouteCount} 条固定中转`);
     if (summary.pooledRouteCount > 0) parts.push(`${summary.pooledRouteCount} 条三跳代理`);
     return `点击或悬停任意节点即可高亮其完整走向（从哪进 → 经过哪里 → 到哪出）。当前${parts.join("，")}。`;
-  }, [allInventoryPools, filter, focusContent, hovered, nodeTitle, summary]);
+  }, [allInventoryPools, filter, focusContent, hovered, nodeTitle, privacy, summary]);
 
   const trafficPill = useMemo(() => {
     const t = summary.traffic;
@@ -1601,7 +1610,7 @@ export function RelayTopology({
 
         {dragFeedback ? (
           <div className="gl-topo-drag-feedback" role="status" aria-live="polite">
-            <span>{dragFeedback}</span>
+            <span>{privacy.sanitizeMessage(dragFeedback)}</span>
             <button
               type="button"
               className="gl-icon-button"
@@ -2849,7 +2858,7 @@ export function RelayTopology({
                         <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={nodeRegion(edge.entryId)} /></strong> →{" "}
                         <strong><NodeLabel name={nodeName(edge.landingId)} regionCode={nodeRegion(edge.landingId)} /></strong>
                         {edge.isIpv4Split ? "（IPv4 分流）" : ""}
-                        {inventory.accounts.length > 1 ? ` · ${accountName(edge.route.accountId)} · #${edge.route.id}` : ""}
+                        {inventory.accounts.length > 1 ? ` · ${accountName(edge.route.accountId)} · #${privacy.identifier(edge.route.id)}` : ""}
                       </span>
                       <span className="gl-corridor-focus-meta">
                         {rate ? (
@@ -2889,7 +2898,7 @@ export function RelayTopology({
                         <strong><NodeLabel name={nodeName(item.landingId)} regionCode={nodeRegion(item.landingId)} /></strong>
                         {item.isIpv4Split ? "（IPv4 分流）" : ""}
                         {item.routeCount > 1 ? ` · 共用探测（${item.routeCount} 条线路）` : ""}
-                        {showAddr ? ` · ${item.latency.address}` : ""}
+                        {showAddr ? ` · ${privacy.ip(item.latency.address)}` : ""}
                       </span>
                       <LatencyCell value={item.latency} now={now} failed={latencyFailed} />
                     </li>
@@ -2930,7 +2939,7 @@ export function RelayTopology({
                         <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={nodeRegion(edge.entryId)} /></strong> →{" "}
                         <NodeLabel name={nodeName(edge.relayNodeId)} regionCode={nodeRegion(edge.relayNodeId)} /> →{" "}
                         <strong><NodeLabel name={nodeName(edge.landingId)} regionCode={nodeRegion(edge.landingId)} /></strong>
-                        {inventory.accounts.length > 1 ? ` · ${accountName(edge.route.accountId)} · #${edge.route.id}` : ""}
+                        {inventory.accounts.length > 1 ? ` · ${accountName(edge.route.accountId)} · #${privacy.identifier(edge.route.id)}` : ""}
                       </span>
                       <span className="gl-corridor-focus-meta">
                         {rate ? (
@@ -2958,7 +2967,7 @@ export function RelayTopology({
                     <span>
                       <strong><NodeLabel name={nodeName(item.entryId)} regionCode={nodeRegion(item.entryId)} /></strong> →{" "}
                       <strong><NodeLabel name={nodeName(item.egressId)} regionCode={nodeRegion(item.egressId)} /></strong>
-                      {inventory.accounts.length > 1 ? ` · #${item.routeId}` : ""}
+                      {inventory.accounts.length > 1 ? ` · #${privacy.identifier(item.routeId)}` : ""}
                     </span>
                     <span className="gl-corridor-rate-tag" data-state={item.badge.state}>
                       {item.badge.text}
@@ -3019,7 +3028,7 @@ export function RelayTopology({
                         <strong><NodeLabel name={nodeName(item.fromId)} regionCode={nodeRegion(item.fromId)} /></strong> →{" "}
                         <strong><NodeLabel name={nodeName(item.toId)} regionCode={nodeRegion(item.toId)} /></strong>
                         {item.routeCount > 1 ? ` · 共用探测（${item.routeCount} 条线路）` : ""}
-                        {showAddr ? ` · ${item.latency.address}` : ""}
+                        {showAddr ? ` · ${privacy.ip(item.latency.address)}` : ""}
                       </span>
                       <LatencyCell value={item.latency} now={now} failed={latencyFailed} title={legTitle} />
                     </li>

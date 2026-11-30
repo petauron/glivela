@@ -43,6 +43,7 @@ import { RouteWorkspace } from "./RouteWorkspace";
 import { LandingGroupWorkspace, landingGroupTopology } from "./LandingGroups";
 import type { RouteCanvasPreset } from "./route-canvas-model";
 import { accountDisplayLabel } from "./route-delivery";
+import { usePrivacy } from "./PrivacyContext";
 
 export type RouteWorkspaceView = "overview" | "list" | "topology" | "manage";
 type SubTab = "pools" | "landings" | "observatory" | "cutover";
@@ -115,6 +116,7 @@ export function RelayPoolWorkspace({
   onCreateTwoHop?: () => void;
   onCreateAccount?: () => void;
 }) {
+  const privacy = usePrivacy();
   const manage = useControlRequest();
   const [uncontrolledView, setUncontrolledView] = useState<RouteWorkspaceView>(defaultView);
   const view: RouteWorkspaceView = controlledView ?? uncontrolledView;
@@ -166,7 +168,9 @@ export function RelayPoolWorkspace({
     [routeTrafficTracker, inventory.routes, latency.now],
   );
   const [topologyFocus, setTopologyFocus] = useState<{ seq: number; selection: TopologySelection } | undefined>(undefined);
-  const groupedOverview = useMemo(() => landingGroupTopology(inventory, names), [inventory, names]);
+  const displayInventory = useMemo(() => privacy.displayInventory(inventory), [inventory, privacy]);
+  const displayNames = useMemo(() => privacy.displayNames(names), [names, privacy]);
+  const groupedOverview = useMemo(() => landingGroupTopology(displayInventory, displayNames), [displayInventory, displayNames]);
   const [subTab, setSubTab] = useState<SubTab>("pools");
   const manageTabRefs = useRef<Record<SubTab, HTMLButtonElement | null>>({
     pools: null,
@@ -243,8 +247,10 @@ export function RelayPoolWorkspace({
     [inventory.routes],
   );
   const runtimesById = useMemo(() => new Map(inventory.runtimes.map((rt) => [rt.id, rt])), [inventory.runtimes]);
-  const nodeName = (id: string) => names.get(id) ?? id;
+  const nodeName = (id: string) => (privacy.masked ? privacy.nodeName(id, names.get(id)) : (names.get(id) ?? id));
   const nodeLabelText = (id: string) => formatNodeWithFlag(nodeName(id), regions?.get(id));
+  const poolDisplayName = (pool: Pick<RelayPoolView, "id" | "name">) => privacy.poolName(pool.id, pool.name);
+  const accountLabelFor = (id: string) => privacy.accountName(id, accountDisplayLabel(inventory.accounts, id));
   const openAddPoolExit = onCreateRoute
     ? (pool: RelayPoolView) => onCreateRoute(buildPoolAddExitPreset(pool))
     : undefined;
@@ -498,10 +504,10 @@ export function RelayPoolWorkspace({
           <ul className="gl-overview-route-list" aria-label="已配置的单跳代理">
             {nativeEntries.map(([entryId, accountIds]) => (
               <li className="gl-overview-route-row" key={entryId}>
-                <strong><NodeLabel name={names.get(entryId) ?? entryId} regionCode={regions?.get(entryId)} /></strong>
+                <strong><NodeLabel name={nodeName(entryId)} regionCode={regions?.get(entryId)} /></strong>
                 <div className="gl-native-entry-accounts">
                   {accountIds.map((accountId) => {
-                    const label = accountDisplayLabel(inventory.accounts, accountId);
+                    const label = accountLabelFor(accountId);
                     return onOpenAccountSubscription ? (
                       <Button
                         key={accountId}
@@ -655,7 +661,7 @@ export function RelayPoolWorkspace({
                     <header className="gl-pool-card-header">
                       <div>
                         <h3>
-                          {pool.name} <small>（{pool.id} · rev {pool.revision}）</small>
+                          {poolDisplayName(pool)} <small>（{privacy.identifier(pool.id)} · rev {pool.revision}）</small>
                         </h3>
                         <p className="gl-context-copy">
                           策略 leastLoad：期望并发 {pool.strategy.expected} · 最大 RTT {pool.strategy.maxRttMs}ms · 容差{" "}
@@ -679,7 +685,7 @@ export function RelayPoolWorkspace({
                           编辑池
                         </Button>
                         {confirmDeletePool === pool.id ? (
-                          <div className="gl-inline-confirm" role="group" aria-label={`确认删除中转池 ${pool.name}`}>
+                          <div className="gl-inline-confirm" role="group" aria-label={`确认删除中转池 ${poolDisplayName(pool)}`}>
                             <Button type="button" variant="outline" disabled={manageDisabled} onClick={() => setConfirmDeletePool("")}>
                               取消
                             </Button>
@@ -737,8 +743,8 @@ export function RelayPoolWorkspace({
                                 <div className="gl-pool-member-info">
                                   <strong><NodeLabel name={nodeName(member.nodeId)} regionCode={regions?.get(member.nodeId)} /></strong>
                                   <small>
-                                    入站 {[member.ingressIpv4, member.ingressIpv6].filter(Boolean).join(" / ") || "—"} · 出站{" "}
-                                    {[member.egressIpv4, member.egressIpv6].filter(Boolean).join(" / ") || "—"}
+                                    入站 {[member.ingressIpv4, member.ingressIpv6].filter(Boolean).map((v) => privacy.ip(v)).join(" / ") || "—"} · 出站{" "}
+                                    {[member.egressIpv4, member.egressIpv6].filter(Boolean).map((v) => privacy.ip(v)).join(" / ") || "—"}
                                   </small>
                                   <div className="gl-pool-member-badges">
                                     <span className="gl-status" data-tone={member.drained ? "warning" : "good"}>
@@ -755,7 +761,7 @@ export function RelayPoolWorkspace({
                                   </div>
                                   {member.drained ? (
                                     <small>
-                                      排空说明：{member.drainReason || "未填写原因"}
+                                      排空说明：{member.drainReason ? privacy.text(member.drainReason) : "未填写原因"}
                                       {member.drainResumeAt && !isZeroTimestamp(member.drainResumeAt)
                                         ? ` · 计划恢复 ${new Date(member.drainResumeAt).toLocaleString()}`
                                         : " · 手动恢复"}
@@ -767,7 +773,7 @@ export function RelayPoolWorkspace({
                                     type="button"
                                     variant="outline"
                                     disabled={manageDisabled || index === 0}
-                                    aria-label={`上移 ${pool.name} 成员 ${nodeName(member.nodeId)}`}
+                                    aria-label={`上移 ${poolDisplayName(pool)} 成员 ${nodeName(member.nodeId)}`}
                                     onClick={() => void reorderMember(pool, index, -1)}
                                   >
                                     <ArrowUp />
@@ -776,7 +782,7 @@ export function RelayPoolWorkspace({
                                     type="button"
                                     variant="outline"
                                     disabled={manageDisabled || index === pool.members.length - 1}
-                                    aria-label={`下移 ${pool.name} 成员 ${nodeName(member.nodeId)}`}
+                                    aria-label={`下移 ${poolDisplayName(pool)} 成员 ${nodeName(member.nodeId)}`}
                                     onClick={() => void reorderMember(pool, index, 1)}
                                   >
                                     <ArrowDown />
@@ -849,12 +855,13 @@ export function RelayPoolWorkspace({
                                   }}
                                 >
                                   <p className="gl-context-copy">
-                                    成员排空仅将此节点移出「{pool.name}」候选，不影响该主机作为固定落地的其他线路。
+                                    成员排空仅将此节点移出「{poolDisplayName(pool)}」候选，不影响该主机作为固定落地的其他线路。
                                   </p>
                                   <div className="gl-drain-inline-fields">
                                     <label>
                                       排空原因（可选）
                                       <Input
+                                        type={privacy.masked ? "password" : "text"}
                                         disabled={manageDisabled}
                                         placeholder="例如：路由维护 / 晚高峰绕行"
                                         value={drainReason}
@@ -923,7 +930,7 @@ export function RelayPoolWorkspace({
                     <tr key={entry.id}>
                       <td>
                         <strong><NodeLabel name={nodeName(entry.id)} regionCode={regions?.get(entry.id)} /></strong>
-                        <small className="gl-route-meta">{entry.id}</small>
+                        <small className="gl-route-meta">{privacy.identifier(entry.id)}</small>
                       </td>
                       <td>
                         <span className="gl-status" data-tone={entry.runtimeReady ? "good" : "muted"}>
@@ -932,11 +939,11 @@ export function RelayPoolWorkspace({
                         <small className="gl-route-meta">{entry.relayPoolCapable ? "支持中转池" : "未上报池化能力"}</small>
                       </td>
                       <td>
-                        <div>IPv4: {cfg?.sourceIpv4 || entry.publicIpv4 || "—"}</div>
-                        <small className="gl-route-meta">IPv6: {cfg?.sourceIpv6 || entry.publicIpv6 || "—"}</small>
+                        <div>IPv4: {privacy.ip(cfg?.sourceIpv4 || entry.publicIpv4) || "—"}</div>
+                        <small className="gl-route-meta">IPv6: {privacy.ip(cfg?.sourceIpv6 || entry.publicIpv6) || "—"}</small>
                       </td>
                       <td>
-                        <div>{obs.config.destination}</div>
+                        <div>{privacy.url(obs.config.destination)}</div>
                         <small className="gl-route-meta">
                           间隔 {obs.config.intervalSec}s · 采样 {obs.config.sampling} 次 · 超时 {obs.config.timeoutSec}s
                           {obs.custom ? "（已自定义）" : "（默认）"}
@@ -960,7 +967,7 @@ export function RelayPoolWorkspace({
         <section className="gl-pools-section" aria-label="端口 24000 切窗与旧三跳迁移">
           {inspectError ? (
             <p role="alert" className="gl-inline-error">
-              {inspectError}
+              {privacy.sanitizeMessage(inspectError)}
             </p>
           ) : null}
 
@@ -982,7 +989,7 @@ export function RelayPoolWorkspace({
                   <tbody>
                     {legacyCutoverRoutes.map((route) => {
                       const poolId = route.pendingRelayPoolId || route.relayPoolId || "";
-                      const poolName = pools.find((p) => p.id === poolId)?.name ?? poolId;
+                      const poolName = poolId ? privacy.poolName(poolId, pools.find((p) => p.id === poolId)?.name ?? poolId) : "";
                       return (
                         <tr key={route.id}>
                           <td>
@@ -990,7 +997,7 @@ export function RelayPoolWorkspace({
                               <NodeLabel name={nodeName(route.entryId)} regionCode={regions?.get(route.entryId)} /> →{" "}
                               <NodeLabel name={nodeName(route.egressId)} regionCode={regions?.get(route.egressId)} />
                             </strong>
-                            <small className="gl-route-meta">{route.id}</small>
+                            <small className="gl-route-meta">{privacy.identifier(route.id)}</small>
                           </td>
                           <td>
                             {route.relayId ? <NodeLabel name={nodeName(route.relayId)} regionCode={regions?.get(route.relayId)} /> : "—"} → {poolName || "—"}
@@ -1034,7 +1041,7 @@ export function RelayPoolWorkspace({
                     <header className="gl-pool-card-header">
                       <div>
                         <h3>
-                          <NodeLabel name={nodeName(cutover.targetNodeId)} regionCode={regions?.get(cutover.targetNodeId)} /> · {cutover.address}:{cutover.port}
+                          <NodeLabel name={nodeName(cutover.targetNodeId)} regionCode={regions?.get(cutover.targetNodeId)} /> · {privacy.ip(cutover.address)}:{cutover.port}
                         </h3>
                         <p className="gl-context-copy">
                           阶段：{cutoverPhaseLabel(cutover.phase)} · 目标监听修订 R{cutover.listenerRevision}（
@@ -1088,7 +1095,7 @@ export function RelayPoolWorkspace({
                         <header className="gl-pool-card-header">
                           <div>
                             <h3>
-                              <NodeLabel name={nodeName(rt.id)} regionCode={regions?.get(rt.id)} /> · {address}:24000
+                              <NodeLabel name={nodeName(rt.id)} regionCode={regions?.get(rt.id)} /> · {privacy.ip(address)}:24000
                             </h3>
                             <p className="gl-context-copy">
                               {formatRevisionReceipt(rt.revision, rt.appliedRevision, rt.runtimeReady)} · 单用户端口 24000
@@ -1131,7 +1138,7 @@ export function RelayPoolWorkspace({
                         </header>
                         {!gate.allowed ? <p className="gl-context-copy">{gate.reason}</p> : null}
                         {inspected && plan ? (
-                          <div className="gl-cutover-inspect-box" role="region" aria-label={`端口 24000 切窗影响范围 ${nodeName(rt.id)} ${address}`}>
+                          <div className="gl-cutover-inspect-box" role="region" aria-label={`端口 24000 切窗影响范围 ${nodeName(rt.id)} ${privacy.ip(address)}`}>
                             <p className="gl-context-copy">
                               检查基准：目标修订 R{inspected.inspectedRevision} · 单用户占用：{plan.occupied ? "是" : "否"} · 可迁移消费方{" "}
                               {gate.migratableCount} 项（总关联 {plan.consumers.length} 项）
@@ -1145,8 +1152,8 @@ export function RelayPoolWorkspace({
                                   <li key={`${c.kind}:${c.entryId}:${c.peerKey ?? c.grantId ?? idx}`}>
                                     <strong><NodeLabel name={nodeName(c.entryId)} regionCode={regions?.get(c.entryId)} /></strong> · {cutoverConsumerKindLabel(c.kind)}
                                     {isCutoverConsumerMigratable(c.kind) ? "（随切窗迁移）" : ""}
-                                    {c.source ? ` · 源 ${c.source}` : ""}
-                                    {c.egressIp ? ` · 出口 ${c.egressIp}` : ""}
+                                    {c.source ? ` · 源 ${privacy.ip(c.source)}` : ""}
+                                    {c.egressIp ? ` · 出口 ${privacy.ip(c.egressIp)}` : ""}
                                     {c.udp ? " · UDP" : ""}
                                   </li>
                                 ))}
@@ -1186,8 +1193,8 @@ export function RelayPoolWorkspace({
                 {poolEditorTarget?.mode === "create"
                   ? "新增中转池"
                   : poolEditorTarget?.appendNodeId
-                    ? `加入中转池 · ${editingPool!.name}`
-                    : `编辑中转池 · ${editingPool!.name}`}
+                    ? `加入中转池 · ${poolDisplayName(editingPool!)}`
+                    : `编辑中转池 · ${poolDisplayName(editingPool!)}`}
               </SheetTitle>
               <SheetDescription>保存后提交配置，节点生效以实际回执为准。</SheetDescription>
             </SheetHeader>
