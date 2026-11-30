@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.1](https://github.com/petauron/glivela/compare/v0.7.0...v0.7.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **ui:** clarify relay pool configuration ([#269](https://github.com/petauron/glivela/issues/269)) ([8b1e1b6](https://github.com/petauron/glivela/commit/8b1e1b6981fd3b108e0ecc992c26382f42a2d38e)), closes [#266](https://github.com/petauron/glivela/issues/266)
+* **ui:** trim repetitive Glivela panel copy ([8d436da](https://github.com/petauron/glivela/commit/8d436da1514f07b4e2282cddd07d147fc00df95b))
+
 ## [0.7.0](https://github.com/petauron/glivela/compare/v0.6.0...v0.7.0) (2026-11-29)
 
 
