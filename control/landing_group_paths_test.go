@@ -29,26 +29,53 @@ func TestGroupedPathPlansRespectFamilyPinsAndMemberOrder(t *testing.T) {
 	grant := glivela.RouteGrant{ID: "test-route", EntryID: entry.ID, AccountID: "example", EgressID: "legacy-v6", IPv4EgressID: "legacy-v4"}
 	now := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
 	suspended := func(string) bool { return false }
-	paths4 := groupedPathPlans(byID, material, grant, group.ID, "", true, now, suspended, nil)
+	paths4 := groupedPathPlans(byID, material, grant, groupExit{group.ID, "", glivela.EgressIPv4Only}, now, suspended, nil)
 	if len(paths4) != 2 || paths4[0].landingID != primary.ID || paths4[1].landingID != backup.ID {
 		t.Fatal("IPv4 paths must retain primary and backup order")
 	}
-	paths6 := groupedPathPlans(byID, material, grant, group.ID, "", false, now, suspended, nil)
+	paths6 := groupedPathPlans(byID, material, grant, groupExit{group.ID, "", glivela.EgressIPv6Only}, now, suspended, nil)
 	if len(paths6) != 1 || paths6[0].landingID != ipv6.ID {
 		t.Fatal("IPv6 branch admitted a mismatched exit family")
 	}
-	pinned := groupedPathPlans(byID, material, grant, group.ID, "1.1.1.1", true, now, suspended, nil)
+	pinned := groupedPathPlans(byID, material, grant, groupExit{group.ID, "1.1.1.1", glivela.EgressIPv4Only}, now, suspended, nil)
 	if len(pinned) != 1 || pinned[0].landingID != backup.ID {
 		t.Fatal("explicit public exit was not preserved")
 	}
-	remaining := groupedPathPlans(byID, material, grant, group.ID, "", true, now, func(id string) bool { return id == primary.ID }, nil)
+	remaining := groupedPathPlans(byID, material, grant, groupExit{group.ID, "", glivela.EgressIPv4Only}, now, func(id string) bool { return id == primary.ID }, nil)
 	if len(remaining) != 1 || remaining[0].landingID != backup.ID {
 		t.Fatal("suspended landing remained eligible")
 	}
 	primary.CertificateID = glivela.Identity("different")
 	byID[primary.ID] = primary
-	remaining = groupedPathPlans(byID, material, grant, group.ID, "", true, now, suspended, nil)
+	remaining = groupedPathPlans(byID, material, grant, groupExit{group.ID, "", glivela.EgressIPv4Only}, now, suspended, nil)
 	if len(remaining) != 1 || remaining[0].landingID != backup.ID {
 		t.Fatal("a changed certificate inherited the old member authorization")
+	}
+}
+
+func TestLandingGroupTargetsForNewConnections(t *testing.T) {
+	const id = "group-route"
+	plan := glivela.XrayPlan{Revision: 4, LandingRoutes: []glivela.EntryLandingRoute{{
+		GrantID: id, Active: true,
+		Primary: glivela.EntryLandingLeg{Candidates: []glivela.EntryLandingPath{{LandingID: "primary"}, {LandingID: "backup"}}},
+		IPv4:    glivela.EntryLandingLeg{Candidates: []glivela.EntryLandingPath{{LandingID: "ipv4"}}},
+	}}}
+	primaryLeg, ipv4Leg := glivela.LandingGroupBalancerTag(id, false, 4), glivela.LandingGroupBalancerTag(id, true, 4)
+	primary, backup := glivela.LandingGroupPathTag(id, false, 0), glivela.LandingGroupPathTag(id, false, 1)
+	ipv4 := glivela.LandingGroupPathTag(id, true, 0)
+	samples := map[string]landing.ObservatoryOutboundStatus{primary: {Alive: true, DelayMS: 30}, backup: {Alive: true, DelayMS: 10}, ipv4: {Alive: true}}
+	if got := landingGroupTargets(plan, samples); got[primaryLeg] != primary || got[ipv4Leg] != ipv4 {
+		t.Fatal("a faster backup displaced the preferred healthy member")
+	}
+	delete(samples, primary)
+	if got := landingGroupTargets(plan, samples); got[primaryLeg] != backup || got[ipv4Leg] != ipv4 {
+		t.Fatal("primary failure did not select the healthy backup independently")
+	}
+	if got := landingGroupTargets(plan, nil); got[primaryLeg] != "blocked" || got[ipv4Leg] != "blocked" {
+		t.Fatal("expected a closed route before any path passes a probe")
+	}
+	plan.LandingRoutes[0].Active = false
+	if len(landingGroupTargets(plan, samples)) != 0 {
+		t.Fatal("preparation should leave the live route alone")
 	}
 }

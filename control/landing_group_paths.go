@@ -15,11 +15,24 @@ type groupPathPlan struct {
 	relayEgress, landingCredential, relayCredential        string
 }
 
+type groupExit struct {
+	id, fixedIP string
+	family      glivela.EgressPolicy
+}
+
+func landingGroupExits(g glivela.RouteGrant, binding glivela.LandingGroupBinding) [2]groupExit {
+	primary := groupExit{binding.PrimaryGroupID, binding.PrimaryExitIP, binding.PrimaryFamily}
+	if g.IPv4EgressID != "" {
+		primary.family = glivela.EgressIPv6Only
+	}
+	return [2]groupExit{primary, {binding.IPv4GroupID, binding.IPv4ExitIP, glivela.EgressIPv4Only}}
+}
+
 func groupedPathPlans(byID map[string]Node, m glivela.ImportMaterial, grant glivela.RouteGrant,
-	groupID, fixedIP string, ipv4 bool, now time.Time, suspended func(string) bool,
+	exit groupExit, now time.Time, suspended func(string) bool,
 	cutovers map[string]SocketCutover,
 ) []groupPathPlan {
-	if groupID == "" {
+	if exit.id == "" {
 		return nil
 	}
 	entry := byID[grant.EntryID]
@@ -31,7 +44,7 @@ func groupedPathPlans(byID map[string]Node, m glivela.ImportMaterial, grant gliv
 	pr := m.PooledRoutes[grant.ID]
 	configured := now.IsZero()
 	var plans []groupPathPlan
-	for _, member := range m.LandingGroups[groupID].Members {
+	for _, member := range m.LandingGroups[exit.id].Members {
 		node := byID[member.NodeID]
 		target := node.Desired.Landing
 		if target == nil || node.CertificateID != member.CertificateID || member.NodeID == grant.EntryID ||
@@ -41,15 +54,16 @@ func groupedPathPlans(byID map[string]Node, m glivela.ImportMaterial, grant gliv
 			continue
 		}
 		exitIP := target.EgressIP
-		if fixedIP != "" {
-			exitIP = fixedIP
+		if exit.fixedIP != "" {
+			exitIP = exit.fixedIP
 			// A fixed public exit must be explicitly configured on the member.
 			if target.EgressIP != exitIP {
 				continue
 			}
 		}
-		if grant.IPv4EgressID != "" && ipv4 != glivela.PublicTransportIPv4(exitIP) ||
-			!glivela.PublicTransportIPv4(exitIP) && !glivela.PublicTransportIPv6(exitIP) {
+		if !glivela.PublicTransportIPv4(exitIP) && !glivela.PublicTransportIPv6(exitIP) ||
+			exit.family == glivela.EgressIPv4Only && !glivela.PublicTransportIPv4(exitIP) ||
+			exit.family == glivela.EgressIPv6Only && !glivela.PublicTransportIPv6(exitIP) {
 			continue
 		}
 		path := groupPathPlan{landingID: node.ID, landingCertificate: node.CertificateID, exitIP: exitIP}
@@ -131,12 +145,8 @@ func ensureLandingGroupCredentials(nodes map[string]Node, m *glivela.ImportMater
 			if !ok {
 				continue
 			}
-			for i, group := range []string{binding.PrimaryGroupID, binding.IPv4GroupID} {
-				exitIP := binding.PrimaryExitIP
-				if i == 1 {
-					exitIP = binding.IPv4ExitIP
-				}
-				for _, path := range groupedPathPlans(byID, *m, grant, group, exitIP, i == 1, time.Time{}, func(string) bool { return false }, nil) {
+			for _, exit := range landingGroupExits(grant, binding) {
+				for _, path := range groupedPathPlans(byID, *m, grant, exit, time.Time{}, func(string) bool { return false }, nil) {
 					if _, err := ensureNodeEIHKey(m, byID[path.landingID]); err != nil {
 						return err
 					}

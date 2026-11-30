@@ -172,6 +172,12 @@ func (s *Store) ChangeLandingGroupBinding(ctx context.Context, change LandingGro
 			PrimaryGroupID: change.PrimaryGroupID, IPv4GroupID: change.IPv4GroupID}
 		if binding.PrimaryGroupID != "" {
 			binding.PrimaryExitIP = fixedLandingIP(next, grant, grant.EgressID)
+			for _, peer := range entry.Desired.Entry.Peers {
+				if peer.PeerKey() == grant.PeerKey() {
+					binding.PrimaryFamily = peer.ExitFamily
+					break
+				}
+			}
 			label := s.subscriptionLandingLocked(grant.EgressID)
 			binding.PrimaryRegion, binding.PrimarySuffix = label.RegionCode, label.NameSuffix
 		}
@@ -179,15 +185,8 @@ func (s *Store) ChangeLandingGroupBinding(ctx context.Context, change LandingGro
 			binding.IPv4ExitIP = fixedLandingIP(next, grant, grant.IPv4EgressID)
 			binding.IPv4Region = s.subscriptionLandingLocked(grant.IPv4EgressID).RegionCode
 		}
-		for i, groupID := range []string{binding.PrimaryGroupID, binding.IPv4GroupID} {
-			if groupID == "" {
-				continue
-			}
-			exitIP := binding.PrimaryExitIP
-			if i == 1 {
-				exitIP = binding.IPv4ExitIP
-			}
-			if len(groupedPathPlans(byID, next, grant, groupID, exitIP, i == 1, now, func(id string) bool { return s.suspended(id, now) }, s.socketCutovers)) == 0 {
+		for _, exit := range landingGroupExits(grant, binding) {
+			if exit.id != "" && len(groupedPathPlans(byID, next, grant, exit, now, func(id string) bool { return s.suspended(id, now) }, s.socketCutovers)) == 0 {
 				return errors.New("control: no compatible enrolled path to selected landing group")
 			}
 		}

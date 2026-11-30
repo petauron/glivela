@@ -76,6 +76,7 @@ type nativeObservatoryCache struct {
 	generation  string
 	lastQueryAt time.Time
 	report      *EntryObservatoryReport
+	targets     map[string]string
 	queryFn     func(context.Context, string) (map[string]landing.ObservatoryOutboundStatus, error)
 }
 
@@ -93,6 +94,9 @@ func (d *NativeEntryDriver) observatoryFromProcess(ctx context.Context, desired 
 	}
 	// Record attempt timestamp before querying so continuous API failures also
 	// respect the 15s throttle instead of blocking every health check for 2s.
+	if d.observatory.generation != gen {
+		d.observatory.targets = nil
+	}
 	d.observatory.generation = gen
 	d.observatory.lastQueryAt = now
 	d.observatory.report = nil
@@ -103,8 +107,17 @@ func (d *NativeEntryDriver) observatoryFromProcess(ctx context.Context, desired 
 		query = landing.QueryObservatoryStatus
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	statuses, err := query(queryCtx, fmt.Sprintf("127.0.0.1:%d", glivela.XrayAPIListenPort))
+	address := fmt.Sprintf("127.0.0.1:%d", glivela.XrayAPIListenPort)
+	statuses, err := query(queryCtx, address)
 	cancel()
+	if desired.Entry.HasActiveLandingGroupBalancer() {
+		if err != nil {
+			statuses = nil
+		}
+		if !d.applyLandingGroupSelections(ctx, gen, address, *desired.Entry, statuses) {
+			return nil
+		}
+	}
 	if err != nil {
 		// Telemetry read failure never degrades RuntimeReady or triggers restarts.
 		return nil
@@ -116,6 +129,58 @@ func (d *NativeEntryDriver) observatoryFromProcess(ctx context.Context, desired 
 	}
 	d.observatory.mu.Unlock()
 	return report
+}
+
+func landingGroupTargets(plan glivela.XrayPlan, statuses map[string]landing.ObservatoryOutboundStatus) map[string]string {
+	targets := map[string]string{}
+	for _, route := range plan.LandingRoutes {
+		if !route.Active {
+			continue
+		}
+		for i, leg := range []glivela.EntryLandingLeg{route.Primary, route.IPv4} {
+			if len(leg.Candidates) == 0 {
+				continue
+			}
+			target := "blocked"
+			for idx := range leg.Candidates {
+				tag := glivela.LandingGroupPathTag(route.GrantID, i == 1, idx)
+				if statuses[tag].Alive {
+					target = tag
+					break
+				}
+			}
+			targets[glivela.LandingGroupBalancerTag(route.GrantID, i == 1, plan.Revision)] = target
+		}
+	}
+	return targets
+}
+
+func (d *NativeEntryDriver) applyLandingGroupSelections(ctx context.Context, generation, address string, plan glivela.XrayPlan, statuses map[string]landing.ObservatoryOutboundStatus) bool {
+	targets := landingGroupTargets(plan, statuses)
+	d.observatory.mu.Lock()
+	defer d.observatory.mu.Unlock()
+	if generation != d.observatory.generation {
+		return false
+	}
+	changed := map[string]string{}
+	for balancer, target := range targets {
+		if d.observatory.targets[balancer] != target {
+			changed[balancer] = target
+		}
+	}
+	if len(changed) == 0 {
+		return true
+	}
+	call, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := landing.OverrideBalancerTargets(call, address, changed); err != nil {
+		// An earlier leg may have been updated before the failure. The next
+		// poll must reconcile every leg, including a blocked target.
+		d.observatory.targets = nil
+		return false
+	}
+	d.observatory.targets = targets
+	return true
 }
 
 type observablePath struct {

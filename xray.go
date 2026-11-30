@@ -402,10 +402,10 @@ func renderXrayConfiguration(plan XrayPlan, version uint8) ([]byte, error) {
 			primaryField, primaryTag := "outboundTag", routeOutboundTag(grant.ID)
 			ipv4Field, ipv4Tag := "outboundTag", primaryTag+"-ipv4"
 			if route.Primary.GroupID != "" {
-				primaryField, primaryTag = renderLandingGroupLeg(grant, route.Primary, false, &outbounds, &rules, &balancers, &observedSelectors)
+				primaryField, primaryTag = renderLandingGroupLeg(grant, route.Primary, false, route.Active, plan.Revision, &outbounds, &balancers, &observedSelectors)
 			}
 			if route.IPv4.GroupID != "" {
-				ipv4Field, ipv4Tag = renderLandingGroupLeg(grant, route.IPv4, true, &outbounds, &rules, &balancers, &observedSelectors)
+				ipv4Field, ipv4Tag = renderLandingGroupLeg(grant, route.IPv4, true, route.Active, plan.Revision, &outbounds, &balancers, &observedSelectors)
 			}
 			if route.Active {
 				if grant.IPv4EgressID == "" {
@@ -563,7 +563,12 @@ func renderXrayConfiguration(plan XrayPlan, version uint8) ([]byte, error) {
 	routing := map[string]any{"domainStrategy": "IPIfNonMatch", "rules": rules}
 	if len(balancers) > 0 {
 		routing["balancers"] = balancers
+	}
+	if len(observedSelectors) > 0 {
 		apiServices = []string{"HandlerService", "LoggerService", "ObservatoryService", "StatsService"}
+	}
+	if plan.HasActiveLandingGroupBalancer() {
+		apiServices = append(apiServices, "RoutingService")
 	}
 	config := map[string]any{
 		"log":       logConfig,

@@ -193,8 +193,14 @@ func (s *Store) ChangeRoute(ctx context.Context, change RouteChange) (AccountCha
 				if !entry.LandingGroupCapable || entry.TransportTail != nil {
 					return AccountChangeResult{}, errors.New("control: entry runtime does not support landing groups")
 				}
-				for i, group := range []string{change.PrimaryLandingGroupID, change.IPv4LandingGroupID} {
-					if group != "" && len(groupedPathPlans(byID, next, grant, group, "", i == 1, now,
+				binding := glivela.LandingGroupBinding{
+					Revision: 1, Active: true,
+					PrimaryGroupID: change.PrimaryLandingGroupID,
+					IPv4GroupID:    change.IPv4LandingGroupID,
+					PrimarySuffix:  next.LandingGroups[change.PrimaryLandingGroupID].Name,
+				}
+				for _, exit := range landingGroupExits(grant, binding) {
+					if exit.id != "" && len(groupedPathPlans(byID, next, grant, exit, now,
 						func(id string) bool { return s.suspended(id, now) }, s.socketCutovers)) == 0 {
 						return AccountChangeResult{}, errors.New("control: no compatible enrolled path to selected landing group")
 					}
@@ -203,12 +209,7 @@ func (s *Store) ChangeRoute(ctx context.Context, change RouteChange) (AccountCha
 				if next.LandingGroupBindings == nil {
 					next.LandingGroupBindings = make(map[string]glivela.LandingGroupBinding)
 				}
-				next.LandingGroupBindings[grant.ID] = glivela.LandingGroupBinding{
-					Revision: 1, Active: true,
-					PrimaryGroupID: change.PrimaryLandingGroupID,
-					IPv4GroupID:    change.IPv4LandingGroupID,
-					PrimarySuffix:  next.LandingGroups[change.PrimaryLandingGroupID].Name,
-				}
+				next.LandingGroupBindings[grant.ID] = binding
 			} else if change.RelayPoolID != "" {
 				landingAddr := change.LandingAddress
 				if landingAddr == "" {

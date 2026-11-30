@@ -102,6 +102,7 @@ func verifyStartupSelfIdentity(ctx context.Context, expected landing.PeerIdentit
 
 func (d *NativeEntryDriver) policy(desired Desired) (landing.EntryFirewall, error) {
 	policy := landing.EntryFirewall{PublicSSH: desired.Entry.PublicSSH.Clone(), UID: d.WorkerUID, Revision: desired.Revision}
+	policy.RootOnlyRoutingAPI = desired.Entry.HasActiveLandingGroupBalancer()
 	for _, link := range desired.Entry.ClientLinks {
 		if err := verifyPrivateClientInterface(link.SourceInterface, link.Source); err != nil {
 			return landing.EntryFirewall{}, err

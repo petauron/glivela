@@ -2,6 +2,7 @@ package glivela
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -23,7 +24,11 @@ func TestLandingGroupXrayRouteKeepsFixedPathUntilActivation(t *testing.T) {
 		LandingRoutes: []EntryLandingRoute{group},
 	}
 	type configuration struct {
-		Routing struct {
+		API struct {
+			Services []string `json:"services"`
+		} `json:"api"`
+		Outbounds []map[string]any `json:"outbounds"`
+		Routing   struct {
 			Rules     []map[string]any `json:"rules"`
 			Balancers []map[string]any `json:"balancers"`
 		} `json:"routing"`
@@ -52,7 +57,7 @@ func TestLandingGroupXrayRouteKeepsFixedPathUntilActivation(t *testing.T) {
 
 	t.Run("prepare", func(t *testing.T) {
 		cfg := render(t, plan)
-		if publicTCP(cfg)["outboundTag"] != routeOutboundTag(grant.ID) || len(cfg.Routing.Balancers) != 2 {
+		if publicTCP(cfg)["outboundTag"] != routeOutboundTag(grant.ID) || len(cfg.Routing.Balancers) != 0 || !slices.Contains(cfg.API.Services, "ObservatoryService") {
 			t.Fatal("preparation changed the public route or omitted group probes")
 		}
 	})
@@ -63,23 +68,16 @@ func TestLandingGroupXrayRouteKeepsFixedPathUntilActivation(t *testing.T) {
 		group.Active = true
 		plan.LandingRoutes = []EntryLandingRoute{group}
 		cfg := render(t, plan)
-		primary := LandingGroupPathTag(grant.ID, false, 0)
-		backup := LandingGroupPathTag(grant.ID, false, 1)
-		if publicTCP(cfg)["balancerTag"] != "bal-"+primary || len(cfg.Routing.Balancers) != 2 {
-			t.Fatal("user traffic must prefer the first landing")
+		balancer := LandingGroupBalancerTag(grant.ID, false, plan.Revision)
+		if publicTCP(cfg)["balancerTag"] != balancer || len(cfg.Routing.Balancers) != 1 || !slices.Contains(cfg.API.Services, "RoutingService") {
+			t.Fatal("the user route requires one selection point")
 		}
-		for _, bal := range cfg.Routing.Balancers {
-			switch bal["tag"] {
-			case "bal-" + primary:
-				if bal["fallbackTag"] != "landing-group-hop-"+backup {
-					t.Fatal("primary does not fall back to the backup routing rule")
-				}
-			case "bal-" + backup:
-				if bal["fallbackTag"] != "blocked" {
-					t.Fatal("backup must block traffic if no landing passes probes")
-				}
-			default:
-				t.Fatal("unexpected balancer")
+		if rule := cfg.Routing.Balancers[0]; rule["tag"] != balancer || rule["fallbackTag"] != "blocked" {
+			t.Fatal("the route must block until a healthy target is selected")
+		}
+		for _, outbound := range cfg.Outbounds {
+			if outbound["protocol"] == "loopback" {
+				t.Fatal("loopback would dispatch the routed user through accounting again")
 			}
 		}
 		group.Primary.Candidates = nil

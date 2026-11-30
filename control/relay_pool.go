@@ -427,12 +427,8 @@ func gcUnreferencedRelayPoolCredentials(m *glivela.ImportMaterial, nodes map[str
 		if !grouped {
 			continue
 		}
-		for i, group := range []string{binding.PrimaryGroupID, binding.IPv4GroupID} {
-			exitIP := binding.PrimaryExitIP
-			if i == 1 {
-				exitIP = binding.IPv4ExitIP
-			}
-			for _, path := range groupedPathPlans(byID, *m, g, group, exitIP, i == 1, time.Time{}, func(string) bool { return false }, nil) {
+		for _, exit := range landingGroupExits(g, binding) {
+			for _, path := range groupedPathPlans(byID, *m, g, exit, time.Time{}, func(string) bool { return false }, nil) {
 				usedNodes[path.landingID], usedCreds[path.landingCredential] = true, true
 				if path.relayID != "" {
 					usedNodes[path.relayID], usedCreds[path.relayCredential] = true, true
@@ -643,13 +639,9 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 		if !ok || !grant.Deployable() || isSuspended(grant.EntryID) || !byID[grant.EntryID].LandingGroupCapable {
 			continue
 		}
-		for i, group := range []string{binding.PrimaryGroupID, binding.IPv4GroupID} {
-			exitIP := binding.PrimaryExitIP
-			if i == 1 {
-				exitIP = binding.IPv4ExitIP
-			}
+		for i, exit := range landingGroupExits(grant, binding) {
 			key := groupLeg{id, i == 1}
-			for _, path := range groupedPathPlans(byID, m, grant, group, exitIP, i == 1, now, isSuspended, cutovers) {
+			for _, path := range groupedPathPlans(byID, m, grant, exit, now, isSuspended, cutovers) {
 				secret := m.RelayPoolCredentials[path.landingCredential]
 				targetKey := m.EIHNodeKeys[path.landingID]
 				if secret == "" || targetKey.CertificateID != path.landingCertificate {

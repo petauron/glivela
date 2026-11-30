@@ -66,16 +66,6 @@ func validateEntryLandingRoutes(plan XrayPlan, edges map[string]EntryRelayEdge) 
 	if len(plan.LandingRoutes) > 1024 {
 		return nil, invalid
 	}
-	for _, endpoint := range plan.RealityEndpoints {
-		if strings.HasPrefix(endpoint.InboundTag, "landing-group-hop-") {
-			return nil, invalid
-		}
-	}
-	for _, endpoint := range plan.HysteriaEndpoints {
-		if strings.HasPrefix(endpoint.InboundTag, "landing-group-hop-") {
-			return nil, invalid
-		}
-	}
 	grants := make(map[string]RouteGrant, len(plan.Grants))
 	for _, grant := range plan.Grants {
 		grants[grant.ID] = grant
@@ -135,10 +125,14 @@ func validateEntryLandingRoutes(plan XrayPlan, edges map[string]EntryRelayEdge) 
 	return result, nil
 }
 
-// One health-aware balancer per member implements strict member ordering. A
-// member with several relay paths can use any healthy path to the same exit.
-// Each fallback either enters the next member's private routing rule or blocks.
-func renderLandingGroupLeg(grant RouteGrant, leg EntryLandingLeg, ipv4 bool, outbounds, rules, balancers *[]any, observedSelectors *[]string) (field, tag string) {
+func LandingGroupBalancerTag(grantID string, ipv4 bool, revision uint64) string {
+	return "bal-" + LandingGroupPathTag(grantID, ipv4, 0) + strconv.FormatUint(revision, 10)
+}
+
+// Each active leg has one selector with a blocked startup target. The owned
+// native runner updates its target from Observatory evidence without sending a
+// routed user through another dispatch and mounting the accounting counters twice.
+func renderLandingGroupLeg(grant RouteGrant, leg EntryLandingLeg, ipv4, active bool, revision uint64, outbounds, balancers *[]any, observedSelectors *[]string) (field, tag string) {
 	if len(leg.Candidates) == 0 {
 		return "outboundTag", "blocked"
 	}
@@ -168,32 +162,22 @@ func renderLandingGroupLeg(grant RouteGrant, leg EntryLandingLeg, ipv4 bool, out
 		}
 		*outbounds = append(*outbounds, outbound)
 	}
-	fallback := "blocked"
-	first := ""
-	for end := len(leg.Candidates); end > 0; {
-		start := end - 1
-		for start > 0 && leg.Candidates[start-1].LandingID == leg.Candidates[end-1].LandingID {
-			start--
-		}
-		selectors := make([]string, 0, end-start)
-		for idx := start; idx < end; idx++ {
-			selectors = append(selectors, LandingGroupPathTag(grant.ID, ipv4, idx))
-		}
-		first = "bal-" + selectors[0]
-		*balancers = append(*balancers, map[string]any{
-			"tag": first, "selector": selectors, "fallbackTag": fallback,
-			"strategy": map[string]any{"type": "leastPing"},
-		})
-		if start > 0 {
-			internal := "landing-group-hop-" + selectors[0]
-			*outbounds = append(*outbounds, map[string]any{"tag": internal, "protocol": "loopback", "settings": map[string]any{"inboundTag": internal}})
-			*rules = append(*rules,
-				map[string]any{"type": "field", "inboundTag": []string{internal}, "user": []string{grant.Route.User}, "balancerTag": first},
-				map[string]any{"type": "field", "inboundTag": []string{internal}, "outboundTag": "blocked"},
-			)
-			fallback = internal
-		}
-		end = start
+	if !active {
+		return "outboundTag", "blocked"
 	}
-	return "balancerTag", first
+	balancer := LandingGroupBalancerTag(grant.ID, ipv4, revision)
+	*balancers = append(*balancers, map[string]any{
+		"tag": balancer, "selector": []string{"blocked"},
+		"fallbackTag": "blocked", "strategy": map[string]any{"type": "random"},
+	})
+	return "balancerTag", balancer
+}
+
+func (plan XrayPlan) HasActiveLandingGroupBalancer() bool {
+	for _, route := range plan.LandingRoutes {
+		if route.Active && len(route.Primary.Candidates)+len(route.IPv4.Candidates) > 0 {
+			return true
+		}
+	}
+	return false
 }
