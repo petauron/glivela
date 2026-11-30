@@ -81,6 +81,8 @@ export type RouteCanvasPreset = {
   relayMode: RelayChoiceMode;
   existingPoolId?: string;
   egressId?: string;
+  corridorExitIds?: string[];
+  corridorAccountId?: string;
   initialStep?: CanvasStep;
   contextTitle: string;
   contextNote: string;
@@ -143,7 +145,7 @@ export type RouteCanvasValidation = {
   };
 };
 
-function makeRouteId(): string {
+export function makeRouteId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
@@ -187,16 +189,33 @@ export function buildCorridorAddEntryPreset(
   const { retiredIds } = activeEndpointSet(inventory);
   const pools = inventory.relayPools ?? [];
   const poolsById = new Map(pools.map((p) => [p.id, p]));
+  const liveAccountIds = new Set(inventory.accounts.map((a) => a.account.id));
+  const corridorRouteIds = new Set<string>([
+    ...(corridor.hub?.routeIds ?? []),
+    ...corridor.paths.flatMap((path) => path.routeIds),
+  ]);
+  const corridorAccountIds = [
+    ...new Set(
+      inventory.routes
+        .filter((route) => corridorRouteIds.has(route.id) && liveAccountIds.has(route.accountId))
+        .map((route) => route.accountId),
+    ),
+  ];
+  const corridorAccountId = corridorAccountIds.length === 1 ? corridorAccountIds[0] : undefined;
   const isLiveLanding = (id: string): boolean =>
     Boolean(inventory.runtimes.find((rt) => rt.role === "landing" && rt.id === id && !retiredIds.has(rt.id)));
   const hasUsablePoolMember = (pool: RelayPoolView): boolean =>
     pool.members.some((m) => !m.drained && !retiredIds.has(m.nodeId));
+  const compatibleLandingIds = (exitIds: readonly string[], pool?: RelayPoolView): string[] =>
+    exitIds.filter((candidate) => {
+      if (!isLiveLanding(candidate)) return false;
+      if (pool && pool.members.some((m) => m.nodeId === candidate)) return false;
+      return true;
+    });
   const singleCompatibleLandingId = (exitIds: readonly string[], pool?: RelayPoolView): string => {
     if (exitIds.length !== 1) return "";
-    const candidate = exitIds[0];
-    if (!isLiveLanding(candidate)) return "";
-    if (pool && pool.members.some((m) => m.nodeId === candidate)) return "";
-    return candidate;
+    const compatible = compatibleLandingIds(exitIds, pool);
+    return compatible.length === 1 ? compatible[0] : "";
   };
 
   if (corridor.kind === "direct") {
@@ -208,6 +227,8 @@ export function buildCorridorAddEntryPreset(
       corridorKind: "direct",
       relayMode: "direct",
       egressId: validLandingId || undefined,
+      corridorExitIds: validLandingId ? [validLandingId] : [],
+      corridorAccountId,
       initialStep: "entry-group",
       contextTitle: `添加到直连走廊 · ${landingName}`,
       contextNote: validLandingId
@@ -222,6 +243,7 @@ export function buildCorridorAddEntryPreset(
     const poolName = livePool?.name ?? corridor.hub?.name ?? poolId;
     const exitIds = [...new Set(corridor.exits.map((ex) => ex.landingId))];
     if (livePool) {
+      const validExitIds = compatibleLandingIds(exitIds, livePool);
       const uniqueExitId = singleCompatibleLandingId(exitIds, livePool);
       const uniqueExitName = uniqueExitId ? (names.get(uniqueExitId) ?? uniqueExitId) : "";
       return {
@@ -230,6 +252,8 @@ export function buildCorridorAddEntryPreset(
         relayMode: "existing-pool",
         existingPoolId: livePool.id,
         egressId: uniqueExitId || undefined,
+        corridorExitIds: validExitIds,
+        corridorAccountId,
         initialStep: "entry-group",
         contextTitle: `添加到中转池走廊 · ${poolName}`,
         contextNote: uniqueExitId
@@ -241,6 +265,8 @@ export function buildCorridorAddEntryPreset(
       corridorId: corridor.id,
       corridorKind: "pool",
       relayMode: pools.length > 0 ? "existing-pool" : "new-pool",
+      corridorExitIds: compatibleLandingIds(exitIds),
+      corridorAccountId,
       initialStep: "relay",
       contextTitle: `添加到中转池走廊 · ${poolName}`,
       contextNote: "原中转池已变动，请先重新选择或新建中转池，再选择入口与固定出口。",
@@ -270,6 +296,8 @@ export function buildCorridorAddEntryPreset(
         relayMode: "existing-pool",
         existingPoolId: targetPool.id,
         egressId: uniqueExitId || undefined,
+        corridorExitIds: compatibleLandingIds(exitIds, targetPool),
+        corridorAccountId,
         initialStep: "entry-group",
         contextTitle: `为「${hubName}」中转走廊新增池化入口`,
         contextNote: uniqueExitId
@@ -282,6 +310,8 @@ export function buildCorridorAddEntryPreset(
       corridorId: corridor.id,
       corridorKind: "fixed-relay",
       relayMode: hasOtherUsablePool ? "existing-pool" : "new-pool",
+      corridorExitIds: compatibleLandingIds(exitIds),
+      corridorAccountId,
       initialStep: "relay",
       contextTitle: `为「${hubName}」中转走廊新增池化入口`,
       contextNote: `旧固定单中转不再新建；预置中转池「${targetPool.name}」当前暂无可用未排空成员，请先显式选择可用中转池或新建中转池，再选择入口与固定出口（不会改动现有固定中转线路或池成员）。`,
@@ -293,6 +323,8 @@ export function buildCorridorAddEntryPreset(
     corridorId: corridor.id,
     corridorKind: "fixed-relay",
     relayMode: hasAnyUsablePool ? "existing-pool" : "new-pool",
+    corridorExitIds: compatibleLandingIds(exitIds),
+    corridorAccountId,
     initialStep: "relay",
     contextTitle: `为「${hubName}」中转走廊新增池化入口`,
     contextNote:
@@ -394,7 +426,7 @@ function isPlausibleIpLiteral(raw: string): boolean {
   return octets.every((part) => /^\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255);
 }
 
-function activeEndpointSet(inventory: Inventory): { retiredIds: Set<string>; activeIds: Set<string>; hasEndpoints: boolean } {
+export function activeEndpointSet(inventory: Inventory): { retiredIds: Set<string>; activeIds: Set<string>; hasEndpoints: boolean } {
   const retiredIds = new Set<string>();
   const activeIds = new Set<string>();
   for (const ep of inventory.endpoints) {
@@ -407,7 +439,7 @@ function activeEndpointSet(inventory: Inventory): { retiredIds: Set<string>; act
   return { retiredIds, activeIds, hasEndpoints: inventory.endpoints.length > 0 };
 }
 
-function entryAuthorizedForAccount(account: Account | undefined, entryId: string): boolean {
+export function entryAuthorizedForAccount(account: Account | undefined, entryId: string): boolean {
   if (!account) return false;
   // Backward compatibility: older controllers/fixtures omit entryIds (undefined).
   // When present as an array (even empty []), enforce authoritatively.

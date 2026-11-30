@@ -12,7 +12,7 @@ export type DeliveredRouteRef = {
 
 export type RecentRouteDelivery = {
   seq: number;
-  source: "canvas" | "classic";
+  source: "canvas" | "classic" | "quick-add";
   accountId: string;
   routes: DeliveredRouteRef[];
   partial?: boolean;
