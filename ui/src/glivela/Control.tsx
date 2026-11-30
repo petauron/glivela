@@ -947,9 +947,11 @@ export function GlivelaControl({
                       ? "选择此账户可使用的入口。"
                       : dialog === "route"
                         ? routeDialogMode === "quick-add" && routeCanvasPreset
-                          ? routeCanvasPreset.corridorKind === "pool"
-                            ? "选择要加入的入口节点，复用当前中转池一键补齐目标出口线路。"
-                            : "选择要加入的入口节点，确认后建立直连线路。"
+                          ? routeCanvasPreset.addPoolExit
+                            ? routeCanvasPreset.contextNote
+                            : routeCanvasPreset.corridorKind === "pool"
+                              ? "选择要加入的入口节点，复用当前中转池一键补齐目标出口线路。"
+                              : "选择要加入的入口节点，确认后建立直连线路。"
                           : routeDialogMode === "canvas"
                             ? "请核对入口组、转发方式与固定出口，确认后顺序保存。"
                             : "只选择已登记并授权的传输关系。"
@@ -966,6 +968,7 @@ export function GlivelaControl({
                         inventory={inventory}
                         names={names}
                         regions={regions}
+                        relayHostAddresses={relayHostAddresses}
                         now={latency.now}
                         busy={busy}
                         preset={routeCanvasPreset}
@@ -989,7 +992,7 @@ export function GlivelaControl({
                             saved.routes.map((r) => r.routeId),
                           );
                         }}
-                        onSwitchToFullCanvas={() => {
+                        onSwitchToFullCanvas={routeCanvasPreset.addPoolExit ? undefined : () => {
                           setRouteDialogMode("canvas");
                           setRouteDialogSeq((seq) => seq + 1);
                         }}
