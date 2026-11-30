@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Inventory, LandingGroup, LandingGroupMember, Route } from "./control-types";
@@ -191,13 +191,16 @@ function CreateLandingGroupRoute({ inventory, names, disabled, save, onSaved }: 
   );
 }
 
-export function LandingGroupRouteEditor({ route, groups, entryCapable, names, disabled, save }: {
+export function LandingGroupRouteEditor({ route, groups, entryCapable, names, disabled, save, sectionRef, headingRef, highlighted }: {
   route: Route;
   groups: readonly LandingGroup[];
   entryCapable: boolean;
   names: ReadonlyMap<string, string>;
   disabled: boolean;
   save: Save;
+  sectionRef?: RefObject<HTMLElement | null>;
+  headingRef?: RefObject<HTMLHeadingElement | null>;
+  highlighted?: boolean;
 }) {
   const privacy = usePrivacy();
   const labelId = useId();
@@ -213,14 +216,32 @@ export function LandingGroupRouteEditor({ route, groups, entryCapable, names, di
     expectedRevision: binding?.revision ?? "0",
     ...(action === "prepare" ? { primaryGroupId: primary, ipv4GroupId: ipv4 } : {}),
   });
+  const readyToActivate = Boolean(
+    binding &&
+    !binding.active &&
+    binding.applied &&
+    (!binding.primaryGroupId || binding.primaryReadyIds.length > 0) &&
+    (!binding.ipv4GroupId || binding.ipv4ReadyIds.length > 0),
+  );
 
   return (
-    <section className="gl-landing-group-binding" aria-labelledby={labelId}>
-      <h3 id={labelId}>最终落地</h3>
+    <section
+      ref={sectionRef}
+      className="gl-landing-group-binding gl-route-landing-panel"
+      data-focused={highlighted || undefined}
+      aria-labelledby={labelId}
+    >
+      <h3 id={labelId} ref={headingRef} tabIndex={-1}>最终落地</h3>
       {binding ? (
         <>
           <p role="status" className="gl-context-copy">
-            {binding.active ? (binding.applied ? "落地组已应用" : "切换已提交，等待入口回执") : "已准备落地组，等待路径探测"}
+            {binding.active
+              ? (binding.applied ? "落地组已应用" : "切换已提交，等待入口回执")
+              : readyToActivate
+                ? "所选落地组的路径探测已通过"
+                : binding.applied
+                  ? "已准备落地组，等待路径探测"
+                  : "已准备落地组，等待入口回执"}
           </p>
           {[
             { id: binding.primaryGroupId, ready: binding.primaryReadyIds, label: route.ipv4EgressId ? "IPv6" : "落地组" },
@@ -231,9 +252,7 @@ export function LandingGroupRouteEditor({ route, groups, entryCapable, names, di
             </p>
           ) : null)}
           {!binding.active ? <div className="gl-pool-card-actions">
-            <Button type="button" disabled={disabled || !binding.applied ||
-              !!binding.primaryGroupId && binding.primaryReadyIds.length === 0 ||
-              !!binding.ipv4GroupId && binding.ipv4ReadyIds.length === 0}
+            <Button type="button" disabled={disabled || !readyToActivate}
               onClick={() => void change("activate")}>切换到落地组</Button>
             <Button type="button" variant="outline" disabled={disabled} onClick={() => void change("cancel")}>取消准备</Button>
           </div> : null}
@@ -254,8 +273,11 @@ export function LandingGroupRouteEditor({ route, groups, entryCapable, names, di
                   {groups.filter((group) => group.id !== primary).map((group) => <option key={group.id} value={group.id}>{groupName(group.id)}</option>)}
                 </select>
               </label> : null}
-              <Button type="button" variant="outline" disabled={disabled || !route.enabled || !primary && !ipv4}
-                onClick={() => void change("prepare")}>准备落地组</Button>
+              <div className="gl-pool-card-actions">
+                <Button type="button" variant="outline" disabled={disabled || !route.enabled || (!primary && !ipv4)}
+                  onClick={() => void change("prepare")}>准备落地组</Button>
+              </div>
+              {!route.enabled ? <p className="gl-context-copy">请先启用线路，再准备落地组。</p> : null}
             </>
           ) : <p className="gl-context-copy">入口需要支持落地组的运行版本。</p>}
         </>
