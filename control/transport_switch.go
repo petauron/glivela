@@ -210,6 +210,7 @@ func (s *Store) SwitchPrivateTransport(request TransportSwitch) error {
 		check.IssuedAt = now
 		check.Result = nil
 		check.ReceivedAt = time.Time{}
+		check.Retries = 0
 		landingNode.Checks[id] = check
 	}
 	next[landingKey] = landingNode

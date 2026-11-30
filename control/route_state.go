@@ -14,12 +14,34 @@ import (
 	glivela "github.com/petauron/glivela"
 )
 
+const (
+	routeCheckAttemptTTL      = 5 * time.Minute
+	routeCheckInitialRetry    = 15 * time.Second
+	routeCheckMaxRetryDelay   = 5 * time.Minute
+	routeCheckMaxBackoffSteps = 5
+)
+
+func routeCheckRetryDelay(retries int) time.Duration {
+	if retries <= 0 {
+		return routeCheckInitialRetry
+	}
+	if retries >= routeCheckMaxBackoffSteps {
+		return routeCheckMaxRetryDelay
+	}
+	delay := routeCheckInitialRetry << retries
+	if delay > routeCheckMaxRetryDelay {
+		return routeCheckMaxRetryDelay
+	}
+	return delay
+}
+
 type RouteCheck struct {
 	CertificateID string            `json:"certificateId"`
 	Request       RouteProbe        `json:"request"`
 	IssuedAt      time.Time         `json:"issuedAt"`
 	Result        *RouteProbeResult `json:"result,omitempty"`
 	ReceivedAt    time.Time         `json:"receivedAt,omitempty"`
+	Retries       int               `json:"retries,omitempty"`
 }
 
 func newRouteAttempt() (string, error) {
@@ -95,7 +117,7 @@ func (s *Store) AssignRouteChecks(assignments []RouteCheck) error {
 			return err
 		}
 		p.AttemptID = attempt
-		if !glivela.ValidIdentity(assignment.CertificateID) || p.Validate() != nil || assignment.Result != nil || p.LandingID != request.LandingID || p.SnapshotID != request.SnapshotID || p.Revision != request.Revision || p.ConfigSHA256 != request.ConfigSHA256 {
+		if !glivela.ValidIdentity(assignment.CertificateID) || p.Validate() != nil || assignment.Result != nil || assignment.Retries != 0 || p.LandingID != request.LandingID || p.SnapshotID != request.SnapshotID || p.Revision != request.Revision || p.ConfigSHA256 != request.ConfigSHA256 {
 			return errors.New("control: invalid route inventory")
 		}
 		if _, exists := checks[p.EntryID]; exists {
@@ -182,12 +204,15 @@ func (s *Store) RouteExchange(ctx context.Context, certificate string, report *R
 			if !runtimeFresh(node, now) {
 				return nil, errors.New("control: applied runtime proof lost")
 			}
-			if now.Sub(check.IssuedAt) > 5*time.Minute || report.CheckedAt.Before(check.IssuedAt.Add(-5*time.Second)) || report.CheckedAt.After(now.Add(5*time.Second)) {
+			if now.Sub(check.IssuedAt) > routeCheckAttemptTTL || report.CheckedAt.Before(check.IssuedAt.Add(-5*time.Second)) || report.CheckedAt.After(now.Add(5*time.Second)) {
 				return nil, errors.New("control: route attempt expired")
 			}
 			copyReport := *report
 			check.Result = &copyReport
 			check.ReceivedAt = now
+			if copyReport.Passed {
+				check.Retries = 0
+			}
 			node.Checks = maps.Clone(node.Checks)
 			node.Checks[report.EntryID] = check
 			next := s.copy()
@@ -211,7 +236,7 @@ func (s *Store) RouteExchange(ctx context.Context, certificate string, report *R
 			if s.suspended(check.Request.EntryID, now) {
 				continue
 			}
-			if check.CertificateID == certificate && check.Result == nil && now.Sub(check.IssuedAt) <= 5*time.Minute && routeTargetsLanding(check.Request, node) {
+			if check.CertificateID == certificate && check.Result == nil && now.Sub(check.IssuedAt) <= routeCheckAttemptTTL && routeTargetsLanding(check.Request, node) {
 				pending = append(pending, check.Request)
 			}
 		}

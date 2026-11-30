@@ -185,6 +185,7 @@ func invalidateChangedEntryProofs(nodes map[string]Node, old, current Node, now 
 			check.Request.AttemptID = attempt
 			check.IssuedAt, check.ReceivedAt = now, time.Time{}
 			check.Result = nil
+			check.Retries = 0
 			target.Checks = maps.Clone(target.Checks)
 			target.Checks[current.ID] = check
 			nodes[key] = target

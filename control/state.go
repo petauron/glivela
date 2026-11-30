@@ -198,7 +198,7 @@ func normalizeStoredRouteChecks(node Node) (Node, error) {
 		// execute server probes. Discard only exact, unfinished attempts;
 		// malformed/current mismatches and completed results still fail closed.
 		inactivePending := node.Desired.Landing != nil && !node.Desired.Landing.HasServerListener() && check.Result == nil && routeMatchesLanding(check.Request, node)
-		if entry != check.Request.EntryID || !outdated && !inactivePending && !routeTargetsLanding(check.Request, node) || check.Request.Validate() != nil || !glivela.ValidIdentity(check.CertificateID) || check.IssuedAt.IsZero() || check.Result != nil && validateRouteResult(check.Request, *check.Result) != nil {
+		if entry != check.Request.EntryID || !outdated && !inactivePending && !routeTargetsLanding(check.Request, node) || check.Request.Validate() != nil || !glivela.ValidIdentity(check.CertificateID) || check.IssuedAt.IsZero() || check.Retries < 0 || check.Retries > routeCheckMaxBackoffSteps || check.Result != nil && validateRouteResult(check.Request, *check.Result) != nil {
 			return Node{}, errors.New("control: invalid stored route check")
 		}
 		if len(node.Checks) > 64 || !outdated && (check.Request.Revision != node.Desired.Revision || check.Request.ConfigSHA256 != node.Desired.ConfigSHA256) || (check.Result == nil) != check.ReceivedAt.IsZero() {
@@ -534,7 +534,7 @@ func sameRouteChecks(a, b map[string]RouteCheck) bool {
 	}
 	for k, va := range a {
 		vb, ok := b[k]
-		if !ok || va.CertificateID != vb.CertificateID || !va.IssuedAt.Equal(vb.IssuedAt) || !va.ReceivedAt.Equal(vb.ReceivedAt) || !reflect.DeepEqual(va.Request, vb.Request) {
+		if !ok || va.CertificateID != vb.CertificateID || !va.IssuedAt.Equal(vb.IssuedAt) || !va.ReceivedAt.Equal(vb.ReceivedAt) || va.Retries != vb.Retries || !reflect.DeepEqual(va.Request, vb.Request) {
 			return false
 		}
 		if (va.Result == nil) != (vb.Result == nil) {
