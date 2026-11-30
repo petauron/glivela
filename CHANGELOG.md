@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.0](https://github.com/petauron/glivela/compare/v0.7.2...v0.8.0) (2026-11-30)
+
+
+### Features
+
+* **ui:** streamline corridor add-entry picker ([#281](https://github.com/petauron/glivela/issues/281)) ([89cb68e](https://github.com/petauron/glivela/commit/89cb68e657da5d8df32dd79f60c492bc3f83adad)), closes [#280](https://github.com/petauron/glivela/issues/280)
+
+
+### Bug Fixes
+
+* **control:** allow 5s forward clock skew for node observations ([#277](https://github.com/petauron/glivela/issues/277)) ([3afa056](https://github.com/petauron/glivela/commit/3afa05602625c4ef3ed64a374e881938945dffc8))
+
 ## [0.7.2](https://github.com/petauron/glivela/compare/v0.7.1...v0.7.2) (2026-11-30)
 
 
