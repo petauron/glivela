@@ -506,7 +506,7 @@ export function RouteWorkspace({
                     : []),
                 { title: "落地", value: groupedName(current, current.egressId), nodeId: current.landingGroup?.active && current.landingGroup.primaryGroupId ? undefined : current.egressId },
                 ...(current.ipv4EgressId ? [{ title: "IPv4 落地", value: groupedName(current, current.ipv4EgressId), nodeId: current.landingGroup?.active && current.landingGroup.ipv4GroupId ? undefined : current.ipv4EgressId }] : []),
-                ...(current.landingAddress ? [{ title: "落地地址", value: `${current.landingAddress}:${current.port || 24000}` }] : []),
+                ...(current.landingAddress && !(current.landingGroup?.active && current.landingGroup.primaryGroupId) ? [{ title: "落地地址", value: `${current.landingAddress}:${current.port || 24000}` }] : []),
                 ...(current.egressIp ? [{ title: "指定出口", value: current.egressIp }] : []),
                 ...(current.ingressFamily ? [{ title: "入中转地址族", value: current.ingressFamily.toUpperCase() }] : []),
                 { title: "账户", value: accountName(current.accountId) },

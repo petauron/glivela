@@ -4368,10 +4368,10 @@ export function buildCorridorTopologyLayout(params: {
     width: SVG_WIDTH,
     height: Math.max(180, cursorY),
     summary: {
-      uniqueHostCount: hostGroups.length,
+      uniqueHostCount: physicalHosts.length,
       activeHostCount: physicalHosts.length - idleHosts.length,
       idleHostCount: idleHosts.length,
-      runtimeRoleCount: entryRuntimes.length + landingRuntimes.length,
+      runtimeRoleCount: entryRuntimes.length + landingRuntimes.filter((runtime) => !landingGroups.has(runtime.id)).length,
       entryRoleCount: entryRuntimes.length,
       landingRoleCount: landingRuntimes.length,
       dualRoleHosts,
