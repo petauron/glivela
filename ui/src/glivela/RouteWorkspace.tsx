@@ -914,7 +914,7 @@ export function RouteWorkspace({
             <p className="gl-route-action-impact">
               {current.enabled
                 ? `仅停用账户「${accountName(current.accountId)}」的这条转发线路（${nodeName(current.entryId)} → ${groupedName(current, current.egressId)}${current.ipv4EgressId ? ` + IPv4 ${groupedName(current, current.ipv4EgressId)}` : ""}），并将其移出该账户的新订阅（客户端需刷新订阅），不影响其他账户、其他线路或节点本身。${current.hideNative && !hiddenBySibling(current) ? `同时因本线路停用，入口「${nodeName(current.entryId)}」的单跳 VLESS 节点将恢复出现在该账户订阅中。` : ""}`
-                : `仅重新启用账户「${accountName(current.accountId)}」的这条转发线路；需待节点应用并核验通过后才会重新进入该账户订阅，不影响其他账户或其他线路。${current.hideNative ? `启用后将同时隐藏该账户在入口「${nodeName(current.entryId)}」的单跳 VLESS 节点。` : ""}`}
+                : `重新启用账户「${accountName(current.accountId)}」的这条转发线路。启用后请同步可发布清单，并在客户端刷新订阅后试连。${current.hideNative ? `此线路还配置了隐藏该账户在入口「${nodeName(current.entryId)}」的单跳 VLESS 节点。` : ""}`}
             </p>
             {deleteKey === selected ? (
               <div className="gl-route-delete-confirm" role="group" aria-label="确认删除线路">

@@ -10,7 +10,7 @@ import type { Inventory, Plan } from "./control-types";
 import { accountOptionLabel } from "./route-delivery";
 const unlimited: Plan = { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true };
 const PLAN_UNIT = 1073741824n;
-const MAX_PLAN_BYTES = 18446744073709551615n;
+const MAX_PLAN_BYTES = 9223372036854775807n;
 
 function formatQuotaGiB(totalBytes: string): string {
   const n = BigInt(totalBytes);

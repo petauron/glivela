@@ -326,7 +326,8 @@ export function CorridorQuickAdd({
   const hasUnsavedQuickAddDraft =
     !addingExit &&
     session.phase === "idle" &&
-    (draft.selectedEntryIds.length > 0 ||
+    ((accountOptions.length > 1 && draft.accountId !== preset.corridorAccountId && Boolean(draft.accountId)) ||
+      draft.selectedEntryIds.length > 0 ||
       draft.advanced.udp ||
       draft.advanced.hideNative ||
       draft.advanced.ingressFamily !== "auto" ||

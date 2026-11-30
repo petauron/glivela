@@ -394,71 +394,41 @@ export function diagnoseEmptySubscription(params: {
         const rt = runtimesById.get(id);
         return !rt || !rt.runtimeReady;
       });
-      const unavailableSet = new Set([...pausedEntries, ...notReadyEntries]);
-      const activeEntries = account.entryIds.filter((id) => !unavailableSet.has(id));
-      const hiddenActiveEntries = activeEntries.filter((id) =>
-        enabledRoutes.some((r) => r.entryId === id && r.hideNative),
-      );
-      const publishableRoutes = enabledRoutes.filter(
-        (r) =>
-          r.state === "verified" &&
-          (!r.relayPoolId || (r.activeRelayIds ? r.activeRelayIds.length : r.activeRelays ?? 0) > 0),
-      );
-
       if (pausedEntries.length === account.entryIds.length) {
         items.push({
           cause: `该账户已授权的全部入口（${pausedEntries.map(nodeName).join("、")}）目前均处于临时停用状态。`,
           nextStep: "在「节点」或「诊断」页恢复节点验证后再同步订阅清单。",
           target: "nodes",
         });
-      } else if (unavailableSet.size === account.entryIds.length) {
-        const parts: string[] = [];
-        if (pausedEntries.length > 0) parts.push(`临时停用：${pausedEntries.map(nodeName).join("、")}`);
-        if (notReadyEntries.length > 0) parts.push(`尚未上报就绪回执：${notReadyEntries.map(nodeName).join("、")}`);
-        items.push({
-          cause: `该账户已授权的全部入口当前均不可用（${parts.join("；")}）。`,
-          nextStep: "前往「节点」页确认入口在线并显示「已应用」，随后点击上方同步按钮。",
-          target: "nodes",
-        });
-      } else if (activeEntries.length > 0 && hiddenActiveEntries.length === activeEntries.length && publishableRoutes.length === 0) {
-        items.push({
-          cause:
-            unavailableSet.size > 0
-              ? "该账户其余在线入口的单跳 VLESS 节点均已被转发线路隐藏，且当前没有已通过核验的转发线路。"
-              : `该账户所有已授权入口的单跳 VLESS 节点均已被转发线路隐藏，且对应 ${enabledRoutes.length} 条转发线路尚未通过核验或处于受限状态。`,
-          nextStep: "前往「线路」页等待转发线路核验通过，或先取消「隐藏单跳 VLESS」。",
-          target: "routes",
-        });
       } else if (pausedEntries.length > 0 || notReadyEntries.length > 0) {
         const parts: string[] = [];
         if (pausedEntries.length > 0) parts.push(`临时停用：${pausedEntries.map(nodeName).join("、")}`);
         if (notReadyEntries.length > 0) parts.push(`未就绪：${notReadyEntries.map(nodeName).join("、")}`);
         partialHints.push({
-          cause: `部分入口状态待查（${parts.join("；")}），但单凭此项不足以说明整个订阅为何为空。`,
-          nextStep: "可前往「节点」页核对这些入口，并同时检查其余入口的端点与发布门禁。",
+          cause: `入口状态待查（${parts.join("；")}），但单凭此项不足以说明整个订阅为何为空。`,
+          nextStep: "可前往「节点」页核对这些入口，并检查端点配置。",
           target: "nodes",
         });
       }
     }
   }
 
+  if (enabledRoutes.some((r) => r.hideNative)) {
+    partialHints.push({
+      cause: "有启用的转发线路设置了「隐藏单跳 VLESS」。",
+      nextStep: "前往「线路」页核对所影响的入口，并检查转发线路是否出现在可发布清单。",
+      target: "routes",
+    });
+  }
   const blockedPooled = enabledRoutes.filter(
     (r) => r.relayPoolId && (r.activeRelayIds ? r.activeRelayIds.length : r.activeRelays ?? 0) === 0,
   );
   if (blockedPooled.length > 0) {
-    if (items.length > 0) {
-      items.push({
-        cause: `该账户另有 ${blockedPooled.length} 条池化转发线路暂无可用中转候选（已阻断，不回退直连）。`,
-        nextStep: "前往「线路」页查看受阻断线路并检查对应中转池成员状态。",
-        target: "routes",
-      });
-    } else {
-      partialHints.push({
-        cause: `部分池化转发线路状态待查（${blockedPooled.length} 条暂无可用中转候选），但单凭此项不足以说明为何无其他可发布节点。`,
-        nextStep: "前往「线路」页检查受阻断线路及中转池成员，同时核对入口直连状态。",
-        target: "routes",
-      });
-    }
+    partialHints.push({
+      cause: `有 ${blockedPooled.length} 条池化转发线路暂无可用中转候选，实际转发会被阻断。`,
+      nextStep: "前往「线路」页检查中转池成员及入口状态。",
+      target: "routes",
+    });
   }
   const policyDisabledRoutes = enabledRoutes.filter((r) => r.state === "policy-disabled");
   if (policyDisabledRoutes.length > 0 && items.length === 0) {
@@ -481,5 +451,5 @@ export function diagnoseEmptySubscription(params: {
       ],
     };
   }
-  return { determined: true, items };
+  return { determined: true, items: [...items, ...partialHints] };
 }

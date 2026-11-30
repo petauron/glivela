@@ -34,21 +34,23 @@ private authenticated control channel; proxy traffic stays on its configured pat
 
 ### 面板管理者最短路径（以当前实现为准）
 
+**第一次使用**可以先跑通单跳代理，只启用入口角色。在「节点」创建首个账户，然后直接到「订阅访问」导入客户端。需要独立出口时，在「线路概览」点击「新增双跳线路」。[从全新安装到第一条单跳订阅](docs/fresh-install.md)
+
 1. **安装控制端与统一节点端**：通过 Vastora 安装 Glivela 控制端和统一 `Glivela Node` 节点端。统一节点端安装后仅等待登记，**不会自动启动任何代理 worker**，后续按需启用入口或落地角色（见 [Installing a unified node](docs/operator-configuration.md#installing-a-unified-node)）。
 2. **让控制端业务进入 `owned` 状态（二选一）**：
    - **全新部署**：停用控制端后离线依次执行：
      1. `glivela initialize-business`：使用私有拓扑 JSON 创建原生业务账本；**创建首个账户前，初始化拓扑中须已包含至少 1 个非退役入口 endpoint**（仅登记节点 runtime 或依赖既有账户的管理接口无法从零补出首个入口 endpoint）。
      2. `glivela activate-controller`：绑定业务密钥、私网订阅监听与实际发布的 HTTPS 订阅源。
-     3. `glivela enroll-nodes`：按节点 ID、独立证书与计划离线登记首批角色（首批角色在此已完成登记，后续启角色无需重复调用 `/v1/admin/entries` 或 `/v1/admin/landings`）。
+     3. `glivela enroll-nodes`：首个单跳入口传入 `-entry-id` 和公开节点证书 `-certificate`，从拓扑生成运行配置。登记其他首批角色可使用 `-inventory`。
      完成后启动控制端，详见 [Fresh controller initialization](docs/fresh-install.md)。
    - **既有环境迁移**：停止旧写入方，按 [One-time offline legacy export](tools/legacy-export/README.md) 抓取终态快照、离线导出并执行 `adopt-final` 完成数据接管；若是 `transport-only` 控制端，接管后仍须按该文档离线执行 `glivela activate-controller`（并视节点是否已在控制端完成登记决定是否执行 `glivela enroll-nodes`），再启动控制端。
    - 若控制端尚未初始化也未加载暂存快照，面板会显示 `empty`；若已加载暂存快照尚未完成接管，面板会显示 `awaiting-handover`。两者均为只读保护，面板不会自动初始化或覆盖已有数据。
 3. **按需启用节点角色并确认上报**：
-   - 已随离线 `enroll-nodes` 登记的首批角色，直接在对应节点主机使用各自独立证书执行 `glivela activate-node-role -config <node.json> -role entry|landing -identity <pem>` 即可启用并上报。
+   - 已离线登记的首批角色，在对应节点主机用 `glivela activate-node-role` 启用。首次单跳选 `-role entry`，并指定节点安装记录里的持久 bootstrap 和该角色的证书、私钥 PEM。
    - 仅当后续上线**新增/未登记**角色时，再先通过已有管理入口完成登记，随后在节点主机执行 `glivela activate-node-role`。
    - 在 Vastora 打开 Glivela 面板，进入「节点」页确认目标节点已出现且状态为「已应用」。
 4. **在面板建账户、建线路并核验**：
-   - 进入「账户与订阅」新增账户：创建时必须至少勾选 1 个初始化拓扑中存在的活跃（非退役）入口（会为该账户授权这些入口的单跳代理基础凭证；可在创建前设置额度与到期时间；账户名称创建后当前暂不支持在线修改）。
+   - 节点就绪后，在「节点」点击「创建首个账户」，勾选至少一个入口并保存。勾选入口会为账户授权单跳代理，可在创建前设置额度与到期时间。已有账户时继续从「账户与订阅」管理。
    - 如需将流量从入口转发到固定出口或中转池，进入「线路」点击「新增线路」，创建双跳代理（入口 → 出口）、三跳代理（经中转池）或落地组线路。配置保存后等待节点同步与控制端核验，并在「账户与订阅」同步确认该线路已进入可发布订阅清单。
 5. **获取链接并从客户端导入验证**：在「账户与订阅」手动点击「查看订阅链接」显式读取凭据，按客户端选择复制链接（`通用订阅（仅节点）`、`OpenClash / Mihomo` 或 `Shadowrocket 小火箭` 两步配置），在客户端刷新订阅并发起真实 HTTPS 访问验证。控制端「已应用 / 已核验」不能替代真实客户端连通验收。
 

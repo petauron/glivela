@@ -1,0 +1,53 @@
+{
+  "endpoints": [
+    {
+      "reality": {
+        "id": "endpoint-example",
+        "entryId": "entry-example",
+        "inboundTag": "entry-example",
+        "listenAddress": "2001:db8::10",
+        "listenPort": 443,
+        "advertiseHost": "entry.example.test",
+        "advertisePort": 443,
+        "target": "target.example.test:443",
+        "serverNames": ["target.example.test"],
+        "privateKey": "REPLACE_WITH_REALITY_PRIVATE_KEY",
+        "publicKey": "REPLACE_WITH_REALITY_PUBLIC_KEY",
+        "shortIds": ["REPLACE_WITH_RANDOM_16_HEX_DIGITS"],
+        "fingerprint": "chrome"
+      },
+      "serviceId": "service-example",
+      "vlessEnabled": true,
+      "quotaAppliedEnabled": true,
+      "desiredRevision": 1,
+      "previousStatus": "pending",
+      "sourcePeer": {},
+      "createdAt": "2026-01-01T00:00:00Z",
+      "updatedAt": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "references": {
+    "nodes": {
+      "host-example": {
+        "name": "示例主机",
+        "previousStatus": "active"
+      }
+    },
+    "applications": {
+      "entry-example": {
+        "name": "示例入口",
+        "nodeId": "host-example",
+        "runtime": "host"
+      }
+    },
+    "services": {
+      "service-example": {
+        "applicationId": "entry-example",
+        "name": "示例单跳代理",
+        "protocol": "tcp",
+        "hostPort": 443
+      }
+    },
+    "publications": {}
+  }
+}

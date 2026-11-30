@@ -132,12 +132,13 @@ export function GlivelaControl({
   }, []);
 
   const refresh = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, syncSubscription = false) => {
       const seq = ++nextSeq.current;
       const next = await manage<Inventory>("business", {}, signal);
       if (mountedRef.current && !signal?.aborted && seq >= minAcceptSeq.current && seq > appliedSeq.current) {
         appliedSeq.current = seq;
         setInventory(next);
+        if (syncSubscription) setManualRefreshSeq((seq) => seq + 1);
         setRefreshWarning("");
         setRecentDelivery((prev) =>
           prev?.refreshPending ? { ...prev, refreshPending: false, refreshError: undefined } : prev,
@@ -149,17 +150,14 @@ export function GlivelaControl({
   );
 
   // Explicit read-only inventory refresh (never re-submits writes, never sends duplicate business requests)
-  const manualRefresh = useCallback(async (options?: { bumpOrderSync?: boolean }) => {
+  const manualRefresh = useCallback(async () => {
     if (pending.current || refreshing) return false;
     const epoch = ++feedbackEpoch.current;
     cancelBusinessWatch();
     setRefreshing(true);
     setError("");
     try {
-      await refresh();
-      if (mountedRef.current && options?.bumpOrderSync !== false) {
-        setManualRefreshSeq((seq) => seq + 1);
-      }
+      await refresh(undefined, true);
       if (mountedRef.current && feedbackEpoch.current === epoch) {
         setNotice("状态已刷新");
       }
@@ -307,7 +305,7 @@ export function GlivelaControl({
         return false;
       }
 
-      if (mountedRef.current && (result.subscriptionUrl || result.subscriptionToken)) {
+      if (mountedRef.current && operation !== "accounts" && (result.subscriptionUrl || result.subscriptionToken)) {
         const subject = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
         setToken(result.subscriptionUrl ?? result.subscriptionToken ?? "");
         setTokenAccountId(
@@ -334,7 +332,9 @@ export function GlivelaControl({
           ? "端口 24000 切窗回滚已提交；请等待相关节点应用回执。"
           : "切窗 / 旧三跳切换操作已提交；请等待相关节点应用回执。";
       const baseNotice =
-        operation === "subscription-order"
+        operation === "accounts"
+          ? "账户已创建。请到「订阅访问」确认可发布节点，再复制链接到客户端试连。"
+          : operation === "subscription-order"
           ? "订阅顺序已保存，OpenClash 刷新订阅后生效。"
           : operation === "retire-landing"
             ? "落地身份已撤销，专属线路和诊断已清理；未登录或卸载退租主机。"
@@ -481,11 +481,11 @@ export function GlivelaControl({
   const [pauseNode, setPauseNode] = useState("");
   const [createdAccountId, setCreatedAccountId] = useState("");
 
-  const openRouteCanvas = useCallback(
-    (preset?: RouteCanvasPreset) => {
+  const openRouteEditor = useCallback(
+    (preset?: RouteCanvasPreset, simple = false) => {
       setRouteCanvasPreset(preset ?? null);
       const useQuickAdd = Boolean(inventory && canUseCorridorQuickAdd(preset, inventory));
-      setRouteDialogMode(useQuickAdd ? "quick-add" : "canvas");
+      setRouteDialogMode(simple ? "classic" : useQuickAdd ? "quick-add" : "canvas");
       setClassicRouteDirty(false);
       setConfirmReturnCanvas(false);
       setRouteDialogSeq((seq) => seq + 1);
@@ -567,8 +567,16 @@ export function GlivelaControl({
       const refreshErr = lastWriteRefreshError.current;
       closeDialog();
       if (operation === "accounts") {
+        const accountId = (body as { id: string }).id;
         setPage("accounts");
-        setCreatedAccountId((body as { id: string }).id);
+        setCreatedAccountId(accountId);
+        if (inventory?.accounts.length === 0) {
+          setFocusAccountRequest({
+            seq: ++focusSeq.current,
+            accountId,
+            focusSection: "subscription",
+          });
+        }
       } else if (operation === "routes" && body && typeof body === "object") {
         const payload = body as Record<string, unknown>;
         const routeId = typeof payload.id === "string" ? payload.id : "";
@@ -609,6 +617,14 @@ export function GlivelaControl({
       setDialog("account");
     }
   }, [activeEndpointCount, closeDialog, disabled, navigateTo]);
+  const canStartFirstAccount =
+    owned && inventory.accounts.length === 0 && inventory.runtimes.some(
+      (runtime) =>
+        runtime.role === "entry" &&
+        runtime.runtimeReady &&
+        !isSuspensionActive(inventory.availability?.nodes[runtime.id], latency.now) &&
+        inventory.endpoints.some((endpoint) => !endpoint.retired && endpoint.entryId === runtime.id),
+    );
   const diagnosticSummary = useMemo(() => {
     if (!inventory) return { pausedNodes: 0, notReadyNodes: 0, attentionRoutes: [] as Array<{ route: Inventory["routes"][number]; label: string; reason: string; tone: "good" | "warning" | "bad" | "muted" }> };
     const pausedNodes = inventory.runtimes.filter((rt) =>
@@ -708,7 +724,12 @@ export function GlivelaControl({
       onRefresh={() => void manualRefresh()}
       standalone={standalone}
       actions={
-        inventory && page === "accounts" ? (
+        page === "nodes" && canStartFirstAccount && !readOnly ? (
+          <Button disabled={disabled} onClick={openAccountPrerequisite}>
+            <Plus />
+            创建首个账户
+          </Button>
+        ) : inventory && page === "accounts" ? (
           <Button disabled={disabled} onClick={() => setDialog("account")}>
             <Plus />
             新增账户
@@ -722,7 +743,7 @@ export function GlivelaControl({
           ) : (
             <Button
               disabled={disabled}
-              onClick={() => openRouteCanvas()}
+              onClick={() => openRouteEditor()}
             >
               <Plus />
               新增线路
@@ -965,7 +986,8 @@ export function GlivelaControl({
               onRefreshInventory={() => void manualRefresh()}
               onOpenAccountSubscription={(accountId, routeIds) => focusAccountSubscription(accountId, routeIds)}
               onOpenNodes={() => navigateTo("nodes")}
-              onCreateRoute={(preset) => openRouteCanvas(preset)}
+              onCreateRoute={openRouteEditor}
+              onCreateTwoHop={() => openRouteEditor(undefined, true)}
               onCreateAccount={openAccountPrerequisite}
             />
           </div>

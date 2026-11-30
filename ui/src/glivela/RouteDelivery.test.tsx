@@ -979,7 +979,7 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
     expect(diag1.items.map((i) => i.cause).join(" ")).toContain("到期时间");
     expect(diag1.items.map((i) => i.cause).join(" ")).toContain("上限");
 
-    // 2. All authorized entries hidden by unverified forwarding route
+    // 2. An unverified route with HideNative is a hint, since publication does not require runtime verification.
     const hiddenInv = buildDeliveryInventory({
       accounts: [{ ...base.accounts[1], entryIds: ["entry-a"] }],
       routes: [
@@ -996,8 +996,8 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
       ],
     });
     const diag2 = diagnoseEmptySubscription({ inventory: hiddenInv, account: hiddenInv.accounts[0], now, names });
-    expect(diag2.determined).toBe(true);
-    expect(diag2.items[0]?.cause).toContain("单跳 VLESS 节点均已被转发线路隐藏");
+    expect(diag2.determined).toBe(false);
+    expect(diag2.items.some((item) => item.cause.includes("隐藏单跳 VLESS"))).toBe(true);
 
     // 3. Partial entry not-ready -> cannot explain why entire subscription is empty; determined stays false with non-conclusive hint
     const partialEntryInv = buildDeliveryInventory({
@@ -1006,7 +1006,14 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
     const diagPartial = diagnoseEmptySubscription({ inventory: partialEntryInv, account: partialEntryInv.accounts[0], now, names });
     expect(diagPartial.determined).toBe(false);
     expect(diagPartial.items[0]?.cause).toContain("无法直接判断");
-    expect(diagPartial.items.some((i) => i.cause.includes("部分入口状态待查") && i.cause.includes("不足以说明整个订阅为何为空"))).toBe(true);
+    expect(diagPartial.items.some((i) => i.cause.includes("入口状态待查") && i.cause.includes("不足以说明整个订阅为何为空"))).toBe(true);
+
+    const noReceipts = buildDeliveryInventory({
+      runtimes: base.runtimes.map((rt) => ({ ...rt, runtimeReady: false })),
+    });
+    const diagNoReceipts = diagnoseEmptySubscription({ inventory: noReceipts, account: base.accounts[0], now, names });
+    expect(diagNoReceipts.determined).toBe(false);
+    expect(diagNoReceipts.items.some((item) => item.cause.includes("未就绪"))).toBe(true);
 
     // 4. All known fields healthy -> honestly reports indeterminable instead of guessing
     const diagUnknown = diagnoseEmptySubscription({ inventory: base, account: base.accounts[0], now, names });
@@ -1033,6 +1040,7 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
     let businessReads = 0;
     let subOrderCalls = 0;
     let verifiedOnServer = false;
+    let synced = false;
 
     vi.stubGlobal(
       "fetch",
@@ -1042,12 +1050,16 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
         if (op === "business") {
           businessReads += 1;
           const snap = structuredClone(server);
-          if (verifiedOnServer) snap.routes[0].state = "verified";
+          if (verifiedOnServer) {
+            snap.routes[0].state = "verified";
+            snap.accounts[0].account.desiredRevision = "11";
+            synced = true;
+          }
           return jsonRes(snap);
         }
         if (op === "subscription-order") {
           subOrderCalls += 1;
-          const items = verifiedOnServer
+          const items = synced
             ? [
                 { id: "native/vless/entry-a", name: "入口 A 直连", kind: "native", protocol: "vless" },
                 { id: "route/route-waiting-sync", name: "入口 A → 出口东京", kind: "route", protocol: "vless" },

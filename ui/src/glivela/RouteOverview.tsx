@@ -524,7 +524,9 @@ export function RouteOverview({
   onOpenTopology,
   onOpenManage,
   onOpenNodes,
+  onOpenAccountSubscription,
   onCreateRoute,
+  onCreateTwoHop,
   onCreateAccount,
 }: {
   inventory: Inventory;
@@ -538,7 +540,9 @@ export function RouteOverview({
   onOpenTopology: (selection?: TopologySelection) => void;
   onOpenManage: (tab?: "pools" | "observatory" | "cutover") => void;
   onOpenNodes?: () => void;
+  onOpenAccountSubscription?: (accountId: string) => void;
   onCreateRoute?: () => void;
+  onCreateTwoHop?: () => void;
   onCreateAccount?: () => void;
 }) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -637,6 +641,13 @@ export function RouteOverview({
   );
   const isFirstSetup = overview.totalRouteCount === 0 && overview.configuredPools.length === 0;
   const poolsBeforeRoutes = overview.configuredPools.length > 0;
+  const firstAccountId = inventory.accounts.length === 1 ? inventory.accounts[0].account.id : undefined;
+  const hasTwoHopPair = isFirstSetup && inventory.runtimes.some(
+    (runtime) =>
+      runtime.role === "entry" &&
+      runtime.peers.length > 0 &&
+      inventory.accounts.some((item) => !item.entryIds || item.entryIds.includes(runtime.id)),
+  );
 
   const configuredPoolsSection = (
     <section className="gl-overview-pools-section" aria-label="已配置中转池">
@@ -930,7 +941,7 @@ export function RouteOverview({
           </div>
           <dl className="gl-overview-first-stats">
             <div>
-              <dt>已上报节点</dt>
+              <dt>已登记节点</dt>
               <dd>{hostGroups.length} 台（{readyHostCount} 台已应用 · 入口 {entryRuntimeCount} / 落地 {landingRuntimeCount}）</dd>
             </div>
             <div>
@@ -944,19 +955,19 @@ export function RouteOverview({
           </dl>
           <ol className="gl-overview-first-steps">
             <li>
-              <strong>1. 节点已应用</strong>：
+              <strong>入口节点</strong>：
               {entryRuntimeCount > 0
                 ? `入口 ${entryRuntimeCount} 台${landingRuntimeCount > 0 ? ` · 落地 ${landingRuntimeCount} 台` : "（如需固定出口，还需至少 1 台落地）"}。`
-                : "尚无入口上报，请先在「节点」页核对。"}
+                : "尚未看到入口角色，请先在「节点」页核对。"}
             </li>
             <li>
-              <strong>2. 账户已创建</strong>：
+              <strong>账户</strong>：
               {inventory.accounts.length > 0
                 ? `已有 ${inventory.accounts.length} 个账户（勾选入口已授权单跳代理）。`
                 : "还没有账户，请先新增账户并勾选至少 1 个活跃入口。"}
             </li>
             <li>
-              <strong>3. 新增线路并验证</strong>：建立双跳代理（入口 → 出口），待核验后在「账户与订阅」取链并在客户端试连。
+              <strong>单跳订阅</strong>：勾选入口创建账户后，即可在「账户与订阅」查看节点并导入客户端试连。需要固定出口时，再新增双跳代理。
             </li>
           </ol>
           <div className="gl-overview-card-actions">
@@ -968,10 +979,20 @@ export function RouteOverview({
               <Button type="button" onClick={onCreateAccount}>
                 前往账户与订阅
               </Button>
-            ) : onCreateRoute ? (
+            ) : firstAccountId && onOpenAccountSubscription ? (
+              <Button type="button" onClick={() => onOpenAccountSubscription(firstAccountId)}>
+                查看订阅
+              </Button>
+            ) : onCreateRoute && !(hasTwoHopPair && onCreateTwoHop) ? (
               <Button type="button" disabled={!canCreateRoute} onClick={onCreateRoute}>
                 <Plus />
                 新增线路
+              </Button>
+            ) : null}
+            {hasTwoHopPair && onCreateTwoHop ? (
+              <Button type="button" variant={firstAccountId && onOpenAccountSubscription ? "outline" : "default"} disabled={!canCreateRoute} onClick={onCreateTwoHop}>
+                <Plus />
+                新增双跳线路
               </Button>
             ) : null}
           </div>

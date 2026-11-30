@@ -671,6 +671,7 @@ export function RouteCanvas({
   const selectedAccount = inventory.accounts.find((a) => a.account.id === draft.accountId);
   const needsExternalAck = Boolean(session.externalRevisionConflict);
   const hasUnsavedDraft =
+    (inventory.accounts.length > 1 && Boolean(draft.accountId)) ||
     draft.rows.length > 0 ||
     Boolean(draft.egressId) ||
     draft.relayMode !== "direct" ||
@@ -821,7 +822,7 @@ export function RouteCanvas({
                           type="button"
                           variant="outline"
                           disabled={!isOwned || busy || inventory.accounts.length === 0}
-                          onClick={onSwitchToClassicForm}
+                          onClick={requestSwitchToClassic}
                         >
                           单条常规转发（简单表单）
                         </Button>

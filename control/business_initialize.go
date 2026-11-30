@@ -100,3 +100,49 @@ func InitializeBusiness(directory string, topology FreshBusiness, storageKey []b
 	}
 	return writeNewBusinessFile(directory, "business.json", checkpoint)
 }
+
+// EnrollInitialEntry builds a credential-free single-hop plan from the owned
+// topology. The caller must hold the offline controller directory lease.
+func (s *Store) EnrollInitialEntry(entryID, certificateID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !glivela.ValidIdentifier(entryID) || !glivela.ValidIdentity(certificateID) {
+		return errors.New("control: invalid initial entry identity")
+	}
+	if s.business == nil || s.business.faulted || s.business.material.Ownership == nil || s.business.material.Ownership.Origin != "native" {
+		return errors.New("control: initialize and activate a fresh controller before enrolling its initial entry")
+	}
+	if s.entryRetiredLocked(entryID) {
+		return errors.New("control: initial entry is retired")
+	}
+	for _, node := range s.nodes {
+		if node.ID == entryID {
+			if node.CertificateID == certificateID && node.Desired.Entry != nil {
+				return nil
+			}
+			return errors.New("control: initial entry cannot replace an enrolled node identity")
+		}
+	}
+	material := s.business.material
+	if len(material.Plan.Accounts) != 0 {
+		return errors.New("control: initial entry enrollment must precede account creation")
+	}
+	for _, endpoint := range material.Endpoints {
+		if endpoint.Reality.EntryID != entryID {
+			continue
+		}
+		if !endpoint.VLESSEnabled || endpoint.HysteriaEnabled || !endpoint.QuotaAppliedEnabled || !validFreshEndpointTarget(endpoint) {
+			return errors.New("control: initial entry requires an enabled VLESS endpoint with a valid REALITY target")
+		}
+		desired, err := NewEntryDesired(glivela.XrayPlan{
+			Revision:         1,
+			NativeEgress:     glivela.EgressAuto,
+			RealityEndpoints: []glivela.RealityEndpoint{pinnedImportedReality(endpoint)},
+		}, EntryNetwork{})
+		if err != nil {
+			return err
+		}
+		return s.putLocked(Node{ID: entryID, CertificateID: certificateID, Desired: desired}, "")
+	}
+	return errors.New("control: initial entry ID not found in the initialized topology")
+}

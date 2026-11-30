@@ -57,7 +57,7 @@ export function AccountWorkspace({
   regions?: Map<string, string>;
   now?: number;
   syncSeq?: number;
-  onRefreshInventory?: (options?: { bumpOrderSync?: boolean }) => void | Promise<boolean>;
+  onRefreshInventory?: () => void | Promise<boolean>;
   onOpenNodes?: () => void;
   onOpenRoutes?: () => void;
   onViewRoute?: (routeId: string, accountId?: string) => void;
@@ -295,13 +295,10 @@ export function AccountWorkspace({
     if (syncingAll) return;
     setSyncingAll(true);
     try {
-      // Run subscription-order reload and inventory refresh in parallel without double-fetching
-      // when account desiredRevision did not change; never overwrite a dirty manual sort draft.
-      if (!orderDirty) {
-        currentOrderMatchesAccount?.reload?.();
-      }
       if (onRefreshInventory) {
-        await onRefreshInventory({ bumpOrderSync: false });
+        await onRefreshInventory();
+      } else if (!orderDirty) {
+        currentOrderMatchesAccount?.reload?.();
       }
     } finally {
       setSyncingAll(false);

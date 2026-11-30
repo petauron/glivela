@@ -1,14 +1,79 @@
-# Fresh controller initialization (MVP)
+# 从全新安装到第一条单跳订阅
 
+首次只需要控制端和一台启用入口角色的统一节点。客户端直接连接该入口并从同一台节点出网。需要固定出口时，再添加落地角色和双跳线路。迁移现有账本请走[离线接管](../tools/legacy-export/README.md)。
 
-A fresh installation has no legacy writer to stop or database to adopt. Use
-`initialize-business` offline against the installed controller's private bootstrap:
+## 准备入口和控制端
+
+1. 在 Vastora 安装 Glivela 控制端和统一节点端。记录各自已安装的持久 bootstrap 路径，确认节点能访问控制端私网地址，且信任控制端的节点 CA。
+2. 在节点主机准备由该 CA 签发、允许 TLS 客户端认证的独立入口证书。控制端离线登记只用公开证书 `entry.crt`，不含私钥。节点主机上准备含同一张证书及其私钥的 root 所有、权限为 `0600` 的 `entry-identity.pem`。
+3. 确认客户端可访问入口的公网 TCP 端口，以及控制端私有订阅监听可由发布侧通过 HTTPS 提供访问。入口域名和公开订阅域名可以不同。本例用节点已配置的公网 IPv6 和 TCP 443 直连，可按既有部署方式选择其他受支持的入口。
+
+### 填写一份拓扑文件
+
+将 [first-entry-topology.json](examples/first-entry-topology.json) 复制到控制端的私有目录，保存为 `fresh-topology.json`，权限设为 `0600`。文件中的文档地址和 `REPLACE_WITH_…` 值必须替换后才能使用。
+
+| 字段 | 填什么 |
+| --- | --- |
+| `reality.listenAddress` | 示例使用节点上实际配置的公网 IPv6。不要填写入口域名。 |
+| `reality.advertiseHost` | 客户端连接的入口域名或公网地址。使用域名时，示例的 AAAA 记录要指向该 IPv6。 |
+| `listenPort`、`advertisePort`、`hostPort` | 示例三处均为 `443`。确认端口可用，且现有服务未占用该地址和端口。 |
+| `reality.target`、`reality.serverNames` | 分别填已验证可由入口访问的 REALITY TLS 目标及证书覆盖的 SNI。示例的 `target.example.test` 不可直接使用。 |
+| `reality.privateKey`、`reality.publicKey`、`reality.shortIds` | 用节点所安装版本的 `xray x25519` 生成一对 REALITY 密钥。short ID 可使用 `openssl rand -hex 8` 生成。 |
+| `entryId` 和引用里的应用 ID | 示例统一使用 `entry-example`。若改名，同步修改应用键、服务的 `applicationId` 及登记命令。 |
+| `createdAt`、`updatedAt` | 填本次配置的实际 UTC 时间，例如 `date -u +%Y-%m-%dT%H:%M:%SZ` 的输出。 |
+
+例中的 `vlessEnabled: true`、`quotaAppliedEnabled: true` 和 `previousStatus: "pending"` 表示入口允许发布单跳节点、初始无入口额度限制且尚无应用回执。账户额度可在面板里另设。完成后的拓扑包含 REALITY 私钥，请留在私有目录。
+
+## 离线初始化和登记
+
+停止已安装的控制端。准备一个独立的原始 32 字节业务密钥文件，权限为 `0600`。可对一个尚不存在的路径运行 `(umask 077; set -C; openssl rand 32 > "$storage_key")`，其中 `storage_key` 为该文件的绝对路径。密钥和拓扑需要让控制端服务 UID/GID（默认 `65532:65532`）读取。用实际的持久路径设置下列变量，并在控制端业务命令可访问这些文件的环境中逐条执行。
 
 ```sh
-glivela initialize-business -config /etc/glivela/controller.json \
-  -topology /etc/glivela/fresh-topology.json \
-  -storage-key /etc/glivela/business.key
+controller_config=/etc/glivela/controller.json
+topology=/etc/glivela/fresh-topology.json
+storage_key=/etc/glivela/business.key
+entry_cert=/etc/glivela/entry.crt
+subscription_listen=127.0.0.1:7444
+subscription_origin=https://subscribe.example.test
+
+glivela initialize-business -config "$controller_config" \
+  -topology "$topology" -storage-key "$storage_key"
+
+glivela activate-controller -config "$controller_config" \
+  -storage-key "$storage_key" -subscriptions-listen "$subscription_listen" \
+  -public-subscription-origin "$subscription_origin"
+
+glivela enroll-nodes -config "$controller_config" \
+  -entry-id entry-example -certificate "$entry_cert"
 ```
+
+使用实际发布的 HTTPS 订阅地址替换 `subscription_origin`。示例回环监听需要发布端与监听处于同一网络命名空间；否则填写发布端可访问的私有监听地址。每步成功后再执行下一步：
+
+- `initialize-business` 返回 `initialized-activate-controller-and-enroll-nodes-required`。
+- `activate-controller` 返回 `controller-configured-start-and-route-verification-required`。
+- `enroll-nodes` 返回 `nodes-enrolled-awaiting-runtime-and-route-verification` 并报告 `count: 1`。首个入口的运行配置由已初始化的拓扑生成。同一入口和证书可重试；不同证书不能覆盖已登记身份。已有账户后，如需登记新的节点，使用常规 `-inventory` 或管理接口。
+
+## 启用入口并导入订阅
+
+启动控制端。到统一节点端所在主机，用实际安装记录中的持久 bootstrap 路径与证书文件启用入口角色：
+
+```sh
+node_config=/path/to/installed/node.json
+entry_identity=/private/entry-identity.pem
+sudo glivela activate-node-role -config "$node_config" \
+  -role entry -identity "$entry_identity"
+```
+
+命令提示 `Glivela entry identity saved` 后，到面板等待入口上报应用状态。
+
+1. 在 Vastora 打开 Glivela，进入「节点」。刷新后确认入口上报「已应用」，点击「创建首个账户」，勾选该入口并保存。
+2. 在账户的「订阅访问」查看可发布节点。确认有单跳节点后，点击「查看订阅链接」并复制。新客户端选择新增 URL 订阅，粘贴链接并导入。
+3. 选中刚创建的单跳节点，从客户端打开一个 HTTPS 页面。确认成功访问，且客户端显示走的是该节点。这一步用来确认真实连通。
+
+入口仍未应用时，先检查节点证书是否已启用，以及控制端和节点能否通过私网互通。账户已保存但订阅仍为空时，在账户页同步状态，按页面指出的入口或账户状态排查。需要指定独立出口时，到「线路概览」使用「新增双跳线路」。
+
+## 初始化约束和已有环境
+
 
 The storage key is an independently generated, private 32-byte file. Never reuse
 production credentials. The private topology JSON contains `endpoints` and

@@ -112,7 +112,9 @@ export function SubscriptionAccess({ token }: { token: string }) {
     {notice ? <p role="status">{notice}</p> : null}
     {isURL ? (
       <p className="gl-delivery-client-next" role="note">
-        {isShadowrocketFull ? "按上方两步在首页导入节点并在配置页下载配置后，刷新订阅并试连新线路。" : "刷新订阅后，试连新线路。"}
+        {isShadowrocketFull
+          ? "按上方两步在首页导入节点并在配置页下载配置后，刷新订阅并试连新线路。"
+          : "第一次使用时，在客户端新增 URL 订阅并粘贴此链接。更新已有订阅时，刷新订阅后，试连新线路。"}
       </p>
     ) : null}
     {isShadowrocketFull ? (
