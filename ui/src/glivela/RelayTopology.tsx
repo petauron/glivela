@@ -654,7 +654,7 @@ export function RelayTopology({
   }, [effectiveFlowRunning]);
 
   const toggleSelection = (next: Exclude<TopologySelection, null>) => {
-    setDragFeedback("");
+    setDragFeedback(null);
     setSelection((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? null : next));
   };
 
@@ -874,7 +874,7 @@ export function RelayTopology({
     if (!canDragToPool || event.button !== 0) return;
     event.stopPropagation();
     event.preventDefault();
-    setDragFeedback("");
+    setDragFeedback(null);
     captureElRef.current = event.currentTarget;
     try {
       event.currentTarget.setPointerCapture?.(event.pointerId);
