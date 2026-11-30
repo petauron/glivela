@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2](https://github.com/petauron/glivela/compare/v0.7.1...v0.7.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **ui:** reuse managed host addresses for relay members ([#274](https://github.com/petauron/glivela/issues/274)) ([dfac5dc](https://github.com/petauron/glivela/commit/dfac5dc00fb9617291a036724eaeba636a4aee4d)), closes [#273](https://github.com/petauron/glivela/issues/273)
+
 ## [0.7.1](https://github.com/petauron/glivela/compare/v0.7.0...v0.7.1) (2026-11-30)
 
 
