@@ -566,20 +566,6 @@ export function GlivelaControl({
     if (pausedCount > 0) parts.push(`${pausedCount} 个已停用`);
     return parts.join(" · ");
   }, [hostGroups, inventory, latency.now]);
-  const routesSubtitles: Record<RouteWorkspaceView, string> = {
-    overview: "查看当前线路、已配置中转池与运行状态",
-    list: "按入口搜索、筛选、测速并管理每条线路详情",
-    topology: "在交互拓扑图中查看入口、中转池与固定出口关系",
-    manage: "管理中转池成员、入口探测与端口 24000 切窗迁移",
-  };
-  const subtitles: Record<PanelPage, string> = {
-    nodes: nodeSubtitle,
-    accounts: "管理账户额度与订阅访问",
-    routes: routesSubtitles[routesView],
-    quality: "查看实际出口评分、解锁状态与检测时间",
-    diagnostics: "检查线路与节点状态",
-    settings: "管理 REALITY 目标与连接配置",
-  };
 
   const deliveryPrimaryStage = useMemo(() => {
     if (!inventory || !recentDelivery || recentDelivery.routes.length === 0) return null;
@@ -597,7 +583,7 @@ export function GlivelaControl({
         kind: "missing" as const,
         label: `已保存 ${recentDelivery.routes.length} 条，其中 ${missingCount} 条暂未落入本地清单`,
         tone: "warning" as const,
-        detail: "请点击「刷新状态」同步最新控制端列表（只读，不会重复写入）。",
+        detail: "刷新状态仅同步最新清单，不会重复写入。",
       };
     }
     if (blockedCount > 0) {
@@ -605,7 +591,7 @@ export function GlivelaControl({
         kind: "blocked" as const,
         label: `已保存 ${recentDelivery.routes.length} 条（${blockedCount} 条存在阻断或受限，${verifiedCount} 条已核验）`,
         tone: "warning" as const,
-        detail: "可逐条点击下方线路查看具体原因，或前往该账户页核对可发布订阅清单。",
+        detail: "阻断或受限的线路暂不会进入订阅。",
       };
     }
     if (verifiedCount === recentDelivery.routes.length) {
@@ -613,14 +599,14 @@ export function GlivelaControl({
         kind: "verified" as const,
         label: `已保存并核验 ${verifiedCount} 条线路`,
         tone: "good" as const,
-        detail: "可前往该账户订阅确认已进入可发布清单，再在客户端导入验证连通性。",
+        detail: "核对订阅清单后，在客户端刷新订阅并试连验证。",
       };
     }
     return {
       kind: "waiting" as const,
       label: `已保存 ${recentDelivery.routes.length} 条（${verifiedCount} 条已核验，其余等待节点同步）`,
       tone: "warning" as const,
-      detail: "控制端已保存配置；尚未核验的线路不会提前进入订阅，可稍后刷新或前往该账户页核对。",
+      detail: "尚未核验的线路不会提前进入订阅。",
     };
   }, [inventory, latency.now, recentDelivery]);
 
@@ -628,7 +614,7 @@ export function GlivelaControl({
     <PanelShell
       page={page}
       onNavigate={navigateTo}
-      subtitle={subtitles[page]}
+      subtitle={page === "nodes" ? nodeSubtitle : undefined}
       busy={busy || refreshing || readingSubscription}
       onRefresh={() => void manualRefresh()}
       standalone={standalone}
@@ -695,7 +681,7 @@ export function GlivelaControl({
             <span className="gl-status" data-tone={deliveryPrimaryStage.tone}>
               {deliveryPrimaryStage.label}
             </span>
-            <p className="gl-context-copy">{deliveryPrimaryStage.detail}</p>
+            {deliveryPrimaryStage.detail ? <p className="gl-context-copy">{deliveryPrimaryStage.detail}</p> : null}
           </div>
           <div className="gl-delivery-banner-actions">
             {recentDelivery.routes.length === 1 ? (

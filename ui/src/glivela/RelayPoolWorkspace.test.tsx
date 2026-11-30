@@ -1553,7 +1553,7 @@ it("defaults to plain-language RouteOverview, omits unused target pools from act
     expect(configuredPoolCards[0].textContent).toContain("去往 模拟日本出口（6 条）");
     expect(configuredPoolCards[0].textContent).toContain("原中转 模拟香港出口");
     expect(configuredPoolCards[0].textContent).toContain("未接入此池");
-    expect(configuredPoolCards[0].textContent).toContain("下一步：先核对下方待切换的入口与固定出口是否正确");
+    expect(configuredPoolCards[0].textContent).toContain("核对待切换的入口和固定出口");
     expect(configuredPoolCards[0].textContent).toContain("查看切换准备");
     expect(div.querySelector('section[aria-label="中转池列表"]')).toBeNull();
     // Collapse back before testing lower cards
@@ -2406,7 +2406,7 @@ it("renders dedicated configured relay pools section for all states, keeps pools
     expect(mixedCard.textContent).toContain("1 条线路测速异常");
     expect(mixedCard.textContent).toContain("1 条已绑定线路处于停用状态");
     expect(mixedCard.textContent).toContain("候选：中转一");
-    expect(mixedCard.textContent).toContain("下一步：先核对下方受阻断的线路与节点状态");
+    expect(mixedCard.textContent).toContain("核对受阻断的线路与节点状态");
     expect(mixedCard.querySelectorAll(".gl-overview-next-step, .gl-overview-next-step-box")).toHaveLength(1);
     expect(mixedCard.textContent).not.toContain("全部阻断");
     expect(mixedCard.textContent).not.toContain("全部失败");
@@ -2417,7 +2417,7 @@ it("renders dedicated configured relay pools section for all states, keeps pools
     expect(probeCard.textContent).toContain("测速异常");
     expect(probeCard.textContent).not.toContain("暂无可用中转");
     await act(async () => (probeCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
-    expect(probeCard.textContent).toContain("下一步：先查看下方哪些线路测速异常；如实际使用确受影响");
+    expect(probeCard.textContent).toContain("先核对测速异常的线路");
 
     // 3. All-disabled pool says "已绑定，线路已停用", NOT running/normal
     const disabledCard = poolsSec.querySelector('[data-pool-id="pool-all-disabled"]') as HTMLElement;
@@ -2431,14 +2431,14 @@ it("renders dedicated configured relay pools section for all states, keeps pools
     await act(async () => (staleCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
     expect(staleCard.querySelector(".gl-overview-next-step, .gl-overview-next-step-box")).toBeNull();
 
-    // 5. Unbound pool uses "未绑定线路" + "查看成员", shows drained maintenance wording + maintenance next step pointing to "新增线路"
+    // 5. Unbound pool uses "未绑定线路" + "查看成员" and describes eligibility after maintenance.
     const unboundCard = poolsSec.querySelector('[data-pool-id="pool-unbound"]') as HTMLElement;
     expect(unboundCard.textContent).toContain("未绑定线路");
     expect(unboundCard.textContent).toContain("查看成员");
     await act(async () => (unboundCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
     expect(unboundCard.textContent).toContain("已暂停接新连接（计划维护）");
-    expect(unboundCard.textContent).toContain("下一步：成员已暂停接新连接，先确认是否计划维护");
-    expect(unboundCard.textContent).toContain("新增线路");
+    expect(unboundCard.textContent).toContain("确认是否计划维护。恢复接入后，新建线路时可选择此池");
+    expect(unboundCard.textContent).toContain("新建线路");
 
     // 5b. Pending-cutover pool whose members are currently unavailable MUST NOT say original legacy routes are blocked
     await act(async () => {
