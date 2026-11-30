@@ -11,6 +11,24 @@ import (
 	"github.com/petauron/glivela/landing"
 )
 
+// nodeClockSkewTolerance bounds acceptable forward clock skew on node-reported
+// observation timestamps. It absorbs ordinary public NTP jitter between nearby
+// hosts while staying well below the 30s SS2022 replay window and 60s runtime
+// freshness limit.
+const nodeClockSkewTolerance = 5 * time.Second
+
+func nodeSampleInFuture(sampledAt, now time.Time) bool {
+	return sampledAt.After(now.Add(nodeClockSkewTolerance))
+}
+
+func advanceEntryHealthBarrier(barrier *time.Time, candidates ...time.Time) {
+	for _, ts := range candidates {
+		if ts.After(*barrier) {
+			*barrier = ts
+		}
+	}
+}
+
 // Observation is Glivela's direct node report. The base runtime receipt alone
 // never proves that one of an entry's landing gates is currently usable.
 type Observation struct {
@@ -132,7 +150,7 @@ func entryPeerFreshSource(entry Node, target Node, now time.Time, source string,
 		return false
 	}
 	health := entry.Receipt.EntryHealth
-	if health.SampledAt.After(now) {
+	if nodeSampleInFuture(health.SampledAt, now) {
 		return false
 	}
 	if target.Desired.Landing == nil || health.Source == nil || health.Source.Address != source {
@@ -143,7 +161,7 @@ func entryPeerFreshSource(entry Node, target Node, now time.Time, source string,
 		return false
 	}
 	status := peer.Status
-	return status.State == "healthy" && !status.StartedAt.After(now) && !status.CheckedAt.After(now)
+	return status.State == "healthy" && !nodeSampleInFuture(status.StartedAt, now) && !nodeSampleInFuture(status.CheckedAt, now)
 }
 
 func invalidateChangedEntryProofs(nodes map[string]Node, old, current Node, now time.Time) error {

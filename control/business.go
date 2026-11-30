@@ -651,7 +651,7 @@ func (s *Store) verifiedEntryTrafficLocked(entry Node, now time.Time) *verifiedE
 		return nil
 	}
 	sample := entry.Receipt.Traffic
-	if sample == nil || validateEntryTraffic(entry.Desired, sample) != nil || sample.SampledAt.After(now) || now.Sub(sample.SampledAt) > time.Minute {
+	if sample == nil || validateEntryTraffic(entry.Desired, sample) != nil || nodeSampleInFuture(sample.SampledAt, now) || now.Sub(sample.SampledAt) > time.Minute {
 		return nil
 	}
 	if barrier := s.recoveryBarrier(entry.ID); !barrier.IsZero() && !sample.SampledAt.After(barrier) {

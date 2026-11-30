@@ -143,7 +143,7 @@ func advanceEntryQuotaWithTransportRecovery(current *EntryQuota, desired Desired
 		return nil, Desired{}, err
 	}
 	q := current.clone()
-	if now.Before(q.CutoverAt) {
+	if now.Before(q.CutoverAt) && !(q.TransportOrigin != nil && q.TotalBytes == 0 && q.ResetDay == 0 && !nodeSampleInFuture(q.CutoverAt, now)) {
 		return nil, Desired{}, errors.New("control: quota clock precedes handover")
 	}
 	if q.ResetDay != 0 && !q.NextResetAt.After(now) {
@@ -163,7 +163,7 @@ func advanceEntryQuotaWithTransportRecovery(current *EntryQuota, desired Desired
 	}
 	if receipt != nil && receipt.Traffic != nil && verified {
 		sample := receipt.Traffic
-		if validateEntryTraffic(desired, sample) != nil || sample.SampledAt.After(now) {
+		if validateEntryTraffic(desired, sample) != nil || nodeSampleInFuture(sample.SampledAt, now) {
 			return nil, Desired{}, errors.New("control: quota traffic refused")
 		}
 		started, _ := time.Parse(time.RFC3339Nano, sample.StartedAt)

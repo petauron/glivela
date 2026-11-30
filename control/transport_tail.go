@@ -92,7 +92,7 @@ func (s *Store) RecordTransportTail(ctx context.Context, certificate string, tai
 		return errors.New("control: final sample already sealed")
 	}
 	now := time.Now().UTC()
-	if tail.Traffic.SampledAt.After(now) || now.Sub(tail.Traffic.SampledAt) > time.Minute {
+	if nodeSampleInFuture(tail.Traffic.SampledAt, now) || now.Sub(tail.Traffic.SampledAt) > time.Minute {
 		return errors.New("control: final sample is not current")
 	}
 	if n.EntryQuota == nil {
@@ -135,7 +135,7 @@ func (s *Store) RecordTransportTail(ctx context.Context, certificate string, tai
 	n.EntryQuota, n.TransportTail = q, &tail
 	n.Receipt = nil
 	n.ReportedAt = now
-	n.EntryHealthBarrierAt = now
+	advanceEntryHealthBarrier(&n.EntryHealthBarrierAt, now, tail.Traffic.SampledAt)
 	n.PublicationSuspended = true
 	next := s.copy()
 	next[certificate] = n
@@ -158,9 +158,9 @@ func (s *Store) ResumeTransportPreparation(ctx context.Context, certificate stri
 		glivela.VerifyAppliedReceipt(n.Desired.DesiredArtifact, actual.AppliedReceipt) != nil ||
 		actual.Traffic == nil || validateEntryTraffic(n.Desired, actual.Traffic) != nil ||
 		validateEntryHealth(n.Desired, actual.EntryHealth) != nil ||
-		actual.Traffic.SampledAt.After(now) || now.Sub(actual.Traffic.SampledAt) > time.Minute ||
+		nodeSampleInFuture(actual.Traffic.SampledAt, now) || now.Sub(actual.Traffic.SampledAt) > time.Minute ||
 		!actual.Traffic.SampledAt.After(n.TransportTail.Traffic.SampledAt) ||
-		actual.EntryHealth != nil && actual.EntryHealth.SampledAt.After(now) {
+		actual.EntryHealth != nil && nodeSampleInFuture(actual.EntryHealth.SampledAt, now) {
 		return errors.New("control: original worker restoration not verified")
 	}
 	q, desired, err := advanceEntryQuota(n.EntryQuota, n.Desired, &actual, now)
@@ -172,7 +172,11 @@ func (s *Store) ResumeTransportPreparation(ctx context.Context, certificate stri
 	// Let the next normal exchange establish health and fresh route leases.
 	// A restore response is not a double-hop acceptance result.
 	n.Receipt = nil
-	n.ReportedAt, n.EntryHealthBarrierAt = now, now
+	n.ReportedAt = now
+	advanceEntryHealthBarrier(&n.EntryHealthBarrierAt, now, actual.Traffic.SampledAt)
+	if actual.EntryHealth != nil {
+		advanceEntryHealthBarrier(&n.EntryHealthBarrierAt, actual.EntryHealth.SampledAt)
+	}
 	n.PublicationSuspended = true
 	next := s.copy()
 	next[certificate] = n

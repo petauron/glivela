@@ -92,7 +92,7 @@ func (s *Store) SwitchPrivateTransport(request TransportSwitch) error {
 		if n.EntryQuota != nil && !reflect.DeepEqual(n.EntryQuota.Raw, expected.Traffic) {
 			return false
 		}
-		return !expected.Traffic.SampledAt.After(now) && now.Sub(expected.Traffic.SampledAt) <= time.Minute
+		return !nodeSampleInFuture(expected.Traffic.SampledAt, now) && now.Sub(expected.Traffic.SampledAt) <= time.Minute
 	}
 	if !check(landingNode, false) {
 		return invalid
