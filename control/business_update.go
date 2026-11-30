@@ -357,7 +357,7 @@ func projectBusinessEntriesWithOptions(nodes map[string]Node, m glivela.ImportMa
 			// adopting an already-matching plan instead of issuing a new revision.
 			expected.AppliedRev, expected.RuntimeGood = current.AppliedRev, current.RuntimeGood
 			plan.Grants[i] = expected
-			if expected.RelayPoolID != "" {
+			if expected.RelayPoolID != "" || m.LandingGroupBindings[expected.ID].Revision != 0 {
 				hasPooledGrants = true
 			}
 		}

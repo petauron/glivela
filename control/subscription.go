@@ -292,7 +292,15 @@ func (s *Store) subscriptionAccountLocked(ctx context.Context, accountID string,
 		if !baseOK || !routeOK || !entryOK || !grant.Deployable() || base.Credential != grant.Base || route.Credential != grant.Route {
 			continue
 		}
-		if grant.RelayPoolID != "" {
+		binding := m.LandingGroupBindings[grant.ID]
+		if binding.Active {
+			if !slices.ContainsFunc(entry.Desired.Entry.Grants, func(current glivela.RouteGrant) bool { return sameGrantPolicy(current, grant) }) ||
+				!sameLandingSelection(entry.Desired.Entry, grant.ID, binding) ||
+				binding.PrimaryGroupID == "" && !s.subscriptionPeerAuthorized(entry, grant.EgressID, now, grant.PeerKey()) ||
+				grant.IPv4EgressID != "" && binding.IPv4GroupID == "" && !s.subscriptionPeerAuthorized(entry, grant.IPv4EgressID, now) {
+				continue
+			}
+		} else if grant.RelayPoolID != "" {
 			if !slices.ContainsFunc(entry.Desired.Entry.Grants, func(current glivela.RouteGrant) bool { return sameGrantPolicy(current, grant) }) || !s.subscriptionPooledAuthorizedLocked(entry, grant, now) {
 				continue
 			}
@@ -306,7 +314,7 @@ func (s *Store) subscriptionAccountLocked(ctx context.Context, accountID string,
 		published.UDP = s.routeUDPApplied(entry, grant)
 		if grant.RelayPoolID != "" {
 			pr, ok := m.PooledRoutes[grant.ID]
-			if !ok || pr.AccountID != grant.AccountID {
+			if !ok && !binding.Active || ok && pr.AccountID != grant.AccountID {
 				return subscriptionContent{}, errSubscriptionUnverified
 			}
 			published.Name = pr.Name
@@ -330,8 +338,17 @@ func (s *Store) subscriptionAccountLocked(ctx context.Context, accountID string,
 		}
 
 		label := s.subscriptionLandingLocked(grant.EgressID)
+		ipv4Label := s.subscriptionLandingLocked(grant.IPv4EgressID)
+		if binding.Active {
+			if binding.PrimaryGroupID != "" {
+				label = SubscriptionLanding{binding.PrimaryRegion, binding.PrimarySuffix}
+			}
+			if binding.IPv4GroupID != "" {
+				ipv4Label.RegionCode = binding.IPv4Region
+			}
+		}
 		published.EgressRegionPrefix = importedLandingRegionPrefix(label.RegionCode)
-		published.IPv4EgressRegionPrefix = importedLandingRegionPrefix(s.subscriptionLandingLocked(grant.IPv4EgressID).RegionCode)
+		published.IPv4EgressRegionPrefix = importedLandingRegionPrefix(ipv4Label.RegionCode)
 		published.EgressNameSuffix = label.NameSuffix
 		routes = append(routes, published)
 		publishedBases[grant.Base.ID] = true
@@ -386,7 +403,14 @@ func (s *Store) routeUDPApplied(entry Node, grant glivela.RouteGrant) bool {
 	if !grant.UDP || entry.Desired.Entry == nil || entry.Desired.EntryNetwork == nil || !udpConfigurationApplied(entry) {
 		return false
 	}
-	if grant.RelayPoolID != "" {
+	groupRoute := landingGroupRoute(entry.Desired.Entry, grant.ID)
+	if groupRoute.Active {
+		if groupRoute.Primary.GroupID != "" && len(groupRoute.Primary.Candidates) == 0 ||
+			groupRoute.IPv4.GroupID != "" && len(groupRoute.IPv4.Candidates) == 0 {
+			return false
+		}
+	}
+	if grant.RelayPoolID != "" && !groupRoute.Active {
 		var pool *glivela.EntryRelayPool
 		for i := range entry.Desired.Entry.RelayPools {
 			if entry.Desired.Entry.RelayPools[i].Key == grant.PoolKey() {
@@ -437,6 +461,12 @@ func (s *Store) routeUDPApplied(entry Node, grant glivela.RouteGrant) bool {
 	ids := []string{grant.EgressID}
 	if grant.IPv4EgressID != "" {
 		ids = append(ids, grant.IPv4EgressID)
+	}
+	if groupRoute.Active {
+		ids = slices.DeleteFunc(ids, func(id string) bool {
+			return id == grant.EgressID && groupRoute.Primary.GroupID != "" ||
+				id == grant.IPv4EgressID && groupRoute.IPv4.GroupID != ""
+		})
 	}
 	for _, id := range ids {
 		found := false

@@ -15,23 +15,25 @@ import (
 )
 
 type RouteChange struct {
-	UDP              bool   `json:"udp,omitempty"`
-	ClientChainID    string `json:"clientChainId,omitempty"`
-	RelayPoolID      string `json:"relayPoolId,omitempty"`
-	LandingAddress   string `json:"landingAddress,omitempty"`
-	ExpectedExit     string `json:"expectedExit,omitempty"`
-	EgressIP         string `json:"egressIp,omitempty"`
-	IngressFamily    string `json:"ingressFamily,omitempty"`
-	Name             string `json:"name,omitempty"`
-	ID               string `json:"id"`
-	AccountID        string `json:"accountId"`
-	EntryID          string `json:"entryId"`
-	EgressID         string `json:"egressId"`
-	IPv4EgressID     string `json:"ipv4EgressId,omitempty"`
-	HideNative       bool   `json:"hideNative"`
-	Enabled          bool   `json:"enabled"`
-	Delete           bool   `json:"delete,omitempty"`
-	ExpectedRevision uint64 `json:"expectedRevision,string"`
+	PrimaryLandingGroupID string `json:"primaryLandingGroupId,omitempty"`
+	IPv4LandingGroupID    string `json:"ipv4LandingGroupId,omitempty"`
+	UDP                   bool   `json:"udp,omitempty"`
+	ClientChainID         string `json:"clientChainId,omitempty"`
+	RelayPoolID           string `json:"relayPoolId,omitempty"`
+	LandingAddress        string `json:"landingAddress,omitempty"`
+	ExpectedExit          string `json:"expectedExit,omitempty"`
+	EgressIP              string `json:"egressIp,omitempty"`
+	IngressFamily         string `json:"ingressFamily,omitempty"`
+	Name                  string `json:"name,omitempty"`
+	ID                    string `json:"id"`
+	AccountID             string `json:"accountId"`
+	EntryID               string `json:"entryId"`
+	EgressID              string `json:"egressId"`
+	IPv4EgressID          string `json:"ipv4EgressId,omitempty"`
+	HideNative            bool   `json:"hideNative"`
+	Enabled               bool   `json:"enabled"`
+	Delete                bool   `json:"delete,omitempty"`
+	ExpectedRevision      uint64 `json:"expectedRevision,string"`
 }
 
 // ChangeRoute grants only an already enrolled, explicitly authorized peer.
@@ -51,6 +53,12 @@ func (s *Store) ChangeRoute(ctx context.Context, change RouteChange) (AccountCha
 		return AccountChangeResult{}, invalid
 	}
 	next := s.business.material
+	groupCreate := change.PrimaryLandingGroupID != "" || change.IPv4LandingGroupID != ""
+	if groupCreate && (change.Delete || !change.Enabled || change.PrimaryLandingGroupID != change.EgressID ||
+		change.IPv4LandingGroupID != change.IPv4EgressID || next.LandingGroups[change.EgressID].ID == "" ||
+		change.IPv4EgressID != "" && next.LandingGroups[change.IPv4EgressID].ID == "") {
+		return AccountChangeResult{}, invalid
+	}
 	accounts := slices.Clone(next.Plan.Accounts)
 	ai := slices.IndexFunc(accounts, func(a glivela.ImportAccount) bool { return a.Account.ID == change.AccountID })
 	if ai < 0 {
@@ -71,7 +79,7 @@ func (s *Store) ChangeRoute(ctx context.Context, change RouteChange) (AccountCha
 				break
 			}
 		}
-		if !foundTarget {
+		if !foundTarget && !groupCreate && !next.LandingGroupBindings[change.ID].Active {
 			return AccountChangeResult{}, invalid
 		}
 		if !change.Delete && change.Enabled {
@@ -111,6 +119,12 @@ func (s *Store) ChangeRoute(ctx context.Context, change RouteChange) (AccountCha
 	}
 	account := &accounts[ai]
 	gi := slices.IndexFunc(account.Grants, func(g glivela.RouteGrant) bool { return g.ID == change.ID })
+	if groupCreate && gi >= 0 {
+		old := next.LandingGroupBindings[change.ID]
+		if !old.Active || old.PrimaryGroupID != change.PrimaryLandingGroupID || old.IPv4GroupID != change.IPv4LandingGroupID {
+			return AccountChangeResult{}, invalid
+		}
+	}
 	deleted := next.DeletedRoutes[change.ID]
 	same := gi >= 0 && account.Grants[gi].UDP == change.UDP && account.Grants[gi].EntryID == change.EntryID && account.Grants[gi].EgressID == change.EgressID && account.Grants[gi].IPv4EgressID == change.IPv4EgressID && account.Grants[gi].ClientChainID == "" && account.Grants[gi].RelayPoolID == change.RelayPoolID && account.Grants[gi].HideNative == change.HideNative && account.Grants[gi].Enabled == change.Enabled && deleted == change.Delete
 	if change.Delete && (change.Enabled || gi < 0 || account.Grants[gi].HideNative != change.HideNative) || deleted && !same {
@@ -138,7 +152,8 @@ func (s *Store) ChangeRoute(ctx context.Context, change RouteChange) (AccountCha
 				return AccountChangeResult{}, invalid
 			}
 			if !change.Delete {
-				if change.RelayPoolID == "" && change.Enabled && (!grant.Enabled || !grant.UDP && change.UDP) && next.ManagedRouteLandings[change.ID] != "" {
+				if change.RelayPoolID == "" && change.Enabled && (!grant.Enabled || !grant.UDP && change.UDP) &&
+					next.ManagedRouteLandings[change.ID] != "" && !next.LandingGroupBindings[change.ID].Active {
 					cert, err := s.managedRouteReactivationCertificate(change)
 					if err != nil || cert != next.ManagedRouteLandings[change.ID] {
 						return AccountChangeResult{}, invalid
@@ -172,7 +187,29 @@ func (s *Store) ChangeRoute(ctx context.Context, change RouteChange) (AccountCha
 			if grant.Validate() != nil {
 				return AccountChangeResult{}, invalid
 			}
-			if change.RelayPoolID != "" {
+			if groupCreate {
+				byID := groupPathNodeMap(s.nodes)
+				entry := byID[grant.EntryID]
+				if !entry.LandingGroupCapable || entry.TransportTail != nil {
+					return AccountChangeResult{}, errors.New("control: entry runtime does not support landing groups")
+				}
+				for i, group := range []string{change.PrimaryLandingGroupID, change.IPv4LandingGroupID} {
+					if group != "" && len(groupedPathPlans(byID, next, grant, group, "", i == 1, now,
+						func(id string) bool { return s.suspended(id, now) }, s.socketCutovers)) == 0 {
+						return AccountChangeResult{}, errors.New("control: no compatible enrolled path to selected landing group")
+					}
+				}
+				next.LandingGroupBindings = maps.Clone(next.LandingGroupBindings)
+				if next.LandingGroupBindings == nil {
+					next.LandingGroupBindings = make(map[string]glivela.LandingGroupBinding)
+				}
+				next.LandingGroupBindings[grant.ID] = glivela.LandingGroupBinding{
+					Revision: 1, Active: true,
+					PrimaryGroupID: change.PrimaryLandingGroupID,
+					IPv4GroupID:    change.IPv4LandingGroupID,
+					PrimarySuffix:  next.LandingGroups[change.PrimaryLandingGroupID].Name,
+				}
+			} else if change.RelayPoolID != "" {
 				landingAddr := change.LandingAddress
 				if landingAddr == "" {
 					if pooledTarget.Desired.Landing.IPv6OnlyAddress != "" {
@@ -340,7 +377,7 @@ func projectManagedRoutes(nodes map[string]Node, material glivela.ImportMaterial
 				if grant.EntryID == entryID && (!material.DeletedRoutes[grant.ID] || retained) {
 					g := grants[grant.ID]
 					plan.Grants = append(plan.Grants, g)
-					if g.RelayPoolID != "" {
+					if g.RelayPoolID != "" || material.LandingGroupBindings[g.ID].Revision != 0 {
 						hasPooled = true
 					}
 				}
@@ -351,8 +388,11 @@ func projectManagedRoutes(nodes map[string]Node, material glivela.ImportMaterial
 			if grant.RelayPoolID != "" {
 				continue
 			}
-			used[grant.PeerKey()] = true
-			if grant.IPv4EgressID != "" {
+			binding := material.LandingGroupBindings[grant.ID]
+			if !binding.Replaces(grant, grant.EgressID) {
+				used[grant.PeerKey()] = true
+			}
+			if grant.IPv4EgressID != "" && !binding.Replaces(grant, grant.IPv4EgressID) {
 				used[grant.IPv4EgressID] = true
 			}
 		}

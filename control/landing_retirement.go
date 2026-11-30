@@ -80,6 +80,19 @@ func (s *Store) retireReturnedNode(ctx context.Context, change RetireLandingChan
 		}
 	}
 	now := time.Now().UTC()
+	if !entry && !retry {
+		byID := groupPathNodeMap(s.nodes)
+		material := s.business.material
+		for _, account := range material.Plan.Accounts {
+			for _, grant := range account.Grants {
+				binding := material.LandingGroupBindings[grant.ID]
+				if grant.Enabled && binding.Replaces(grant, change.ID) &&
+					!s.landingGroupBindingReadyLocked(byID[grant.EntryID], grant, binding, now) {
+					return errors.New("control: wait for the replacement landing group route to be verified")
+				}
+			}
+		}
+	}
 	if s.speedFault {
 		return refused
 	}
@@ -160,6 +173,14 @@ func retiredNodeMaterial(m glivela.ImportMaterial, change RetireLandingChange, e
 	next.EntryRelayConfigs = maps.Clone(m.EntryRelayConfigs)
 	next.PooledRoutes = maps.Clone(m.PooledRoutes)
 	next.EIHNodeKeys = maps.Clone(m.EIHNodeKeys)
+	next.LandingGroupBindings = maps.Clone(m.LandingGroupBindings)
+	for _, group := range m.LandingGroups {
+		for _, member := range group.Members {
+			if member.NodeID == change.ID || member.CertificateID == change.CertificateID {
+				return m, nil, errors.New("control: remove node from landing groups first")
+			}
+		}
+	}
 	for _, pool := range m.RelayPools {
 		for _, member := range pool.Members {
 			if member.NodeID == change.ID || member.CertificateID == change.CertificateID {
@@ -174,7 +195,8 @@ func retiredNodeMaterial(m glivela.ImportMaterial, change RetireLandingChange, e
 		}
 		for _, a := range m.Plan.Accounts {
 			for _, g := range a.Grants {
-				if !m.DeletedRoutes[g.ID] && g.Enabled && g.EntryID == b.EntryID && (g.EgressID == b.EgressID || g.IPv4EgressID == b.EgressID) {
+				if !m.DeletedRoutes[g.ID] && g.Enabled && g.EntryID == b.EntryID &&
+					(g.EgressID == b.EgressID || g.IPv4EgressID == b.EgressID) && !m.LandingGroupBindings[g.ID].Replaces(g, change.ID) {
 					return m, nil, refused
 				}
 			}
@@ -203,6 +225,30 @@ func retiredNodeMaterial(m glivela.ImportMaterial, change RetireLandingChange, e
 				return m, nil, refused
 			}
 		}
+	} else {
+		for id, resource := range next.ServerTransports {
+			if resource.EgressID != change.ID || resource.Peer.Relay != nil {
+				continue
+			}
+			replaced, stillUsed := false, false
+			for _, account := range m.Plan.Accounts {
+				for _, grant := range account.Grants {
+					if grant.EntryID != resource.EntryID || grant.AccountID != resource.AccountID ||
+						(grant.EgressID != change.ID && grant.IPv4EgressID != change.ID) || m.DeletedRoutes[grant.ID] {
+						continue
+					}
+					if m.LandingGroupBindings[grant.ID].Replaces(grant, change.ID) {
+						replaced = true
+					} else {
+						stillUsed = true
+					}
+				}
+			}
+			if replaced && !stillUsed {
+				delete(next.ServerTransports, id)
+				removed[id] = true
+			}
+		}
 	}
 	next.ProtocolSecrets = maps.Clone(m.ProtocolSecrets)
 	next.HysteriaSecrets = maps.Clone(m.HysteriaSecrets)
@@ -214,8 +260,14 @@ func retiredNodeMaterial(m glivela.ImportMaterial, change RetireLandingChange, e
 	for i := range accounts {
 		a := &accounts[i]
 		a.Grants = slices.Clone(a.Grants)
+		retainedCredentials := map[string]bool{}
 		for _, grant := range a.Grants {
 			if grant.EgressID != change.ID && grant.IPv4EgressID != change.ID && (!entry || grant.EntryID != change.ID) {
+				continue
+			}
+			if !entry && m.LandingGroupBindings[grant.ID].Replaces(grant, change.ID) {
+				retainedCredentials[grant.Route.ID] = true
+				delete(next.ManagedRouteLandings, grant.ID)
 				continue
 			}
 			if grant.Enabled {
@@ -224,12 +276,16 @@ func retiredNodeMaterial(m glivela.ImportMaterial, change RetireLandingChange, e
 			removedRoutes[grant.ID] = true
 			delete(next.DeletedRoutes, grant.ID)
 			delete(next.ManagedRouteLandings, grant.ID)
+			delete(next.LandingGroupBindings, grant.ID)
 			delete(next.PooledRoutes, grant.ID)
 		}
 		a.Grants = slices.DeleteFunc(a.Grants, func(g glivela.RouteGrant) bool { return removedRoutes[g.ID] })
 		removedCredentials := map[string]bool{}
 		a.Credentials = slices.Clone(a.Credentials)
 		for _, c := range a.Credentials {
+			if retainedCredentials[c.ID] {
+				continue
+			}
 			if c.EgressID != change.ID && (!entry || c.EntryID != change.ID) {
 				continue
 			}
@@ -417,8 +473,18 @@ func projectRetiredLandings(nodes map[string]Node, m glivela.ImportMaterial) (ma
 		}
 		desired := node.Desired.clone()
 		retired := func(id string) bool { _, ok := m.RetiredLandings[id]; return ok }
-		desired.Entry.Credentials = slices.DeleteFunc(desired.Entry.Credentials, func(c glivela.CredentialMaterial) bool { return retired(c.Credential.EgressID) })
-		desired.Entry.Grants = slices.DeleteFunc(desired.Entry.Grants, func(g glivela.RouteGrant) bool { return retired(g.EgressID) || retired(g.IPv4EgressID) })
+		retained := map[string]bool{}
+		desired.Entry.Grants = slices.DeleteFunc(desired.Entry.Grants, func(g glivela.RouteGrant) bool {
+			binding := m.LandingGroupBindings[g.ID]
+			if retired(g.EgressID) && !binding.Replaces(g, g.EgressID) || retired(g.IPv4EgressID) && !binding.Replaces(g, g.IPv4EgressID) {
+				return true
+			}
+			retained[g.Route.ID] = true
+			return false
+		})
+		desired.Entry.Credentials = slices.DeleteFunc(desired.Entry.Credentials, func(c glivela.CredentialMaterial) bool {
+			return retired(c.Credential.EgressID) && !retained[c.Credential.ID]
+		})
 		desired.Entry.Peers = slices.DeleteFunc(desired.Entry.Peers, func(p glivela.RoutePeer) bool { return retired(p.EgressID) })
 		desired.EntryNetwork.Peers = slices.DeleteFunc(desired.EntryNetwork.Peers, func(p EntryPeer) bool { return retired(p.EgressID) })
 		desired.EntryNetwork.SpeedPeers = slices.DeleteFunc(desired.EntryNetwork.SpeedPeers, func(p EntrySpeedPeer) bool { return retired(p.LandingID) })

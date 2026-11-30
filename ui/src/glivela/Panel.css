@@ -1199,3 +1199,34 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
  .gl-corridor-dock-grid{grid-template-columns:1fr;}
  .gl-corridor-stage{padding:10px;}
 }
+.gl-landing-group-list,
+.gl-landing-group-binding {
+ display:grid;
+ gap:.75rem;
+}
+.gl-landing-group-members {
+ display:grid;
+ gap:.5rem;
+ padding:0;
+ list-style:none;
+}
+.gl-landing-group-members li {
+ display:flex;
+ flex-wrap:wrap;
+ align-items:center;
+ justify-content:space-between;
+ gap:.5rem;
+}
+.gl-landing-group-binding label {
+ display:grid;
+ gap:.35rem;
+}
+.gl-landing-group-binding select {
+ min-width:0;
+ min-height:32px;
+ padding:.3rem .55rem;
+ border:1px solid var(--gl-line);
+ border-radius:calc(var(--radius) * .6);
+ background:var(--gl-control);
+ color:var(--gl-text);
+}

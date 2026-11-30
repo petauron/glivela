@@ -5,6 +5,7 @@ import { LatencyCell, latencyKey, type RouteLatency } from "./RouteLatency";
 import { LinkSpeed, RouteSpeedSummary, speedKey, useLinkSpeed, type SpeedBody, type SpeedList } from "./LinkSpeed";
 import { formatNodeWithFlag, isSuspensionActive, nodeRegionSearchText, routeLabels } from "./control-format";
 import { NodeLabel } from "./NodeLabel";
+import { LandingGroupRouteEditor } from "./LandingGroups";
 import type { Inventory, Route } from "./control-types";
 import { PathMTU } from "./PathMTU";
 import { accountDisplayLabel, evaluateLiveRouteStage } from "./route-delivery";
@@ -99,7 +100,13 @@ export function RouteWorkspace({
   const nodeName = (id: string) => names.get(id) ?? id;
   const nodeLabelText = (id: string) => formatNodeWithFlag(nodeName(id), regions?.get(id));
   const poolName = (id?: string) => (id ? poolsById.get(id)?.name ?? id : "");
-  const label = (row: Route) => `${nodeName(row.entryId)} → ${nodeName(row.egressId)}`;
+  const groupName = (id: string) => inventory.landingGroups?.find((item) => item.id === id)?.name ?? id;
+  const groupedName = (row: Route, landingId: string) => {
+    const binding = row.landingGroup;
+    const groupId = landingId === row.ipv4EgressId ? binding?.ipv4GroupId : binding?.primaryGroupId;
+    return binding?.active && groupId ? groupName(groupId) : nodeName(landingId);
+  };
+  const label = (row: Route) => `${nodeName(row.entryId)} → ${groupedName(row, row.egressId)}`;
   const accountName = (id: string) => accountDisplayLabel(inventory.accounts, id);
   const landingIds = (row: Route) => [...new Set([row.egressId, row.ipv4EgressId].filter((id): id is string => !!id))];
   const isThreeHop = (row: Route) => !!row.relayId || !!row.relayPoolId;
@@ -116,8 +123,14 @@ export function RouteWorkspace({
     const account = inventory.accounts.find((item) => item.account.id === row.accountId);
     if (account && !account.account.plan.enabled) return { enabled: false, detail: "账户已停用，线路开关仍为启用。" };
     if (row.state === "policy-disabled") return { enabled: false, detail: "账户额度或策略限制了此线路，线路开关仍为启用。" };
-    if (row.state === "temporarily-suspended" || landingIds(row).some(paused) || paused(row.entryId) || (!!row.relayId && paused(row.relayId))) {
+    if (row.state === "temporarily-suspended" || paused(row.entryId) || (!row.landingGroup?.active && landingIds(row).some(paused)) || (!!row.relayId && paused(row.relayId))) {
       return { enabled: false, detail: "相关入口、中转或落地暂时停用，线路开关仍为启用。" };
+    }
+    if (row.landingGroup?.active) {
+      if (!row.landingGroup.applied) return { enabled: false, label: "待应用", detail: "等待入口应用当前落地组配置。" };
+      return row.state === "verified"
+        ? { enabled: true, detail: "落地组路径已核验。" }
+        : { enabled: false, label: "待核验", detail: "等待所选落地组路径通过探测。" };
     }
     if (row.relayPoolId) {
       const admitted = row.activeRelayIds ? row.activeRelayIds.length : row.activeRelays ?? 0;
@@ -159,7 +172,7 @@ export function RouteWorkspace({
   for (const row of shown) groups.set(row.entryId, [...(groups.get(row.entryId) ?? []), row]);
   const itemKey = (row: Route, landingId: string) => `server/${row.id}/${landingId}`;
   const current = shown.find((row) => landingIds(row).some((landingId) => itemKey(row, landingId) === selected));
-  const currentPooled = current ? pooledSummary(current) : undefined;
+  const currentPooled = current && !current.landingGroup?.active ? pooledSummary(current) : undefined;
   const currentDeliveryStage = current ? evaluateLiveRouteStage(inventory, current, latency.now) : undefined;
 
   useEffect(() => {
@@ -344,7 +357,7 @@ export function RouteWorkspace({
                   landingIds(row).map((landingId, index) => {
                     const status = listState(row);
                     const summary = pooledSummary(row);
-                    const name = nodeName(landingId);
+                    const name = groupedName(row, landingId);
                     const meta = [
                       row.relayPoolId
                         ? `经池 ${poolName(row.relayPoolId)} (${summary?.admittedCount ?? 0}/${summary?.totalMembers ?? 0})`
@@ -379,14 +392,16 @@ export function RouteWorkspace({
                           </div>
                         </td>
                         <td>
-                          {summary ? (
+                          {row.landingGroup?.active ? (
+                            <span className="gl-secondary">落地组探活</span>
+                          ) : summary ? (
                             <PooledLatencyCell summary={summary} />
                           ) : (
                             <LatencyCell hideEmpty value={routeLatency(row, landingId)} now={latency.now} failed={!!latency.error} />
                           )}
                         </td>
                         <td>
-                          {row.relayPoolId ? (
+                          {row.landingGroup?.active ? "—" : row.relayPoolId ? (
                             <span className="gl-secondary">池化三跳</span>
                           ) : row.relayId ? (
                             "—"
@@ -489,8 +504,8 @@ export function RouteWorkspace({
                   : current.relayId
                     ? [{ title: "中转", value: nodeName(current.relayId), nodeId: current.relayId }]
                     : []),
-                { title: "落地", value: nodeName(current.egressId), nodeId: current.egressId },
-                ...(current.ipv4EgressId ? [{ title: "IPv4 落地", value: nodeName(current.ipv4EgressId), nodeId: current.ipv4EgressId }] : []),
+                { title: "落地", value: groupedName(current, current.egressId), nodeId: current.landingGroup?.active && current.landingGroup.primaryGroupId ? undefined : current.egressId },
+                ...(current.ipv4EgressId ? [{ title: "IPv4 落地", value: groupedName(current, current.ipv4EgressId), nodeId: current.landingGroup?.active && current.landingGroup.ipv4GroupId ? undefined : current.ipv4EgressId }] : []),
                 ...(current.landingAddress ? [{ title: "落地地址", value: `${current.landingAddress}:${current.port || 24000}` }] : []),
                 ...(current.egressIp ? [{ title: "指定出口", value: current.egressIp }] : []),
                 ...(current.ingressFamily ? [{ title: "入中转地址族", value: current.ingressFamily.toUpperCase() }] : []),
@@ -516,6 +531,17 @@ export function RouteWorkspace({
               </div>
             ))}
           </div>
+          {!current.pendingLegacyCutover && !current.retiringLegacyTransport && !current.clientChainId ? (
+            <LandingGroupRouteEditor
+              key={current.id}
+              route={current}
+              groups={inventory.landingGroups ?? []}
+              entryCapable={inventory.runtimes.some((runtime) => runtime.id === current.entryId && runtime.landingGroupCapable)}
+              names={names}
+              disabled={disabled}
+              save={save}
+            />
+          ) : null}
           <p className="gl-context-copy">{listState(current).detail}</p>
           <p className="gl-context-copy">{current.udp ? "UDP 已配置，节点应用后写入订阅；请刷新订阅。" : "UDP 未启用。"} UDP 443 保持阻断。</p>
           <p className="gl-context-copy">
@@ -553,7 +579,7 @@ export function RouteWorkspace({
             <p className="gl-secondary">线路 ID：{current.id}</p>
           </details>
 
-          {currentPooled ? (
+          {current.landingGroup?.active ? null : currentPooled ? (
             <section className="gl-route-latencies">
               <h3>完整路径探活与逐段 TCP 延迟</h3>
               <p className="gl-context-copy">

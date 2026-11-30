@@ -35,6 +35,7 @@ type Node struct {
 	EntryHealthBarrierAt    time.Time             `json:"entryHealthBarrierAt,omitempty"`
 	MaxLandingRenderVersion uint8                 `json:"maxLandingRenderVersion,omitempty"`
 	MaxEntryRenderVersion   uint8                 `json:"maxEntryRenderVersion,omitempty"`
+	LandingGroupCapable     bool                  `json:"landingGroupCapable,omitempty"`
 }
 
 const nodesHeartbeatFlushInterval = 30 * time.Second
@@ -420,6 +421,7 @@ func (s *Store) Exchange(ctx context.Context, certificate string, receipt *Obser
 			}
 			if node.Desired.Entry != nil {
 				node.MaxEntryRenderVersion = copyReceipt.MaxEntryRenderVersion
+				node.LandingGroupCapable = node.LandingGroupCapable || copyReceipt.LandingGroupCapable
 			}
 		}
 	}
@@ -447,7 +449,7 @@ func (s *Store) Exchange(ctx context.Context, certificate string, receipt *Obser
 	}
 	poolChanged := false
 	if s.business != nil && !s.business.faulted && s.business.material.Ownership != nil && runtimeFresh(node, now) {
-		if node.Desired.Landing != nil && len(s.business.material.PooledRoutes) > 0 {
+		if node.Desired.Landing != nil && (len(s.business.material.PooledRoutes) > 0 || len(s.business.material.LandingGroupBindings) > 0) {
 			receiptChanged := !runtimeFresh(old, now) || old.Receipt == nil || node.Receipt == nil || old.Receipt.AppliedReceipt != node.Receipt.AppliedReceipt || old.MaxLandingRenderVersion != node.MaxLandingRenderVersion || !samePeerIdentityPtr(old.Receipt.ManagementIdentity, node.Receipt.ManagementIdentity)
 			if receiptChanged {
 				var err error
@@ -557,6 +559,7 @@ func (s *Store) exchangeRequiresCommitLocked(certificate string, old, current No
 		old.Desired.ConfigSHA256 != current.Desired.ConfigSHA256 ||
 		old.MaxLandingRenderVersion != current.MaxLandingRenderVersion ||
 		old.MaxEntryRenderVersion != current.MaxEntryRenderVersion ||
+		old.LandingGroupCapable != current.LandingGroupCapable ||
 		!reflect.DeepEqual(old.EntryQuota, current.EntryQuota) {
 		return true
 	}
@@ -569,6 +572,7 @@ func (s *Store) exchangeRequiresCommitLocked(certificate string, old, current No
 	if old.Receipt.AppliedReceipt != current.Receipt.AppliedReceipt ||
 		old.Receipt.MaxLandingRenderVersion != current.Receipt.MaxLandingRenderVersion ||
 		old.Receipt.MaxEntryRenderVersion != current.Receipt.MaxEntryRenderVersion ||
+		old.Receipt.LandingGroupCapable != current.Receipt.LandingGroupCapable ||
 		!samePeerIdentityPtr(old.Receipt.ManagementIdentity, current.Receipt.ManagementIdentity) ||
 		!sameSteadyEntryHealth(old.Receipt.EntryHealth, current.Receipt.EntryHealth) {
 		return true

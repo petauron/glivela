@@ -36,6 +36,7 @@ type Observation struct {
 	glivela.AppliedReceipt
 	MaxLandingRenderVersion uint8                   `json:"maxLandingRenderVersion,omitempty"`
 	MaxEntryRenderVersion   uint8                   `json:"maxEntryRenderVersion,omitempty"`
+	LandingGroupCapable     bool                    `json:"landingGroupCapable,omitempty"`
 	EntryHealth             *EntryHealthReport      `json:"entryHealth,omitempty"`
 	Traffic                 *EntryTraffic           `json:"traffic,omitempty"`
 	Observatory             *EntryObservatoryReport `json:"observatory,omitempty"`

@@ -92,6 +92,7 @@ func (a BusinessAccount) MarshalJSON() ([]byte, error) {
 // endpoint-private-key, certificate-private-key or retained-source fields.
 // Historical statuses are not current runtime-health evidence.
 type BusinessInventory struct {
+	LandingGroups     []LandingGroupView                  `json:"landingGroups,omitempty"`
 	ServerTransports  []ServerTransportView               `json:"serverTransports"`
 	RelayPools        []RelayPoolView                     `json:"relayPools"`
 	EntryRelayConfigs map[string]glivela.EntryRelayConfig `json:"entryRelayConfigs,omitempty"`
@@ -120,48 +121,50 @@ type RouteTrafficSample struct {
 }
 
 type BusinessRoute struct {
-	UDP                     bool                `json:"udp"`
-	ClientChainID           string              `json:"clientChainId,omitempty"`
-	RelayPoolID             string              `json:"relayPoolId,omitempty"`
-	PendingRelayPoolID      string              `json:"pendingRelayPoolId,omitempty"`
-	PendingLegacyCutover    bool                `json:"pendingLegacyCutover,omitempty"`
-	RetiringLegacyTransport bool                `json:"retiringLegacyTransport,omitempty"`
-	RelayID                 string              `json:"relayId,omitempty"`
-	ActiveRelays            int                 `json:"activeRelays,omitempty"`
-	ActiveRelayIDs          []string            `json:"activeRelayIds,omitempty"`
-	LandingAddress          string              `json:"landingAddress,omitempty"`
-	ExpectedExit            string              `json:"expectedExit,omitempty"`
-	EgressIP                string              `json:"egressIp,omitempty"`
-	IngressFamily           string              `json:"ingressFamily,omitempty"`
-	Name                    string              `json:"name,omitempty"`
-	Port                    int                 `json:"port"`
-	IPv4Port                int                 `json:"ipv4Port,omitempty"`
-	ID                      string              `json:"id"`
-	AccountID               string              `json:"accountId"`
-	EntryID                 string              `json:"entryId"`
-	EgressID                string              `json:"egressId"`
-	IPv4EgressID            string              `json:"ipv4EgressId,omitempty"`
-	Enabled                 bool                `json:"enabled"`
-	HideNative              bool                `json:"hideNative"`
-	State                   string              `json:"state"`
-	TrafficSample           *RouteTrafficSample `json:"trafficSample,omitempty"`
+	LandingGroup            *LandingGroupBindingView `json:"landingGroup,omitempty"`
+	UDP                     bool                     `json:"udp"`
+	ClientChainID           string                   `json:"clientChainId,omitempty"`
+	RelayPoolID             string                   `json:"relayPoolId,omitempty"`
+	PendingRelayPoolID      string                   `json:"pendingRelayPoolId,omitempty"`
+	PendingLegacyCutover    bool                     `json:"pendingLegacyCutover,omitempty"`
+	RetiringLegacyTransport bool                     `json:"retiringLegacyTransport,omitempty"`
+	RelayID                 string                   `json:"relayId,omitempty"`
+	ActiveRelays            int                      `json:"activeRelays,omitempty"`
+	ActiveRelayIDs          []string                 `json:"activeRelayIds,omitempty"`
+	LandingAddress          string                   `json:"landingAddress,omitempty"`
+	ExpectedExit            string                   `json:"expectedExit,omitempty"`
+	EgressIP                string                   `json:"egressIp,omitempty"`
+	IngressFamily           string                   `json:"ingressFamily,omitempty"`
+	Name                    string                   `json:"name,omitempty"`
+	Port                    int                      `json:"port"`
+	IPv4Port                int                      `json:"ipv4Port,omitempty"`
+	ID                      string                   `json:"id"`
+	AccountID               string                   `json:"accountId"`
+	EntryID                 string                   `json:"entryId"`
+	EgressID                string                   `json:"egressId"`
+	IPv4EgressID            string                   `json:"ipv4EgressId,omitempty"`
+	Enabled                 bool                     `json:"enabled"`
+	HideNative              bool                     `json:"hideNative"`
+	State                   string                   `json:"state"`
+	TrafficSample           *RouteTrafficSample      `json:"trafficSample,omitempty"`
 }
 
 type BusinessRuntime struct {
-	CertificateID     string    `json:"certificateId"`
-	HostID            string    `json:"hostId,omitempty"`
-	ID                string    `json:"id"`
-	Role              string    `json:"role"`
-	Revision          uint64    `json:"revision,string"`
-	AppliedRevision   uint64    `json:"appliedRevision,string,omitempty"`
-	RuntimeReady      bool      `json:"runtimeReady"`
-	RelayPoolCapable  bool      `json:"relayPoolCapable,omitempty"`
-	PublicIPv4        string    `json:"publicIpv4,omitempty"`
-	PublicIPv6        string    `json:"publicIpv6,omitempty"`
-	EgressIP          string    `json:"egressIp,omitempty"`
-	OccupiedPort24000 []string  `json:"occupiedPort24000,omitempty"`
-	ReportedAt        time.Time `json:"reportedAt"`
-	Peers             []string  `json:"peers"`
+	CertificateID       string    `json:"certificateId"`
+	HostID              string    `json:"hostId,omitempty"`
+	ID                  string    `json:"id"`
+	Role                string    `json:"role"`
+	Revision            uint64    `json:"revision,string"`
+	AppliedRevision     uint64    `json:"appliedRevision,string,omitempty"`
+	RuntimeReady        bool      `json:"runtimeReady"`
+	RelayPoolCapable    bool      `json:"relayPoolCapable,omitempty"`
+	LandingGroupCapable bool      `json:"landingGroupCapable,omitempty"`
+	PublicIPv4          string    `json:"publicIpv4,omitempty"`
+	PublicIPv6          string    `json:"publicIpv6,omitempty"`
+	EgressIP            string    `json:"egressIp,omitempty"`
+	OccupiedPort24000   []string  `json:"occupiedPort24000,omitempty"`
+	ReportedAt          time.Time `json:"reportedAt"`
+	Peers               []string  `json:"peers"`
 }
 
 type BusinessNode struct {
@@ -355,19 +358,20 @@ func (s *Store) Business() BusinessInventory {
 			}
 			capable, pubV4, pubV6, egressIP, occupied24000 := runtimeRelayMetadata(node, nil)
 			view.Runtimes = append(view.Runtimes, BusinessRuntime{
-				CertificateID:     node.CertificateID,
-				ID:                node.ID,
-				Role:              role,
-				Revision:          node.Desired.Revision,
-				AppliedRevision:   appliedRev,
-				RuntimeReady:      s.availableRuntime(node, time.Now()),
-				RelayPoolCapable:  capable,
-				PublicIPv4:        pubV4,
-				PublicIPv6:        pubV6,
-				EgressIP:          egressIP,
-				OccupiedPort24000: occupied24000,
-				ReportedAt:        node.ReportedAt,
-				Peers:             peers,
+				CertificateID:       node.CertificateID,
+				ID:                  node.ID,
+				Role:                role,
+				Revision:            node.Desired.Revision,
+				AppliedRevision:     appliedRev,
+				RuntimeReady:        s.availableRuntime(node, time.Now()),
+				RelayPoolCapable:    capable,
+				LandingGroupCapable: node.LandingGroupCapable,
+				PublicIPv4:          pubV4,
+				PublicIPv6:          pubV6,
+				EgressIP:            egressIP,
+				OccupiedPort24000:   occupied24000,
+				ReportedAt:          node.ReportedAt,
+				Peers:               peers,
 			})
 			if node.EntryQuota != nil {
 				view.Endpoints = append(view.Endpoints, BusinessEndpoint{ID: node.ID, EntryID: node.ID, Name: node.ID, NextResetAt: node.EntryQuota.NextResetAt.Format(time.RFC3339)})
@@ -434,6 +438,7 @@ func (s *Store) Business() BusinessInventory {
 	slices.SortFunc(view.Endpoints, func(a, b BusinessEndpoint) int { return strings.Compare(a.ID, b.ID) })
 	now := time.Now().UTC()
 	view.RelayPools = s.relayPoolViewsLocked(now)
+	view.LandingGroups = s.landingGroupViewsLocked(now)
 	if len(m.EntryRelayConfigs) > 0 {
 		view.EntryRelayConfigs = make(map[string]glivela.EntryRelayConfig, len(m.EntryRelayConfigs))
 		for id, cfg := range m.EntryRelayConfigs {
@@ -483,6 +488,17 @@ func (s *Store) Business() BusinessInventory {
 				continue
 			}
 			state := "unverified"
+			binding := m.LandingGroupBindings[grant.ID]
+			var landingGroup *LandingGroupBindingView
+			if binding.Revision != 0 {
+				for _, entry := range s.nodes {
+					if entry.ID == grant.EntryID {
+						info := s.landingGroupBindingViewLocked(entry, grant.ID, binding, now)
+						landingGroup = &info
+						break
+					}
+				}
+			}
 			if !grant.Enabled {
 				state = "disabled"
 			} else if m.Ownership != nil && !s.business.faulted {
@@ -492,6 +508,12 @@ func (s *Store) Business() BusinessInventory {
 				}
 				for _, entry := range s.nodes {
 					if projectionErr != nil || entry.ID != grant.EntryID || entry.Desired.Entry == nil || !effective.Deployable() || !s.availableRuntime(entry, now) {
+						continue
+					}
+					if binding.Active {
+						if s.landingGroupBindingReadyLocked(entry, grant, binding, now) {
+							state = "verified"
+						}
 						continue
 					}
 					if grant.RelayPoolID != "" {
@@ -505,7 +527,8 @@ func (s *Store) Business() BusinessInventory {
 					}
 				}
 			}
-			if s.suspended(grant.EntryID, now) || s.suspended(grant.EgressID, now) || s.suspended(grant.IPv4EgressID, now) {
+			if s.suspended(grant.EntryID, now) || !binding.Replaces(grant, grant.EgressID) && s.suspended(grant.EgressID, now) ||
+				!binding.Replaces(grant, grant.IPv4EgressID) && s.suspended(grant.IPv4EgressID, now) {
 				state = "temporarily-suspended"
 			}
 			port, ipv4Port, activeRelays := 0, 0, 0
@@ -520,6 +543,28 @@ func (s *Store) Business() BusinessInventory {
 			for _, entry := range s.nodes {
 				if entry.ID != grant.EntryID || entry.Desired.Entry == nil {
 					continue
+				}
+				if binding.Active {
+					groupRoute := landingGroupRoute(entry.Desired.Entry, grant.ID)
+					if binding.PrimaryGroupID != "" {
+						port = glivela.RelayPoolPort
+					}
+					if binding.IPv4GroupID != "" {
+						ipv4Port = glivela.RelayPoolPort
+					}
+					if grant.RelayPoolID != "" {
+						usedEdges := map[string]bool{}
+						for _, candidate := range groupRoute.Primary.Candidates {
+							usedEdges[candidate.RelayEdgeID] = true
+						}
+						for _, edge := range entry.Desired.Entry.RelayEdges {
+							if usedEdges[edge.ID] && !slices.Contains(activeRelayIDs, edge.RelayNodeID) {
+								activeRelayIDs = append(activeRelayIDs, edge.RelayNodeID)
+							}
+						}
+						activeRelays = len(activeRelayIDs)
+						continue
+					}
 				}
 				if grant.RelayPoolID != "" {
 					port = glivela.RelayPoolPort
@@ -537,13 +582,13 @@ func (s *Store) Business() BusinessInventory {
 					continue
 				}
 				for _, peer := range entry.Desired.Entry.Peers {
-					if peer.PeerKey() == grant.PeerKey() {
+					if peer.PeerKey() == grant.PeerKey() && !binding.Replaces(grant, grant.EgressID) {
 						port = peer.Port
 						if peer.Relay != nil {
 							relayID = peer.Relay.NodeID
 						}
 					}
-					if peer.EgressID == grant.IPv4EgressID {
+					if peer.EgressID == grant.IPv4EgressID && !binding.Replaces(grant, grant.IPv4EgressID) {
 						ipv4Port = peer.Port
 					}
 				}
@@ -563,6 +608,7 @@ func (s *Store) Business() BusinessInventory {
 				}
 			}
 			view.Routes = append(view.Routes, BusinessRoute{
+				LandingGroup:            landingGroup,
 				UDP:                     grant.UDP,
 				ClientChainID:           grant.ClientChainID,
 				RelayPoolID:             grant.RelayPoolID,
@@ -617,20 +663,21 @@ func (s *Store) Business() BusinessInventory {
 		}
 		capable, pubV4, pubV6, egressIP, occupied24000 := runtimeRelayMetadata(node, &m)
 		view.Runtimes = append(view.Runtimes, BusinessRuntime{
-			CertificateID:     node.CertificateID,
-			HostID:            hostID,
-			ID:                node.ID,
-			Role:              role,
-			Revision:          node.Desired.Revision,
-			AppliedRevision:   appliedRev,
-			RuntimeReady:      s.availableRuntime(node, time.Now()),
-			RelayPoolCapable:  capable,
-			PublicIPv4:        pubV4,
-			PublicIPv6:        pubV6,
-			EgressIP:          egressIP,
-			OccupiedPort24000: occupied24000,
-			ReportedAt:        node.ReportedAt,
-			Peers:             peers,
+			CertificateID:       node.CertificateID,
+			HostID:              hostID,
+			ID:                  node.ID,
+			Role:                role,
+			Revision:            node.Desired.Revision,
+			AppliedRevision:     appliedRev,
+			RuntimeReady:        s.availableRuntime(node, time.Now()),
+			RelayPoolCapable:    capable,
+			LandingGroupCapable: node.LandingGroupCapable,
+			PublicIPv4:          pubV4,
+			PublicIPv6:          pubV6,
+			EgressIP:            egressIP,
+			OccupiedPort24000:   occupied24000,
+			ReportedAt:          node.ReportedAt,
+			Peers:               peers,
 		})
 	}
 	slices.SortFunc(view.Nodes, func(a, b BusinessNode) int { return strings.Compare(a.ID, b.ID) })
