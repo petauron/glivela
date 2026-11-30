@@ -3,6 +3,7 @@ import { SelectControl } from "@/components/SelectControl";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import type { RelayPoolMember } from "./control-types";
+import { usePrivacy } from "./PrivacyContext";
 import type { RelayHostAddresses } from "./relay-pool-model";
 
 const addressFamilies = [
@@ -16,6 +17,7 @@ export function RelayMemberAddressEditor({ member, addresses, disabled, onChange
   disabled: boolean;
   onChange: (patch: Partial<RelayPoolMember>) => void;
 }) {
+  const privacy = usePrivacy();
   const id = useId();
   const missingIngress = !member.ingressIpv4?.trim() && !member.ingressIpv6?.trim();
   const missingEgress = !member.egressIpv4?.trim() && !member.egressIpv6?.trim();
@@ -38,7 +40,7 @@ export function RelayMemberAddressEditor({ member, addresses, disabled, onChange
                 disabled={disabled}
                 value={choices.includes(current) ? current : ""}
                 placeholder={`选择公网 ${family}`}
-                options={choices.map((address) => ({ value: address, label: address }))}
+                options={choices.map((address) => ({ value: address, label: privacy.ip(address) }))}
                 onValueChange={(address) => onChange({ [ingress]: address, [egress]: member[egress]?.trim() || address })}
               />
             </Field>
@@ -49,6 +51,7 @@ export function RelayMemberAddressEditor({ member, addresses, disabled, onChange
             <FieldLabel htmlFor={`${id}-${ingress}`}>入站 {family}（24000）</FieldLabel>
             <Input
               id={`${id}-${ingress}`}
+              type={privacy.masked ? "password" : "text"}
               disabled={disabled}
               placeholder={`例如：${example}`}
               value={member[ingress] ?? ""}
@@ -61,6 +64,7 @@ export function RelayMemberAddressEditor({ member, addresses, disabled, onChange
             <FieldLabel htmlFor={`${id}-${egress}`}>出站源 {family}</FieldLabel>
             <Input
               id={`${id}-${egress}`}
+              type={privacy.masked ? "password" : "text"}
               disabled={disabled}
               placeholder={`例如：${example}`}
               value={member[egress] ?? ""}

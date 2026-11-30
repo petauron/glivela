@@ -8,6 +8,7 @@ import { useControlRequest } from "./ControlAccess";
 import { NodeLabel } from "./NodeLabel";
 import { nodeRegionSearchText } from "./control-format";
 import { qualityCategories, qualityHistory, qualityRecords, qualityStates, serviceResult, unlockSummary, type QualityRecord, type QualityResults, type QualityTarget } from "./quality-model";
+import { usePrivacy } from "./PrivacyContext";
 
 const errors: Record<string, string> = { timeout: "检测超时", docker_unavailable: "节点未准备好已审核的检测镜像或 Docker 不可用", download_failed: "固定版本检测镜像未能下载", invalid_report: "检测未返回匹配此 IP 的有效报告", ip_changed: "实际出口 IP 已变化", detection_failed: "检测或容器清理未确认", target_changed: "节点配置或目标已变化", interrupted: "检测已中断" };
 
@@ -92,26 +93,31 @@ function UnlockDetails({ record }: { record: QualityRecord }) {
 }
 
 export function IPQuality({ control, names, regions }: { control: QualityControl; names: Map<string, string>; regions?: Map<string, string> }) {
+  const privacy = usePrivacy();
   const [query, setQuery] = useState("");
   const { results, error, reload } = control;
+  const displayNameFor = (nodeId: string) => {
+    const resolved = names.get(nodeId) ?? nodeId;
+    return privacy.masked ? privacy.nodeName(nodeId, resolved) : resolved;
+  };
   const regionFor = (record: QualityRecord) =>
     regions?.get(record.nodeId) ??
     (record.target ? regions?.get(record.target.runtimeId) : undefined) ??
     (record.target && !record.check?.historical && record.check?.assessment.status !== "ip_changed"
       ? knownRegionCode(record.check?.report?.regionCode)
       : undefined);
-  const records = control.records.filter(record => `${names.get(record.nodeId) ?? record.nodeId} ${nodeRegionSearchText(regionFor(record))} ${record.address}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+  const records = control.records.filter(record => `${displayNameFor(record.nodeId)} ${nodeRegionSearchText(regionFor(record))} ${privacy.masked ? "" : record.address}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   return <section className="gl-settings-section gl-quality" aria-label="IP 质量与解锁评测">
     <header className="gl-quality-heading"><div><h2>节点质量列表</h2><p className="gl-secondary">按实际出口查看评分与解锁结果，展开可查看分类详情。</p></div><Button variant="outline" onClick={reload}>刷新结果</Button></header>
     <div className="gl-toolbar"><label className="gl-search"><Search aria-hidden="true"/><input aria-label="搜索质量记录" placeholder="搜索节点或出口 IP…" value={query} onChange={event => setQuery(event.target.value)}/></label></div>
-    {error ? <p role="alert">{error}</p> : null}
+    {error ? <p role="alert">{privacy.sanitizeMessage(error)}</p> : null}
     {!results ? <p role="status">{error ? "未能读取评测记录，请刷新重试。" : "正在读取评测记录…"}</p> : !records.length ? <p className="gl-secondary">{query ? "没有匹配的出口记录，可清除筛选查看其他节点。" : "暂无出口记录和检测结果。"}</p> : null}
     <div className="gl-quality-list">{records.map(record => {
       const { check, nodeId, address } = record;
       const regionCode = regionFor(record);
       return <article key={`${nodeId}/${address}`} className="gl-quality-card">
         <details><summary className="gl-quality-row">
-          <span className="gl-quality-identity"><strong><NodeLabel name={names.get(nodeId) ?? nodeId} regionCode={regionCode}/></strong><span className="gl-secondary">{address} · {address.includes(":") ? "IPv6" : "IPv4"}</span></span>
+          <span className="gl-quality-identity"><strong><NodeLabel name={displayNameFor(nodeId)} regionCode={regionCode}/></strong><span className="gl-secondary">{privacy.ip(address)} · {address.includes(":") ? "IPv6" : "IPv4"}</span></span>
           <AssessmentBadge language="zh-CN" assessment={check?.assessment}/><UnlockSummary record={record}/>
           <span className="gl-secondary gl-quality-time">{check?.checkedAt ? <time dateTime={check.checkedAt}>{new Date(check.checkedAt).toLocaleString()}</time> : "尚未检测"}</span>
           <span className="gl-secondary">展开详情</span>
@@ -124,6 +130,7 @@ export function IPQuality({ control, names, regions }: { control: QualityControl
 }
 
 export function QualityRecordDetails({ record, control }: { record: QualityRecord; control: QualityControl }) {
+  const privacy = usePrivacy();
   const { target, check } = record;
   const { busy, startCheck } = control;
   const running = check?.state === "pending" || check?.state === "running";
@@ -135,7 +142,7 @@ export function QualityRecordDetails({ record, control }: { record: QualityRecor
           {check?.error ? <p role="status">{errors[check.error] ?? "检测未完成"}；已有报告保留。</p> : null}
           {check?.report ? <>
             <AssessmentSummary language="zh-CN" assessment={check.assessment} report={check.report} checkedAt={check.checkedAt}/>
-            <p>{[check.report.organization, check.report.asn, check.report.regionName, check.report.city].filter(Boolean).join(" · ")}</p>
+            <p>{[privacy.text(check.report.organization), privacy.text(check.report.asn), check.report.regionName, privacy.text(check.report.city)].filter(Boolean).join(" · ")}</p>
             <UnlockDetails record={record}/>
             <details><summary>来源证据与 IP 风险</summary><p className="gl-secondary">来源原分保留各自量纲，不把缺失值当成零风险。</p><dl>{check.report.scores.map(score => <div key={score.source}><dt>{score.source}</dt><dd>{score.value}</dd></div>)}</dl><p>IPPure：{check.report.ippure?.status === "ok" ? check.report.ippure.riskScore : check.report.ippure?.status ?? "未取得结果"}</p><p>{check.report.riskFactors?.map(factor => `${factor.source} ${factor.kind}: ${factor.value ? "是" : "否"}`).join(" · ")}</p></details>
           </> : <p className="gl-secondary">未取得有效报告，不推测解锁状态或评分。</p>}

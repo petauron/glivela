@@ -28,6 +28,7 @@ import { SelectControl } from "@/components/SelectControl";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import type { Inventory, RelayPoolMember } from "./control-types";
 import { NodeLabel } from "./NodeLabel";
+import { usePrivacy } from "./PrivacyContext";
 import { describeNonOwnedState, formatNodeWithFlag, nodeRegionSearchText } from "./control-format";
 import {
   accountDisplayLabel,
@@ -137,13 +138,15 @@ export function RouteCanvas({
   onClose: () => void;
   onSwitchToClassicForm?: () => void;
 }) {
+  const privacy = usePrivacy();
   const formId = useId();
   const [draft, setDraft] = useState<RouteCanvasDraft>(() =>
     createInitialCanvasDraft(inventory, initialPreset ? { preset: initialPreset } : undefined),
   );
   const [session, setSession] = useState<SaveSessionState>(() => createIdleSaveSession());
   const [activeStep, setActiveStep] = useState<CanvasStep>(() => resolveInitialCanvasStep(initialPreset));
-  const [corridorPreset, setCorridorPreset] = useState(initialPreset);
+  const [corridorPresetCleared, setCorridorPresetCleared] = useState(false);
+  const corridorPreset = corridorPresetCleared ? undefined : initialPreset;
   const [search, setSearch] = useState("");
   const [dragState, setDragState] = useState<SidebarDragState | null>(null);
   const [confirmClassicSwitch, setConfirmClassicSwitch] = useState(false);
@@ -197,34 +200,67 @@ export function RouteCanvas({
     }
   }, [draft.accountId, inventory.accounts, isSubmitting, partialProgress]);
 
-  const nodeName = useCallback((id: string) => names.get(id) ?? id, [names]);
+  const displayInventory = useMemo(() => privacy.displayInventory(inventory), [inventory, privacy]);
+  const displayNames = useMemo(() => privacy.displayNames(names), [names, privacy]);
+  const nodeName = useCallback(
+    (id: string) => displayNames.get(id) ?? (privacy.masked ? privacy.nodeName(id) : id),
+    [displayNames, privacy],
+  );
   const nodeLabelText = useCallback(
     (id: string) => formatNodeWithFlag(nodeName(id), regions?.get(id)),
     [nodeName, regions],
+  );
+  const maskNewPoolText = useCallback(
+    (value: string): string => {
+      if (!privacy.masked || !value) return value;
+      let out = privacy.sanitizeMessage(value);
+      if (draft.relayMode !== "new-pool") return out;
+      const customName = draft.newPool.name.trim();
+      if (customName && customName !== "新建中转池") {
+        const maskedName = privacy.text(customName);
+        out = out.split(`「${customName}」`).join(`「${maskedName}」`);
+      }
+      const maskPoolId = (poolId: string) => {
+        if (!poolId) return;
+        const maskedId = privacy.identifier(poolId);
+        out = out.split(`「${poolId}」`).join(`「${maskedId}」`);
+        out = out.split(`（${poolId}）`).join(`（${maskedId}）`);
+        if (poolId.length >= 3) {
+          const escaped = poolId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          out = out.replace(new RegExp(`(?<![a-zA-Z0-9_-])${escaped}(?![a-zA-Z0-9_-])`, "gi"), maskedId);
+        }
+      };
+      maskPoolId(draft.newPool.id.trim());
+      if (draft.newPool.createdPoolId) {
+        maskPoolId(draft.newPool.createdPoolId);
+      }
+      return out;
+    },
+    [draft.newPool.createdPoolId, draft.newPool.id, draft.newPool.name, draft.relayMode, privacy],
   );
   const runtimesById = useMemo(() => new Map(inventory.runtimes.map((rt) => [rt.id, rt])), [inventory.runtimes]);
   const poolsById = useMemo(() => new Map((inventory.relayPools ?? []).map((p) => [p.id, p])), [inventory.relayPools]);
 
   const validation = useMemo(
-    () => validateRouteCanvasDraft(inventory, names, draft, now, busy || isSubmitting),
-    [busy, draft, inventory, isSubmitting, names, now],
+    () => validateRouteCanvasDraft(displayInventory, displayNames, draft, now, busy || isSubmitting),
+    [busy, displayInventory, displayNames, draft, isSubmitting, now],
   );
 
   const entryCandidates = useMemo(
-    () => evaluateEntryCandidates(inventory, names, draft, now),
-    [draft, inventory, names, now],
+    () => evaluateEntryCandidates(displayInventory, displayNames, draft, now),
+    [displayInventory, displayNames, draft, now],
   );
   const existingPoolCandidates = useMemo(
-    () => evaluateExistingPoolCandidates(inventory, names, draft),
-    [draft, inventory, names],
+    () => evaluateExistingPoolCandidates(displayInventory, displayNames, draft),
+    [displayInventory, displayNames, draft],
   );
   const relayMemberCandidates = useMemo(
-    () => evaluateRelayMemberCandidates(inventory, names, draft, now, relayHostAddresses),
-    [draft, inventory, names, now, relayHostAddresses],
+    () => evaluateRelayMemberCandidates(displayInventory, displayNames, draft, now, relayHostAddresses),
+    [displayInventory, displayNames, draft, now, relayHostAddresses],
   );
   const landingCandidates = useMemo(
-    () => evaluateLandingCandidates(inventory, names, draft, now),
-    [draft, inventory, names, now],
+    () => evaluateLandingCandidates(displayInventory, displayNames, draft, now),
+    [displayInventory, displayNames, draft, now],
   );
 
   const addEntry = useCallback((entryId: string) => {
@@ -383,7 +419,7 @@ export function RouteCanvas({
     });
     setDraft(nextDraft);
     setSession(createIdleSaveSession());
-    setCorridorPreset(undefined);
+    setCorridorPresetCleared(true);
     setActiveStep("landing");
   };
 
@@ -636,12 +672,12 @@ export function RouteCanvas({
     return sidebarContext.items.filter(
       (item) =>
         item.name.toLocaleLowerCase().includes(q) ||
-        item.id.toLocaleLowerCase().includes(q) ||
+        (!privacy.masked && item.id.toLocaleLowerCase().includes(q)) ||
         (sidebarContext.kind !== "existing-pool" &&
           nodeRegionSearchText(regions?.get(item.id)).toLocaleLowerCase().includes(q)) ||
-        item.reasons.some((r) => r.toLocaleLowerCase().includes(q)),
+        item.reasons.some((r) => maskNewPoolText(r).toLocaleLowerCase().includes(q)),
     );
-  }, [regions, search, sidebarContext.items, sidebarContext.kind]);
+  }, [maskNewPoolText, privacy.masked, regions, search, sidebarContext.items, sidebarContext.kind]);
 
   const selectedLandingRuntime = draft.egressId ? runtimesById.get(draft.egressId) : undefined;
   const selectedExistingPool = draft.existingPoolId ? poolsById.get(draft.existingPoolId) : undefined;
@@ -712,7 +748,7 @@ export function RouteCanvas({
             </div>
           ) : inventory.accounts.length === 1 ? (
             <span className="gl-rc-account-pill" data-account-id={inventory.accounts[0].account.id}>
-              所属账户：<strong>{accountDisplayLabel(inventory.accounts, inventory.accounts[0].account.id)}</strong>
+              所属账户：<strong>{accountDisplayLabel(displayInventory.accounts, inventory.accounts[0].account.id)}</strong>
               <small>（单一账户已自动预选{inventory.accounts[0].account.plan.enabled ? "" : " · 已停用"}）</small>
             </span>
           ) : (
@@ -728,9 +764,9 @@ export function RouteCanvas({
                   setDraft((prev) => ({ ...prev, accountId: value }));
                 }}
                 placeholder="请选择此批线路所属账户…"
-                options={inventory.accounts.map((item) => ({
+                options={displayInventory.accounts.map((item) => ({
                   value: item.account.id,
-                  label: accountOptionLabel(inventory.accounts, item),
+                  label: accountOptionLabel(displayInventory.accounts, item),
                 }))}
               />
             </div>
@@ -781,8 +817,8 @@ export function RouteCanvas({
           data-preset-corridor={corridorPreset.corridorId}
           data-preset-kind={corridorPreset.corridorKind}
         >
-          <strong>{corridorPreset.contextTitle}</strong>
-          <span>{corridorPreset.contextNote}</span>
+          <strong>{privacy.sanitizeMessage(corridorPreset.contextTitle)}</strong>
+          <span>{privacy.sanitizeMessage(corridorPreset.contextNote)}</span>
         </div>
       ) : null}
 
@@ -1064,7 +1100,7 @@ export function RouteCanvas({
                         selectedExistingPool ? (
                           <div className="gl-rc-selected-box">
                             <div className="gl-rc-selected-head">
-                              <strong>{selectedExistingPool.name}</strong>
+                              <strong>{privacy.poolName(selectedExistingPool.id, selectedExistingPool.name)}</strong>
                               {!draftLocked ? (
                                 <Button
                                   type="button"
@@ -1091,13 +1127,14 @@ export function RouteCanvas({
                         <div className="gl-rc-new-pool-box" onClick={(e) => e.stopPropagation()}>
                           {draft.newPool.createdPoolId ? (
                             <p className="gl-status" data-tone="good">
-                              新中转池「{draft.newPool.name}」已由控制端创建（rev {draft.newPool.createdRevision ?? "1"}），重试时不会重复建池。
+                              新中转池「{privacy.masked ? privacy.poolName(draft.newPool.createdPoolId, draft.newPool.name) : draft.newPool.name}」已由控制端创建（rev {draft.newPool.createdRevision ?? "1"}），重试时不会重复建池。
                             </p>
                           ) : null}
                           <div className="gl-rc-new-pool-fields">
                             <label>
                               新中转池名称
                               <Input
+                                type={privacy.masked ? "password" : "text"}
                                 aria-label="新中转池名称"
                                 disabled={draftLocked}
                                 value={draft.newPool.name}
@@ -1113,6 +1150,7 @@ export function RouteCanvas({
                             <label>
                               中转池 ID（自动生成随机唯一标识）
                               <Input
+                                type={privacy.masked ? "password" : "text"}
                                 aria-label="新中转池 ID"
                                 disabled={draftLocked}
                                 value={draft.newPool.id}
@@ -1209,8 +1247,8 @@ export function RouteCanvas({
                                     ) : null}
                                   </div>
                                   <small className="gl-rc-member-addr">
-                                    入站 {[member.ingressIpv4, member.ingressIpv6].filter(Boolean).join(" / ") || "需补全"} · 出站{" "}
-                                    {[member.egressIpv4, member.egressIpv6].filter(Boolean).join(" / ") || "需补全"}
+                                    入站 {[member.ingressIpv4, member.ingressIpv6].filter(Boolean).map((addr) => privacy.ip(addr)).join(" / ") || "需补全"} · 出站{" "}
+                                    {[member.egressIpv4, member.egressIpv6].filter(Boolean).map((addr) => privacy.ip(addr)).join(" / ") || "需补全"}
                                   </small>
                                   <RelayMemberAddressEditor
                                     member={member}
@@ -1298,7 +1336,7 @@ export function RouteCanvas({
                         ) : null}
                       </div>
                       <small>
-                        {selectedLandingRuntime?.egressIp ? `默认出口 ${selectedLandingRuntime.egressIp}` : "已登记固定落地"}
+                        {selectedLandingRuntime?.egressIp ? `默认出口 ${privacy.ip(selectedLandingRuntime.egressIp)}` : "已登记固定落地"}
                         {selectedLandingRuntime && !selectedLandingRuntime.runtimeReady ? " · 当前未就绪（待回执）" : ""}
                       </small>
                     </div>
@@ -1364,6 +1402,7 @@ export function RouteCanvas({
                           线路备注名（可选）
                           <Input
                             id={`${formId}-route-name`}
+                            type={privacy.masked ? "password" : "text"}
                             disabled={draftLocked}
                             placeholder="例如：日本固定出口（池化）"
                             value={draft.advanced.routeName}
@@ -1381,6 +1420,7 @@ export function RouteCanvas({
                           落地连接地址（留空使用控制端默认）
                           <Input
                             id={`${formId}-landing-addr`}
+                            type={privacy.masked ? "password" : "text"}
                             disabled={draftLocked}
                             placeholder="留空由控制端按默认传输地址选择"
                             value={draft.advanced.landingAddress}
@@ -1416,7 +1456,7 @@ export function RouteCanvas({
                                   }))
                                 }
                               >
-                                指定 IPv4：{selectedLandingRuntime.publicIpv4}
+                                指定 IPv4：{privacy.ip(selectedLandingRuntime.publicIpv4)}
                               </Button>
                             ) : null}
                             {selectedLandingRuntime.publicIpv6 ? (
@@ -1431,7 +1471,7 @@ export function RouteCanvas({
                                   }))
                                 }
                               >
-                                指定 IPv6：{selectedLandingRuntime.publicIpv6}
+                                指定 IPv6：{privacy.ip(selectedLandingRuntime.publicIpv6)}
                               </Button>
                             ) : null}
                           </div>
@@ -1443,6 +1483,7 @@ export function RouteCanvas({
                             指定出口源 IP（可选）
                             <Input
                               id={`${formId}-egress-ip`}
+                              type={privacy.masked ? "password" : "text"}
                               disabled={draftLocked}
                               placeholder="留空沿用落地默认出口"
                               value={draft.advanced.egressIp}
@@ -1460,8 +1501,9 @@ export function RouteCanvas({
                             期望出口 IP（可选）
                             <Input
                               id={`${formId}-expected-exit`}
+                              type={privacy.masked ? "password" : "text"}
                               disabled={draftLocked}
-                              placeholder={selectedLandingRuntime?.egressIp ? `默认：${selectedLandingRuntime.egressIp}` : "留空沿用默认"}
+                              placeholder={selectedLandingRuntime?.egressIp ? `默认：${privacy.ip(selectedLandingRuntime.egressIp)}` : "留空沿用默认"}
                               value={draft.advanced.expectedExit}
                               onChange={(e) =>
                                 setDraft((prev) => ({
@@ -1584,7 +1626,7 @@ export function RouteCanvas({
                   </div>
                   <div>
                     <span>线路类型</span>
-                    <strong>{validation.summary.relayLabel}</strong>
+                    <strong>{maskNewPoolText(validation.summary.relayLabel)}</strong>
                   </div>
                   <div>
                     <span>固定出口</span>
@@ -1605,7 +1647,7 @@ export function RouteCanvas({
                     <h4>{session.phase === "partial" ? "当前清单已变化，重试待保存项前需先满足以下条件：" : "还需完成以下确认项才能保存："}</h4>
                     <ul>
                       {validation.blockingErrors.map((msg) => (
-                        <li key={msg}>{msg}</li>
+                        <li key={msg}>{maskNewPoolText(msg)}</li>
                       ))}
                     </ul>
                   </div>
@@ -1616,7 +1658,7 @@ export function RouteCanvas({
                     <strong>配置预检提示（配置符合条件，但运行态尚需节点同步或恢复）：</strong>
                     <ul>
                       {validation.runtimeNotices.map((msg) => (
-                        <li key={msg}>{msg}</li>
+                        <li key={msg}>{maskNewPoolText(msg)}</li>
                       ))}
                     </ul>
                   </div>
@@ -1626,10 +1668,10 @@ export function RouteCanvas({
                   <div className="gl-rc-progress-panel" role="status" aria-live="polite" data-save-phase={session.phase}>
                     <p className="gl-rc-progress-summary">
                       {session.phase === "done" ? <CheckCircle2 aria-hidden="true" /> : null}
-                      {session.summaryMessage}
+                      {maskNewPoolText(session.summaryMessage)}
                     </p>
                     {session.reconcileError ? (
-                      <p className="gl-inline-error">回读状态失败详情：{session.reconcileError}</p>
+                      <p className="gl-inline-error">回读状态失败详情：{maskNewPoolText(session.reconcileError)}</p>
                     ) : null}
 
                     {needsExternalAck && session.externalRevisionConflict ? (
@@ -1649,7 +1691,7 @@ export function RouteCanvas({
                           }
                         />
                         <span>
-                          我已核对账户「{selectedAccount ? accountDisplayLabel(inventory.accounts, selectedAccount.account.id) : draft.accountId}」当前修订 R
+                          我已核对账户「{selectedAccount ? accountDisplayLabel(displayInventory.accounts, selectedAccount.account.id) : privacy.accountName(draft.accountId)}」当前修订 R
                           {session.externalRevisionConflict.actualRevision}，确认仅继续提交待保存项（不覆盖他人更改）。
                         </span>
                       </label>
@@ -1659,7 +1701,7 @@ export function RouteCanvas({
                       {draft.relayMode === "new-pool" ? (
                         <li className="gl-rc-result-row" data-row-status={draft.newPool.status}>
                           <span>
-                            前置步骤 · 新建中转池「{draft.newPool.name}」（{draft.newPool.id}）
+                            前置步骤 · 新建中转池「{privacy.masked ? (draft.newPool.createdPoolId ? privacy.poolName(draft.newPool.createdPoolId, draft.newPool.name) : privacy.text(draft.newPool.name)) : draft.newPool.name}」（{privacy.identifier(draft.newPool.id)}）
                           </span>
                           <span
                             className="gl-status"
@@ -1676,9 +1718,9 @@ export function RouteCanvas({
                               : draft.newPool.status === "saving"
                                 ? "创建中…"
                                 : draft.newPool.status === "conflict"
-                                  ? `ID 冲突：${draft.newPool.error ?? ""}`
+                                  ? `ID 冲突：${maskNewPoolText(draft.newPool.error ?? "")}`
                                   : draft.newPool.status === "failed"
-                                    ? `失败：${draft.newPool.error ?? ""}`
+                                    ? `失败：${maskNewPoolText(draft.newPool.error ?? "")}`
                                     : "待创建"}
                           </span>
                         </li>
@@ -1688,7 +1730,7 @@ export function RouteCanvas({
                           <span>
                             <NodeLabel name={nodeName(row.entryId)} regionCode={regions?.get(row.entryId)} /> →{" "}
                             {draft.egressId ? <NodeLabel name={nodeName(draft.egressId)} regionCode={regions?.get(draft.egressId)} /> : "—"}
-                            <small className="gl-route-meta">（{row.routeId.slice(0, 8)}）</small>
+                            <small className="gl-route-meta">（{privacy.masked ? privacy.identifier(row.routeId) : row.routeId.slice(0, 8)}）</small>
                           </span>
                           <div className="gl-rc-result-row-right">
                             <span
@@ -1708,9 +1750,9 @@ export function RouteCanvas({
                                 : row.status === "saving"
                                   ? "顺序提交中…"
                                   : row.status === "reconciled-conflict"
-                                    ? `冲突：${row.error ?? ""}`
+                                    ? `冲突：${maskNewPoolText(row.error ?? "")}`
                                     : row.status === "failed"
-                                      ? `失败：${row.error ?? ""}`
+                                      ? `失败：${maskNewPoolText(row.error ?? "")}`
                                       : "待保存"}
                             </span>
                             {session.phase === "done" && row.status === "saved" && onViewSavedRoute && !isSubmitting ? (
@@ -1907,10 +1949,10 @@ export function RouteCanvas({
                         </Button>
                       </div>
                       {item.reasons.length > 0 ? (
-                        <p className="gl-rc-candidate-reason">{item.reasons.join("；")}</p>
+                        <p className="gl-rc-candidate-reason">{item.reasons.map((r) => maskNewPoolText(r)).join("；")}</p>
                       ) : null}
                       {item.notes.length > 0 ? (
-                        <p className="gl-rc-candidate-note">{item.notes.join(" · ")}</p>
+                        <p className="gl-rc-candidate-note">{item.notes.map((n) => maskNewPoolText(n)).join(" · ")}</p>
                       ) : null}
                     </li>
                   ))}

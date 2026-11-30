@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { SelectControl } from "@/components/SelectControl";
 import { useControlRequest } from "./ControlAccess";
 import { NodeLabel } from "./NodeLabel";
+import { usePrivacy } from "./PrivacyContext";
 
 type PathSnapshot = {
   address: string; checkedAt: string; configured: number; actual: number;
@@ -18,6 +19,7 @@ type PathView = {
 export function PathMTU({ routeId, mode, landingId, landingName, landingRegionCode, disabled }: {
   routeId: string; mode: string; landingId: string; landingName: string; landingRegionCode?: string; disabled: boolean;
 }) {
+  const privacy = usePrivacy();
   const request = useControlRequest();
   const [view, setView] = useState<PathView>();
   const [choice, setChoice] = useState("auto");
@@ -88,7 +90,7 @@ export function PathMTU({ routeId, mode, landingId, landingName, landingRegionCo
   return <section className="gl-path-mtu" aria-label={`${landingName}路径 MTU`}>
     <div className="gl-path-mtu-heading"><h3>路径 MTU</h3><Button size="sm" variant="ghost" disabled={disabled || waiting} onClick={() => void inspect()}>检测</Button></div>
     <p className="gl-context-copy">当前：{snap ? snap.configured ? `手动 ${snap.configured}` : "自动" : "自动 · 未检测"}{snap?.actual ? ` · 路由 MTU ${snap.actual}` : ""}</p>
-    <p className="gl-path-mtu-address"><NodeLabel name={landingName} regionCode={landingRegionCode} />{view?.address ? ` · ${view.address}` : ""}</p>
+    <p className="gl-path-mtu-address"><NodeLabel name={landingName} regionCode={landingRegionCode} />{view?.address ? ` · ${privacy.ip(view.address)}` : ""}</p>
     <div className="gl-path-mtu-controls">
       <div><label htmlFor={`path-mtu-mode-${routeId}-${landingId}`}>模式</label><SelectControl id={`path-mtu-mode-${routeId}-${landingId}`} value={choice} onValueChange={setChoice} disabled={unavailable} options={[{ value: "auto", label: "自动" }, { value: "manual", label: "手动" }]} /></div>
       {choice === "manual" ? <div><label htmlFor={`path-mtu-value-${routeId}-${landingId}`}>MTU</label><Input id={`path-mtu-value-${routeId}-${landingId}`} inputMode="numeric" value={value} onChange={event => setValue(event.target.value)} disabled={unavailable} placeholder={max === null ? "先检测路径" : `${min}～${max}`} aria-invalid={invalid} aria-describedby={`path-mtu-help-${routeId}-${landingId}`} /></div> : null}
@@ -98,6 +100,6 @@ export function PathMTU({ routeId, mode, landingId, landingName, landingRegionCo
     {view && !view.supported ? <p className="gl-context-copy">等待节点能力上报；旧版节点需升级。</p> : null}
     {view && !view.online ? <p className="gl-context-copy">节点离线或尚未就绪。</p> : null}
     {view && view.shared > 1 ? <p className="gl-context-copy">此入口到同一目标的 {view.shared} 条线路共用该设置。</p> : null}
-    {error || message ? <p role={error || view?.result?.state === "failed" ? "alert" : "status"} className={error || view?.result?.state === "failed" ? "gl-path-mtu-error" : "gl-context-copy"}>{error || message}</p> : null}
+    {error || message ? <p role={error || view?.result?.state === "failed" ? "alert" : "status"} className={error || view?.result?.state === "failed" ? "gl-path-mtu-error" : "gl-context-copy"}>{privacy.sanitizeMessage(error || message)}</p> : null}
   </section>;
 }

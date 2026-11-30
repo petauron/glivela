@@ -6,6 +6,7 @@ import { NodeLabel } from "./NodeLabel";
 import { formatNodeWithFlag, groupRuntimesByPhysicalHost, summarizePhysicalHost } from "./control-format";
 import type { Inventory } from "./control-types";
 import { accountDisplayLabel } from "./route-delivery";
+import { usePrivacy } from "./PrivacyContext";
 import {
   buildRouteOverview,
   buildTopologyModel,
@@ -146,12 +147,13 @@ function memberCountText(pool: RouteOverviewConfiguredPool): string {
 function configuredPoolMemberBadge(
   item: RouteOverviewConfiguredPoolMember,
   hasSwitchedRoutes: boolean,
+  maskText: (value?: string) => string,
 ): { text: string; tone: Tone } {
   switch (item.status) {
     case "drained":
       return {
         text: item.slot.member.drainReason
-          ? `已暂停接新连接（${item.slot.member.drainReason}）`
+          ? `已暂停接新连接（${maskText(item.slot.member.drainReason)}）`
           : "已暂停接新连接",
         tone: "warning",
       };
@@ -513,8 +515,8 @@ function legacyGroupHeadline(group: RouteOverviewLegacyGroup): { text: string; t
 }
 
 export function RouteOverview({
-  inventory,
-  names,
+  inventory: rawInventory,
+  names: rawNames,
   regions,
   latencies,
   now,
@@ -545,12 +547,15 @@ export function RouteOverview({
   onCreateTwoHop?: () => void;
   onCreateAccount?: () => void;
 }) {
+  const privacy = usePrivacy();
+  const inventory = useMemo(() => privacy.displayInventory(rawInventory), [privacy, rawInventory]);
+  const names = useMemo(() => privacy.displayNames(rawNames), [privacy, rawNames]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [onlyAttention, setOnlyAttention] = useState(false);
 
   const nodeName = (id: string) => names.get(id) ?? id;
   const nodeLabelText = (id: string, fallbackName?: string) => formatNodeWithFlag(fallbackName ?? nodeName(id), regions?.get(id));
-  const accountName = (id: string) => accountDisplayLabel(inventory.accounts, id);
+  const accountName = (id: string) => privacy.accountName(id, accountDisplayLabel(inventory.accounts, id));
 
   const model = useMemo(
     () =>
@@ -585,7 +590,7 @@ export function RouteOverview({
     if (duplicate || inventory.accounts.length > 1) parts.push(accountName(edge.route.accountId));
     if (edge.route.name) parts.push(edge.route.name);
     if (edge.isIpv4Split) parts.push("IPv4 分流");
-    if (duplicate) parts.push(`#${edge.route.id}`);
+    if (duplicate) parts.push(`#${privacy.identifier(edge.route.id)}`);
     return parts.join(" · ");
   };
 
@@ -826,7 +831,7 @@ export function RouteOverview({
                       ) : (
                         <ul className="gl-overview-member-list" aria-label={`${pool.poolName} 中转节点成员`}>
                           {pool.members.map((item) => {
-                            const badge = configuredPoolMemberBadge(item, pool.switchedRouteCount > 0);
+                            const badge = configuredPoolMemberBadge(item, pool.switchedRouteCount > 0, privacy.text);
                             return (
                               <li key={item.slot.nodeId} className="gl-overview-member-row">
                                 <div className="gl-overview-route-name">
@@ -849,7 +854,7 @@ export function RouteOverview({
                       <summary>配置与技术详情（策略、版本、地址与回执）</summary>
                       <div className="gl-overview-tech-body">
                         <p className="gl-context-copy">
-                          池 ID：{pool.poolId} · 版本 rev {rawPool.revision} · 策略期望候选数{" "}
+                          池 ID：{privacy.identifier(pool.poolId)} · 版本 rev {rawPool.revision} · 策略期望候选数{" "}
                           {rawPool.strategy.expected} · 最大 RTT {rawPool.strategy.maxRttMs}ms · 容差{" "}
                           {rawPool.strategy.tolerance ?? 0}
                         </p>
@@ -872,8 +877,8 @@ export function RouteOverview({
                           <ul className="gl-overview-tech-ips">
                             {pool.members.map((item) => {
                               const m = item.slot.member;
-                              const ingress = [m.ingressIpv4, m.ingressIpv6].filter(Boolean).join(" / ") || "未填写";
-                              const egress = [m.egressIpv4, m.egressIpv6].filter(Boolean).join(" / ") || "未填写";
+                              const ingress = [m.ingressIpv4, m.ingressIpv6].filter(Boolean).map((v) => privacy.ip(v)).join(" / ") || "未填写";
+                              const egress = [m.egressIpv4, m.egressIpv6].filter(Boolean).map((v) => privacy.ip(v)).join(" / ") || "未填写";
                               const rawFlags = [
                                 m.drained ? "drained" : "",
                                 m.nodeSuspended ? "suspended" : "",

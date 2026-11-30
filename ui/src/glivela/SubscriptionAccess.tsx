@@ -2,6 +2,7 @@ import { useState } from "react";
 import { SelectControl } from "@/components/SelectControl";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { usePrivacy } from "./PrivacyContext";
 
 type SubscriptionPreset = "auto" | "mihomo-aethersailor" | "shadowrocket-aethersailor";
 
@@ -14,6 +15,7 @@ function withSubscriptionParams(raw: string, params: Record<string, string>): st
 }
 
 export function SubscriptionAccess({ token }: { token: string }) {
+  const privacy = usePrivacy();
   const [preset, setPreset] = useState<SubscriptionPreset>("auto");
   const [notice, setNotice] = useState("");
   let isURL = false;
@@ -70,7 +72,7 @@ export function SubscriptionAccess({ token }: { token: string }) {
       <div className="gl-secret-step">
         <label>
           第 1 步 · 配套节点订阅（小火箭首页导入）
-          <Input aria-label="配套节点订阅" readOnly value={shadowrocketNodesLink} autoComplete="off" />
+          <Input aria-label="配套节点订阅" readOnly value={privacy.secret(shadowrocketNodesLink)} autoComplete="off" />
         </label>
         <Button
           type="button"
@@ -83,7 +85,7 @@ export function SubscriptionAccess({ token }: { token: string }) {
       <div className="gl-secret-step">
         <label>
           第 2 步 · 原生配置链接（小火箭配置页下载）
-          <Input aria-label="原生配置链接" readOnly value={shadowrocketConfigLink} autoComplete="off" />
+          <Input aria-label="原生配置链接" readOnly value={privacy.secret(shadowrocketConfigLink)} autoComplete="off" />
         </label>
         <Button
           type="button"
@@ -96,7 +98,7 @@ export function SubscriptionAccess({ token }: { token: string }) {
     </> : <>
       <label>
         {isURL ? (preset === "mihomo-aethersailor" ? "OpenClash / Mihomo 分流订阅链接" : "订阅链接") : "订阅链接或新账户标识"}
-        <Input aria-label="订阅链接或新账户标识" readOnly value={link} autoComplete="off" />
+        <Input aria-label="订阅链接或新账户标识" readOnly value={privacy.secret(link)} autoComplete="off" />
       </label>
       {isURL ? (
         <Button

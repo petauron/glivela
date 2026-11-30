@@ -20,6 +20,7 @@ type Response = { nodes: View[] };
 type Body = { action: string; nodeId?: string; expectedRevision?: string; expected?: string; bufferBytes?: number; confirm?: boolean };
 import { NodeLabel } from "./NodeLabel";
 import { useControlRequest } from "./ControlAccess";
+import { usePrivacy } from "./PrivacyContext";
 export function useNetworkOptimization(enabled: boolean) {
   const request = useControlRequest();
   const [nodes, setNodes] = useState<View[]>([]);
@@ -91,6 +92,7 @@ export function NetworkPanel({ nodeId, name, regionCode, control, onClose }: { n
   </Sheet>;
 }
 function NetworkForm({ nodeId, control }: { nodeId: string; control: NetworkControl }) {
+  const privacy = usePrivacy();
   const view = control.nodes.get(nodeId); const snap = view?.snapshot;
   const [confirmed, setConfirmed] = useState(false);
   const waiting = pending(view, control.now);
@@ -117,7 +119,7 @@ function NetworkForm({ nodeId, control }: { nodeId: string; control: NetworkCont
   const result = view?.settings.result;
   const commandText = control.busy ? "提交中…" : command ? result?.state === "failed" ? result.message : result?.state === "succeeded" ? command.action === "inspect" ? "检测完成。" : (command.action === "restore" || command.action === "restore-tcp-budget") ? "已恢复原配置。" : "已应用并确认。" : waiting ? command.action === "inspect" ? "检测中…" : "正在处理…" : "结果未确认，请重新检测。" : "";
   return <div className="flex flex-col gap-4 px-4 pb-6">
-    {control.error ? <p role="alert" className="text-sm text-destructive">{control.error}</p> : null}
+    {control.error ? <p role="alert" className="text-sm text-destructive">{privacy.sanitizeMessage(control.error)}</p> : null}
     <div className="grid grid-cols-2 gap-2" aria-label="网络优化状态">
       <div className="rounded-md border border-border px-3 py-3">
         <div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">BBR</span><Indicator name="BBR" enabled={snap?.congestion === "bbr"} unknown={unknown} failed={false} compact /></div>
@@ -132,8 +134,8 @@ function NetworkForm({ nodeId, control }: { nodeId: string; control: NetworkCont
       <span className="text-xs text-muted-foreground">最近检测：{snap?.checkedAt ? new Date(snap.checkedAt).toLocaleString() : "—"}{snap && !current ? " · 未确认" : ""}</span>
       <Button variant="outline" disabled={disabled} onClick={() => void action("inspect")}>重新检测</Button>
     </div>
-    {snap?.reason ? <p className="text-sm text-muted-foreground">{snap.reason}</p> : null}
-    {commandText ? <p role="status" className={result?.state === "failed" ? "text-sm text-destructive" : "text-sm"}>{commandText}</p> : null}
+    {snap?.reason ? <p className="text-sm text-muted-foreground">{privacy.sanitizeMessage(snap.reason)}</p> : null}
+    {commandText ? <p role="status" className={result?.state === "failed" ? "text-sm text-destructive" : "text-sm"}>{privacy.sanitizeMessage(commandText)}</p> : null}
     {canChange ? <div className="flex flex-col gap-3">
       {snap?.canApply ? <>
         <p className="text-xs text-muted-foreground">内存：{snap?.memoryBytes ? bytes(snap.memoryBytes) : "—"} · 缓冲建议：{chosenBuffer ? bytes(chosenBuffer) : "—"}（按内存）。不降低现有上限；操作可能短暂影响网络。</p>
@@ -152,7 +154,7 @@ function NetworkForm({ nodeId, control }: { nodeId: string; control: NetworkCont
         <dt>当前</dt><dd>{budget.currentPages[0] > 0 ? budget.currentPages.map(p => Number((p * budget.pageBytes / 1048576).toFixed(1))).join(" / ") : "—"}</dd>
         {Boolean(budget.tierMiB) && <><dt>{budget.tierMiB} MiB 档</dt><dd>{budget.targetMiB.join(" / ")}</dd></>}
       </dl>
-      {budget.reason && <p className="text-xs text-muted-foreground">{budget.reason}</p>}
+      {budget.reason && <p className="text-xs text-muted-foreground">{privacy.sanitizeMessage(budget.reason)}</p>}
       {budget.canApply && <div><Button variant="outline" disabled={disabled || !current || !snap?.observed} onClick={() => void budgetAction("apply-tcp-budget")}>应用主机预算</Button></div>}
       {budget.canRestore && <div><Button variant="outline" disabled={disabled || !current || !snap?.observed} onClick={() => void budgetAction("restore-tcp-budget")}>恢复原预算</Button></div>}
     </section>}

@@ -79,6 +79,9 @@ export type RouteCanvasDraft = {
 export type RouteCanvasPreset = {
   corridorId?: string;
   corridorKind?: CorridorBlock["kind"];
+  corridorHubId?: string;
+  corridorPendingPoolId?: string;
+  corridorExitCount?: number;
   relayMode: RelayChoiceMode;
   existingPoolId?: string;
   egressId?: string;
@@ -227,6 +230,7 @@ export function buildCorridorAddEntryPreset(
     return {
       corridorId: corridor.id,
       corridorKind: "direct",
+      corridorHubId: landingId || undefined,
       relayMode: "direct",
       egressId: validLandingId || undefined,
       corridorExitIds: validLandingId ? [validLandingId] : [],
@@ -251,6 +255,8 @@ export function buildCorridorAddEntryPreset(
       return {
         corridorId: corridor.id,
         corridorKind: "pool",
+        corridorHubId: livePool.id,
+        corridorExitCount: exitIds.length,
         relayMode: "existing-pool",
         existingPoolId: livePool.id,
         egressId: uniqueExitId || undefined,
@@ -266,6 +272,7 @@ export function buildCorridorAddEntryPreset(
     return {
       corridorId: corridor.id,
       corridorKind: "pool",
+      corridorHubId: poolId || undefined,
       relayMode: pools.length > 0 ? "existing-pool" : "new-pool",
       corridorExitIds: compatibleLandingIds(exitIds),
       corridorAccountId,
@@ -276,6 +283,7 @@ export function buildCorridorAddEntryPreset(
   }
 
   // Fixed-relay corridor: legacy fixed single-relay creation is not offered and never silently downgraded to direct.
+  const hubId = corridor.hub?.id ?? "";
   const hubName = corridor.hub?.name ?? corridor.title;
   const corridorRouteIdSet = new Set(corridor.hub?.routeIds ?? []);
   const corridorRoutes = inventory.routes.filter((r) => corridorRouteIdSet.has(r.id));
@@ -295,6 +303,8 @@ export function buildCorridorAddEntryPreset(
       return {
         corridorId: corridor.id,
         corridorKind: "fixed-relay",
+        corridorHubId: hubId || undefined,
+        corridorPendingPoolId: targetPool.id,
         relayMode: "existing-pool",
         existingPoolId: targetPool.id,
         egressId: uniqueExitId || undefined,
@@ -311,6 +321,8 @@ export function buildCorridorAddEntryPreset(
     return {
       corridorId: corridor.id,
       corridorKind: "fixed-relay",
+      corridorHubId: hubId || undefined,
+      corridorPendingPoolId: targetPool.id,
       relayMode: hasOtherUsablePool ? "existing-pool" : "new-pool",
       corridorExitIds: compatibleLandingIds(exitIds),
       corridorAccountId,
@@ -324,6 +336,7 @@ export function buildCorridorAddEntryPreset(
   return {
     corridorId: corridor.id,
     corridorKind: "fixed-relay",
+    corridorHubId: hubId || undefined,
     relayMode: hasAnyUsablePool ? "existing-pool" : "new-pool",
     corridorExitIds: compatibleLandingIds(exitIds),
     corridorAccountId,

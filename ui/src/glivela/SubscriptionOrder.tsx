@@ -8,6 +8,7 @@ import type {
   SubscriptionOrderStatus,
   SubscriptionOrderView,
 } from "./route-delivery";
+import { usePrivacy } from "./PrivacyContext";
 
 type Props = {
   accountId: string;
@@ -32,13 +33,14 @@ export function SubscriptionOrderEditor({
   onStatusChange,
   save,
 }: Props) {
+  const privacy = usePrivacy();
   const request = useControlRequest();
   const [view, setView] = useState<SubscriptionOrderView>();
   const [draft, setDraft] = useState<SubscriptionOrderItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [staleDueToDraft, setStaleDueToDraft] = useState(false);
-  const [announcement, setAnnouncement] = useState("");
+  const [announcement, setAnnouncement] = useState<{ item: SubscriptionOrderItem; position: number } | null>(null);
 
   const mounted = useRef(true);
   const lastLoadedKey = useRef("");
@@ -86,7 +88,7 @@ export function SubscriptionOrderEditor({
           setDraft(result.items);
           setStaleDueToDraft(false);
           lastLoadedKey.current = forceKey;
-          setAnnouncement("");
+          setAnnouncement(null);
           onDirtyChange(false);
         } catch (failure) {
           if (!controller.signal.aborted && mounted.current && loadSeq.current === seq) {
@@ -145,6 +147,7 @@ export function SubscriptionOrderEditor({
   }, [accountId, error, loading, reloadManual, staleDueToDraft, view]);
 
   const blocked = disabled || loading;
+  const itemDisplayName = (item: SubscriptionOrderItem, index: number) => privacy.subscriptionItemName(item.name, index);
   const move = (index: number, direction: number) => {
     const nextIndex = index + direction;
     if (blocked || !view || nextIndex < 0 || nextIndex >= draft.length) return;
@@ -152,7 +155,7 @@ export function SubscriptionOrderEditor({
     [next[index], next[nextIndex]] = [next[nextIndex], next[index]];
     setDraft(next);
     onDirtyChange(!sameOrder(next, view.items));
-    setAnnouncement(`${draft[index].name} 已移至第 ${nextIndex + 1} 项。`);
+    setAnnouncement({ item: draft[index], position: nextIndex });
   };
   const commit = async () => {
     if (blocked || !changed || !view) return;
@@ -172,7 +175,7 @@ export function SubscriptionOrderEditor({
       </p>
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription>{error}</AlertDescription>
+          <AlertDescription>{privacy.sanitizeMessage(error)}</AlertDescription>
         </Alert>
       ) : null}
       {staleDueToDraft ? (
@@ -186,13 +189,15 @@ export function SubscriptionOrderEditor({
         <p>暂无可排序的已发布代理，请核对账户和线路状态后重新读取。</p>
       ) : null}
       <ol className="gl-subscription-order-list" aria-label="OpenClash 代理顺序" aria-busy={loading}>
-        {draft.map((item, index) => (
+        {draft.map((item, index) => {
+          const displayName = itemDisplayName(item, index);
+          return (
           <li key={item.id} data-subscription-item-id={item.id}>
             <span className="gl-subscription-position" aria-hidden="true">
               {index + 1}
             </span>
             <div className="gl-subscription-label">
-              <strong>{item.name}</strong>
+              <strong>{displayName}</strong>
               <small>{kindLabel[item.kind] ?? item.kind}</small>
             </div>
             <div className="gl-subscription-order-actions">
@@ -200,7 +205,7 @@ export function SubscriptionOrderEditor({
                 type="button"
                 variant="ghost"
                 size="icon"
-                aria-label={`上移 ${item.name}`}
+                aria-label={`上移 ${displayName}`}
                 disabled={blocked || index === 0}
                 onClick={() => move(index, -1)}
               >
@@ -210,7 +215,7 @@ export function SubscriptionOrderEditor({
                 type="button"
                 variant="ghost"
                 size="icon"
-                aria-label={`下移 ${item.name}`}
+                aria-label={`下移 ${displayName}`}
                 disabled={blocked || index === draft.length - 1}
                 onClick={() => move(index, 1)}
               >
@@ -218,10 +223,11 @@ export function SubscriptionOrderEditor({
               </Button>
             </div>
           </li>
-        ))}
+          );
+        })}
       </ol>
       <p className="sr-only" role="status" aria-live="polite">
-        {announcement}
+        {announcement ? `${itemDisplayName(announcement.item, announcement.position)} 已移至第 ${announcement.position + 1} 项。` : ""}
       </p>
       <div className="gl-subscription-order-footer">
         <Button type="button" disabled={blocked || !changed} onClick={() => void commit()}>

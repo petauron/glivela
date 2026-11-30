@@ -16,6 +16,7 @@ import {
   type RecentRouteDelivery,
   type SubscriptionOrderStatus,
 } from "./route-delivery";
+import { usePrivacy } from "./PrivacyContext";
 
 type Save = (operation: string, body: unknown) => Promise<boolean>;
 
@@ -63,6 +64,7 @@ export function AccountWorkspace({
   onViewRoute?: (routeId: string, accountId?: string) => void;
   onCreate: () => void;
 }) {
+  const privacy = usePrivacy();
   const [selected, setSelected] = useState("");
   const [closed, setClosed] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -201,7 +203,14 @@ export function AccountWorkspace({
     void save("account-subscription", { accountId: id });
   };
 
-  const resolvedNames = useMemo(() => names ?? new Map<string, string>(), [names]);
+  const accountLabelFor = useCallback(
+    (id: string) => privacy.accountName(id, accountDisplayLabel(inventory.accounts, id)),
+    [inventory.accounts, privacy],
+  );
+  const resolvedNames = useMemo(
+    () => privacy.displayNames(names ?? new Map<string, string>()),
+    [names, privacy],
+  );
   const trackedForCurrent = useMemo((): DeliveredRouteRef[] => {
     if (!current) return [];
     const accountId = current.account.id;
@@ -209,13 +218,15 @@ export function AccountWorkspace({
       return focusedRouteContext.routeIds.map((routeId): DeliveredRouteRef => {
         const live = inventory.routes.find((r) => r.id === routeId && r.accountId === accountId);
         if (live) {
+          const entryName = resolvedNames.get(live.entryId) ?? (privacy.masked ? privacy.nodeName(live.entryId) : live.entryId);
+          const egressName = resolvedNames.get(live.egressId) ?? (privacy.masked ? privacy.nodeName(live.egressId) : live.egressId);
           return {
             routeId: live.id,
             accountId: live.accountId,
             entryId: live.entryId,
             egressId: live.egressId,
             relayPoolId: live.relayPoolId,
-            label: `${formatNodeWithFlag(resolvedNames.get(live.entryId) ?? live.entryId, regions?.get(live.entryId))} → ${formatNodeWithFlag(resolvedNames.get(live.egressId) ?? live.egressId, regions?.get(live.egressId))}`,
+            label: `${formatNodeWithFlag(entryName, regions?.get(live.entryId))} → ${formatNodeWithFlag(egressName, regions?.get(live.egressId))}`,
           };
         }
         const fromRecent = recentDelivery?.routes.find(
@@ -227,7 +238,7 @@ export function AccountWorkspace({
           accountId,
           entryId: "",
           egressId: "",
-          label: routeId,
+          label: privacy.identifier(routeId),
         };
       });
     }
@@ -235,7 +246,7 @@ export function AccountWorkspace({
       return recentDelivery.routes;
     }
     return [];
-  }, [current, focusedRouteContext, inventory.routes, recentDelivery, regions, resolvedNames]);
+  }, [current, focusedRouteContext, inventory.routes, privacy, recentDelivery, regions, resolvedNames]);
 
   const trackedPublishChecks = useMemo(
     () =>
@@ -247,9 +258,11 @@ export function AccountWorkspace({
             orderStatus,
             now: now ?? Date.now(),
             refreshPending: recentDelivery?.accountId === current.account.id && Boolean(recentDelivery.refreshPending),
+            maskItemName: privacy.masked ? (name) => privacy.subscriptionItemName(name) : undefined,
+            sanitizeError: privacy.masked ? privacy.sanitizeMessage : undefined,
           })
         : [],
-    [current, inventory, now, orderStatus, recentDelivery?.accountId, recentDelivery?.refreshPending, trackedForCurrent],
+    [current, inventory, now, orderStatus, privacy, recentDelivery?.accountId, recentDelivery?.refreshPending, trackedForCurrent],
   );
 
   const currentOrderMatchesAccount = orderStatus?.accountId === current?.account.id ? orderStatus : undefined;
@@ -310,7 +323,7 @@ export function AccountWorkspace({
       <div className="gl-primary">
         {missingFocusAccountId ? (
           <div className="gl-delivery-missing-bar" role="status">
-            <span>目标账户（{missingFocusAccountId}）暂未出现在当前本地清单中，请点击刷新状态后查看。</span>
+            <span>目标账户（{privacy.identifier(missingFocusAccountId)}）暂未出现在当前本地清单中，请点击刷新状态后查看。</span>
             <div className="gl-delivery-missing-actions">
               {onRefreshInventory ? (
                 <Button type="button" variant="outline" disabled={disabled} onClick={() => void onRefreshInventory()}>
@@ -345,7 +358,7 @@ export function AccountWorkspace({
                   limit > 0n
                     ? Math.min(100, Math.max(0, Number((BigInt(value) * 1000n) / limit) / 10))
                     : null;
-                const displayLabel = accountDisplayLabel(inventory.accounts, item.account.id);
+                const displayLabel = accountLabelFor(item.account.id);
                 return (
                   <tr
                     key={item.account.id}
@@ -441,7 +454,7 @@ export function AccountWorkspace({
         >
           <header>
             <div>
-              <h2>{accountDisplayLabel(inventory.accounts, current.account.id)}</h2>
+              <h2>{accountLabelFor(current.account.id)}</h2>
               <span className="gl-status" data-tone={current.account.plan.enabled ? "good" : "muted"}>
                 {current.account.plan.enabled ? "启用" : "停用"}
               </span>
@@ -522,7 +535,7 @@ export function AccountWorkspace({
                 <p className="gl-context-copy">正在读取本账户当前可发布订阅节点…</p>
               ) : currentOrderMatchesAccount.phase === "error" ? (
                 <p className="gl-context-copy">
-                  订阅清单读取失败（{currentOrderMatchesAccount.error ?? "请稍后重试"}），暂无法确认可发布节点。
+                  订阅清单读取失败（{privacy.sanitizeMessage(currentOrderMatchesAccount.error) || "请稍后重试"}），暂无法确认可发布节点。
                 </p>
               ) : currentOrderMatchesAccount.staleDueToDraft ? (
                 <p className="gl-context-copy">
@@ -660,10 +673,10 @@ export function AccountWorkspace({
           <section className="gl-account-editor">
             <label className="gl-readonly-field">
               账户名称
-              <Input readOnly value={current.account.displayName} title="当前接口不支持在线修改账户名称" />
+              <Input readOnly value={privacy.masked ? accountLabelFor(current.account.id) : current.account.displayName} title="当前接口不支持在线修改账户名称" />
             </label>
             <p className="gl-context-copy gl-account-rename-note">
-              当前暂不支持在线修改账户名称（标识：<code>{current.account.id}</code>）。新建账户属于独立身份，会生成新的订阅链接与独立用量账本，不会迁移原账户链接、额度计数或历史记录。
+              当前暂不支持在线修改账户名称（标识：<code>{privacy.identifier(current.account.id)}</code>）。新建账户属于独立身份，会生成新的订阅链接与独立用量账本，不会迁移原账户链接、额度计数或历史记录。
             </p>
             <PlanEditor
               key={`${current.account.id}/${current.account.desiredRevision}`}

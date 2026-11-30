@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { SelectControl } from "@/components/SelectControl";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { NodeLabel } from "./NodeLabel";
+import { usePrivacy } from "./PrivacyContext";
 import { RelayMemberAddressEditor } from "./RelayMemberAddressEditor";
 import { formatNodeWithFlag } from "./control-format";
 import type {
@@ -53,6 +54,7 @@ export function RelayPoolEditor({
   disabled: boolean;
   save: (operation: string, body: unknown) => Promise<boolean>;
 }) {
+  const privacy = usePrivacy();
   const formID = useId();
   const isEdit = !!initial;
   const initialDraft = (() => {
@@ -95,7 +97,7 @@ export function RelayPoolEditor({
 
   const landings = inventory.runtimes.filter(isRelayPoolCandidateRuntime);
   const availableLandings = landings.filter((rt) => !members.some((m) => m.nodeId === rt.id));
-  const nodeName = (id: string) => names.get(id) ?? id;
+  const nodeName = (id: string) => (privacy.masked ? privacy.nodeName(id, names.get(id)) : (names.get(id) ?? id));
 
   const addMember = () => {
     const target = landings.find((rt) => rt.id === addNodeId);
@@ -187,13 +189,14 @@ export function RelayPoolEditor({
         {initial ? (
           <Field aria-labelledby={`${formID}-pool-id-label`}>
             <FieldTitle id={`${formID}-pool-id-label`}>中转池 ID（只读）</FieldTitle>
-            <code className="select-text break-all text-sm">{initial.id}</code>
+            <code className="select-text break-all text-sm">{privacy.identifier(initial.id)}</code>
           </Field>
         ) : (
           <Field>
             <FieldLabel htmlFor={`${formID}-id`}>中转池 ID</FieldLabel>
             <Input
               id={`${formID}-id`}
+              type={privacy.masked ? "password" : "text"}
               aria-describedby={`${formID}-id-help`}
               required
               disabled={disabled}
@@ -212,6 +215,7 @@ export function RelayPoolEditor({
             显示名称
             <Input
               id={`${formID}-name`}
+              type={privacy.masked ? "password" : "text"}
               required
               disabled={disabled}
               placeholder="例如：东亚中转池"
@@ -304,7 +308,7 @@ export function RelayPoolEditor({
                     />
                     {member.drained ? (
                       <p className="gl-context-copy">
-                        当前状态：成员排空{member.drainReason ? `（${member.drainReason}）` : ""}
+                        当前状态：成员排空{member.drainReason ? `（${privacy.text(member.drainReason)}）` : ""}
                         {member.drainResumeAt && !isZeroTimestamp(member.drainResumeAt)
                           ? ` · 计划恢复 ${new Date(member.drainResumeAt).toLocaleString()}`
                           : " · 手动恢复"}
@@ -391,7 +395,7 @@ export function RelayPoolEditor({
 
         {error ? (
           <p role="alert" className="text-destructive">
-            {error}
+            {privacy.sanitizeMessage(error)}
           </p>
         ) : null}
         <Button type="submit" disabled={disabled}>
@@ -417,6 +421,7 @@ export function EntryObservatoryEditor({
   disabled: boolean;
   save: (operation: string, body: unknown) => Promise<boolean>;
 }) {
+  const privacy = usePrivacy();
   const formID = useId();
   const effective = effectiveEntryObservatory(entry.id, initialConfig ? { [entry.id]: initialConfig } : undefined);
   const latestConfigRevision = initialConfig?.revision ?? "0";
@@ -493,7 +498,7 @@ export function EntryObservatoryEditor({
         <div className="gl-readonly-field">
           <span>目标入口与回执状态</span>
           <p className="gl-context-copy">
-            <strong><NodeLabel name={name} regionCode={regionCode} /></strong> · {formatRevisionReceipt(entry.revision, entry.appliedRevision, entry.runtimeReady)} · 草稿基准 R
+            <strong><NodeLabel name={privacy.masked ? privacy.nodeName(entry.id, name) : name} regionCode={regionCode} /></strong> · {formatRevisionReceipt(entry.revision, entry.appliedRevision, entry.runtimeReady)} · 草稿基准 R
             {baseEntryRevision} / C{baseConfigRevision}
             {entry.relayPoolCapable ? " · 支持中转池渲染" : " · 尚未上报中转池渲染能力"}
           </p>
@@ -504,8 +509,9 @@ export function EntryObservatoryEditor({
             显式公网源 IPv4（留空沿用入口默认监听地址）
             <Input
               id={`${formID}-src4`}
+              type={privacy.masked ? "password" : "text"}
               disabled={disabled}
-              placeholder={entry.publicIpv4 ? `当前默认：${entry.publicIpv4}` : "例如：198.51.100.2"}
+              placeholder={entry.publicIpv4 ? `当前默认：${privacy.ip(entry.publicIpv4)}` : "例如：198.51.100.2"}
               value={sourceIpv4}
               onChange={(event) => setSourceIpv4(event.target.value)}
             />
@@ -516,8 +522,9 @@ export function EntryObservatoryEditor({
             显式公网源 IPv6（留空沿用入口默认监听地址）
             <Input
               id={`${formID}-src6`}
+              type={privacy.masked ? "password" : "text"}
               disabled={disabled}
-              placeholder={entry.publicIpv6 ? `当前默认：${entry.publicIpv6}` : "例如：2001:db8::2"}
+              placeholder={entry.publicIpv6 ? `当前默认：${privacy.ip(entry.publicIpv6)}` : "例如：2001:db8::2"}
               value={sourceIpv6}
               onChange={(event) => setSourceIpv6(event.target.value)}
             />
@@ -553,6 +560,7 @@ export function EntryObservatoryEditor({
                 探测目标 URL
                 <Input
                   id={`${formID}-dest`}
+                  type={privacy.masked ? "password" : "text"}
                   required
                   disabled={disabled}
                   value={destination}
@@ -629,7 +637,7 @@ export function EntryObservatoryEditor({
 
         {error ? (
           <p role="alert" className="text-destructive">
-            {error}
+            {privacy.sanitizeMessage(error)}
           </p>
         ) : null}
         <Button type="submit" disabled={disabled}>

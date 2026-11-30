@@ -4,6 +4,7 @@ import type { Language } from "../translations";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { usePrivacy } from "../glivela/PrivacyContext";
 const copy = (language: Language, zh: string, en: string) => language.startsWith("zh") ? zh : en;
 
 export function assessmentLabel(language: Language, assessment?: IPQualityAssessment) {
@@ -45,6 +46,7 @@ export function AssessmentBadge({ language, assessment }: { language: Language; 
 }
 
 export function AssessmentSummary({ language, assessment, report, checkedAt }: { language: Language; assessment?: IPQualityAssessment; report?: IPQualityReport; checkedAt?: string }) {
+  const privacy = usePrivacy();
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   if (!assessment) return null;
@@ -70,7 +72,7 @@ export function AssessmentSummary({ language, assessment, report, checkedAt }: {
       <p>{copy(language, "来源原分（越低风险越低）", "Original provider scores (lower risk is better)")}: {report?.scores.filter((item) => riskSources.includes(item.source)).map((item) => `${item.source} ${item.value}`).join(" · ") || "—"}</p>
       {!ipv6 ? <p className="text-muted-foreground">{copy(language, "IP2Location 与 Scamalytics 取较高风险，共占 10 分。", "IP2Location and Scamalytics use the higher risk in one 10-point slot.")}</p> : null}
       {!ipv6 ? <p>IPPure: {report?.ippure?.status === "ok" ? `${report.ippure.riskScore} / 100` : report?.ippure?.status === "unsupported" ? copy(language, "IPv6 不支持", "IPv6 unsupported") : report?.ippure?.status === "ip_mismatch" ? copy(language, "返回 IP 不匹配", "Returned IP mismatch") : copy(language, "未取得有效结果", "No valid result")}</p> : null}
-      {!ipv6 && report?.ippure ? <p className="break-all text-muted-foreground">{report.ippure.provider} · {report.ippure.address || "—"} · {new Date(report.ippure.checkedAt).toLocaleString(language)}</p> : null}
+      {!ipv6 && report?.ippure ? <p className="break-all text-muted-foreground">{report.ippure.provider} · {report.ippure.address ? privacy.ip(report.ippure.address) : "—"} · {new Date(report.ippure.checkedAt).toLocaleString(language)}</p> : null}
       {assessment.requiredFailed.length ? <p className="text-destructive">{copy(language, "必需服务未满足", "Required services unavailable")}: {assessment.requiredFailed.join("、")}</p> : null}
       {assessment.requiredUnknown.length ? <p>{copy(language, "必需服务待确认", "Required services unconfirmed")}: {assessment.requiredUnknown.join("、")}</p> : null}
       <p className="text-muted-foreground">{copy(language, "产品选机规则，不是行业标准或通过概率。证据不完整的评分单独列示，比较提升时用候选下界减当前上界；未取得有效评分的报告不参与排名。", "Product selection rules, not an industry standard or probability. Assessments with incomplete evidence are listed separately; comparisons use the candidate lower bound minus the current upper bound. Reports without a valid score are excluded from ranking.")}</p>

@@ -24,6 +24,7 @@ import {
 import { QualityRecordDetails, UnlockSummary, type QualityControl } from "./IPQuality";
 import { qualityHistory, qualityStates, serviceResult, unlockSummary, type QualityRecord } from "./quality-model";
 import type { Inventory, Runtime } from "./control-types";
+import { usePrivacy } from "./PrivacyContext";
 
 const columns = 5;
 type Props = { now?: number; onEgressSaved: () => Promise<void>; onRefresh?: () => void; inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; agents?: {id:string; name:string; siteId?:string}[]; sites?: {id:string; name:string}[]; onBind?: (nodeId:string, expectedAgentId:string, agentId:string)=>Promise<boolean>; quality: QualityControl; network: NetworkControl; disabled: boolean; onNetwork: (id: string) => void; onPause: (id: string) => void; onRetire: (id: string) => void; onRetireReturnedEntry?: (id: string, confirmation: string, confirmHostReturned: boolean) => Promise<boolean>; onRetireLanding?: (id: string, confirmation: string, confirmHostReturned: boolean) => Promise<boolean> };
@@ -38,6 +39,7 @@ function qualitySummary(records: QualityRecord[]) {
 }
 
 export function NodeWorkspace(props: Props) {
+  const privacy = usePrivacy();
   const { inventory, names, quality } = props;
   const now = props.now ?? Date.now();
   const [query, setQuery] = useState("");
@@ -49,11 +51,15 @@ export function NodeWorkspace(props: Props) {
     const records = quality.records.filter(record => record.target ? ids.has(record.target.runtimeId) : record.nodeId === id);
     return { id, runtimes, records: records.sort((a, b) => Number(a.address.includes(":")) - Number(b.address.includes(":")) || a.address.localeCompare(b.address)) };
   });
-  const nameFor = (node: OverviewNode) => physicalHostDisplayName(node.id, node.runtimes, names);
+  const nameFor = (node: OverviewNode) => {
+    const resolved = physicalHostDisplayName(node.id, node.runtimes, names);
+    return privacy.masked ? privacy.nodeName(node.id, resolved) : resolved;
+  };
   const regionFor = (node: OverviewNode) => physicalHostRegion(node.id, node.runtimes, props.regions);
   const ready = (node: Runtime) => node.runtimeReady && !isSuspensionActive(inventory.availability?.nodes[node.id], now);
   const matching = rows.filter(node => {
-    if (search && !`${nameFor(node)} ${nodeRegionSearchText(regionFor(node))} ${node.records.map(record => record.address).join(" ")}`.toLocaleLowerCase().includes(search)) return false;
+    const addressHaystack = privacy.masked ? "" : node.records.map(record => record.address).join(" ");
+    if (search && !`${nameFor(node)} ${nodeRegionSearchText(regionFor(node))} ${addressHaystack}`.toLocaleLowerCase().includes(search)) return false;
     if (purpose === "all") return true;
     return node.records.some(record => {
       if (!record.target || !node.runtimes.some(runtime => runtime.id === record.target?.runtimeId && ready(runtime)) || !record.check?.report || qualityHistory(record)) return false;
@@ -80,7 +86,7 @@ export function NodeWorkspace(props: Props) {
       {query || purpose !== "all" ? <Button variant="ghost" size="sm" onClick={reset}>清除筛选</Button> : null}
     </div>
     {rows.length > 0 ? <div className="glivela-evidence-bar gl-secondary"><span>每个节点一行；展开查看 IPv4、IPv6 的具体结果。</span><span>多出口按各自结果显示范围，历史与未确认结果单独标记。</span></div> : null}
-    {quality.error ? <p role="alert" className="gl-overview-error">质量读取失败：{quality.error}<Button variant="ghost" onClick={quality.reload}>重试</Button></p> : null}
+    {quality.error ? <p role="alert" className="gl-overview-error">质量读取失败：{privacy.sanitizeMessage(quality.error)}<Button variant="ghost" onClick={quality.reload}>重试</Button></p> : null}
     <div className="glivela-node-list"><Table aria-label="Glivela 节点" className="glivela-comparison-table gl-node-summary-table">
       <colgroup><col className="glivela-node-column"/><col className="glivela-quality-column"/><col/><col className="glivela-state-column"/><col className="glivela-actions-column"/></colgroup>
       <TableHeader><TableRow><TableHead scope="col">节点</TableHead><TableHead scope="col" title="出口 IP 质量范围，不代表速度；质量排序采用当前出口最低评分。">IP 质量</TableHead><TableHead scope="col" title="每个出口分别计算已解锁服务数，不合并不同出口的成功结果。">解锁摘要</TableHead><TableHead scope="col">状态</TableHead><TableHead scope="col"><span className="sr-only">详情</span></TableHead></TableRow></TableHeader>
@@ -91,6 +97,7 @@ export function NodeWorkspace(props: Props) {
 }
 
 function NodeRow({ node, name, regionCode, inventory, quality, agents = [], sites = [], onBind, now = Date.now(), ...props }: Props & { node: OverviewNode; name: string; regionCode?: string }) {
+  const privacy = usePrivacy();
   const [open, setOpen] = useState(false);
   const binding = inventory.nodes.find(item => item.id === node.id);
   const [selectedAgent, setSelectedAgent] = useState(binding?.centerAgentId ?? "");
@@ -112,24 +119,26 @@ function NodeRow({ node, name, regionCode, inventory, quality, agents = [], site
     </TableRow>
     {open ? <TableRow className="gl-overview-expanded"><TableCell colSpan={columns}><div id={detailId} className="gl-overview-detail" role="region" aria-label={`${name} 详情`}>
       <header><div><h2><NodeLabel name={name} regionCode={regionCode}/></h2></div><Button variant="ghost" onClick={() => setOpen(false)}>收起详情</Button></header>
-      {binding && agents.length > 0 && onBind ? <section className="gl-overview-runtime"><h3>关联 Vastora 主机</h3><p className="gl-secondary">选择实际对应的主机。关联后，面板会使用主机名称和公网地址，可在新增中转成员时自动填入地址。</p>{binding.centerAgentId && !agents.some(agent=>agent.id===binding.centerAgentId) ? <p role="status">已关联的主机不存在或不可见，请核对后重新选择。</p> : null}<SelectControl aria-label={`${name} 关联的 Vastora 主机`} value={selectedAgent || "unbound"} onValueChange={value => setSelectedAgent(value === "unbound" ? "" : value)} options={[{value:"unbound",label:"未关联"},...(selectedAgent && !agents.some(agent=>agent.id===selectedAgent)?[{value:selectedAgent,label:"已关联主机不可见",disabled:true}]:[]),...agents.map(agent=>({value:agent.id,label:formatNodeWithFlag(agent.name, agent.siteId ? siteRegions.get(agent.siteId) : undefined)}))]}/><Button variant="outline" disabled={props.disabled || selectedAgent === (binding.centerAgentId ?? "")} onClick={()=>void onBind(node.id,binding.centerAgentId ?? "",selectedAgent)}>保存关联</Button></section> : null}
-      <section className="gl-overview-exits"><h3>出口质量与解锁</h3>{node.records.length ? node.records.map(record => <details key={`${record.nodeId}/${record.address}`} className="gl-overview-exit"><summary><span className="gl-quality-identity"><strong>{record.address.includes(":") ? "IPv6" : "IPv4"} · {record.address}</strong><span className="gl-secondary">{record.check ? qualityStates[record.check.state] ?? "待确认" : "尚未检测"}{record.check?.checkedAt ? ` · ${new Date(record.check.checkedAt).toLocaleString("zh-CN")}` : ""}</span></span><AssessmentBadge language="zh-CN" assessment={record.check?.assessment}/><UnlockSummary record={record}/></summary><QualityRecordDetails record={record} control={quality}/></details>) : <p className="gl-secondary">当前节点暂无可匹配的出口检测记录，不推测评分和解锁状态。</p>}</section>
+      {binding && agents.length > 0 && onBind ? <section className="gl-overview-runtime"><h3>关联 Vastora 主机</h3><p className="gl-secondary">选择实际对应的主机。关联后，面板会使用主机名称和公网地址，可在新增中转成员时自动填入地址。</p>{binding.centerAgentId && !agents.some(agent=>agent.id===binding.centerAgentId) ? <p role="status">已关联的主机不存在或不可见，请核对后重新选择。</p> : null}<SelectControl aria-label={`${name} 关联的 Vastora 主机`} value={selectedAgent || "unbound"} onValueChange={value => setSelectedAgent(value === "unbound" ? "" : value)} options={[{value:"unbound",label:"未关联"},...(selectedAgent && !agents.some(agent=>agent.id===selectedAgent)?[{value:selectedAgent,label:"已关联主机不可见",disabled:true}]:[]),...agents.map(agent=>({value:agent.id,label:formatNodeWithFlag(privacy.agentName(agent.id, agent.name), agent.siteId ? siteRegions.get(agent.siteId) : undefined)}))]}/><Button variant="outline" disabled={props.disabled || selectedAgent === (binding.centerAgentId ?? "")} onClick={()=>void onBind(node.id,binding.centerAgentId ?? "",selectedAgent)}>保存关联</Button></section> : null}
+      <section className="gl-overview-exits"><h3>出口质量与解锁</h3>{node.records.length ? node.records.map(record => <details key={`${record.nodeId}/${record.address}`} className="gl-overview-exit"><summary><span className="gl-quality-identity"><strong>{record.address.includes(":") ? "IPv6" : "IPv4"} · {privacy.ip(record.address)}</strong><span className="gl-secondary">{record.check ? qualityStates[record.check.state] ?? "待确认" : "尚未检测"}{record.check?.checkedAt ? ` · ${new Date(record.check.checkedAt).toLocaleString("zh-CN")}` : ""}</span></span><AssessmentBadge language="zh-CN" assessment={record.check?.assessment}/><UnlockSummary record={record}/></summary><QualityRecordDetails record={record} control={quality}/></details>) : <p className="gl-secondary">当前节点暂无可匹配的出口检测记录，不推测评分和解锁状态。</p>}</section>
       {node.runtimes.map(runtime => <RuntimeDetails key={runtime.id} node={runtime} inventory={inventory} {...props} now={now}/>)}
     </div></TableCell></TableRow> : null}
   </>;
 }
 
 function RuntimeDetails({ node, inventory, network, disabled, onNetwork, onPause, onRetire, onRetireLanding, onRetireReturnedEntry, onEgressSaved, now }: Pick<Props, "inventory" | "network" | "disabled" | "onNetwork" | "onPause" | "onRetire" | "onRetireLanding" | "onRetireReturnedEntry" | "onEgressSaved"> & { node: Runtime; now: number }) {
+  const privacy = usePrivacy();
   const pause = inventory.availability?.nodes[node.id];
   const paused = isSuspensionActive(pause, now);
   const [confirmation, setConfirmation] = useState("");
   const [hostReturned, setHostReturned] = useState(false);
   const confirmationId = useId();
   const returnedId = useId();
-  return <section className="gl-overview-runtime" data-runtime-id={node.id}><h3>{node.role === "entry" ? "入口维护" : "出口与中转维护"} · <span className="gl-status" data-tone={paused ? "muted" : node.runtimeReady ? "good" : "warning"}>{paused ? "已停用" : node.runtimeReady ? "已应用" : "待核验"}</span></h3><p className="gl-secondary">配置修订 {node.revision} · 最后上报 {reported(node.reportedAt)}。应用回执不等于完整线路验证。</p><NetworkCell summary nodeId={node.id} control={network} onOpen={() => onNetwork(node.id)}/><div className="gl-overview-actions"><Button variant="outline" onClick={() => onNetwork(node.id)}>查看网络优化</Button><Button variant="outline" onClick={() => onPause(node.id)}>临时停用与恢复…</Button></div><details className="gl-context-details gl-identity"><summary>节点标识</summary><code>{node.id}</code></details>
+  const maskedNodeId = privacy.identifier(node.id);
+  return <section className="gl-overview-runtime" data-runtime-id={node.id}><h3>{node.role === "entry" ? "入口维护" : "出口与中转维护"} · <span className="gl-status" data-tone={paused ? "muted" : node.runtimeReady ? "good" : "warning"}>{paused ? "已停用" : node.runtimeReady ? "已应用" : "待核验"}</span></h3><p className="gl-secondary">配置修订 {node.revision} · 最后上报 {reported(node.reportedAt)}。应用回执不等于完整线路验证。</p><NetworkCell summary nodeId={node.id} control={network} onOpen={() => onNetwork(node.id)}/><div className="gl-overview-actions"><Button variant="outline" onClick={() => onNetwork(node.id)}>查看网络优化</Button><Button variant="outline" onClick={() => onPause(node.id)}>临时停用与恢复…</Button></div><details className="gl-context-details gl-identity"><summary>节点标识</summary><code>{maskedNodeId}</code></details>
     <NodeEgress node={node} disabled={disabled} onSaved={onEgressSaved}/>
-    {node.role === "landing" && onRetireLanding && node.certificateId && pause?.reason === "maintenance" && (!pause.resumeAt || pause.resumeAt.startsWith("0001-")) ? <details className="gl-context-details"><summary>永久清退已退租落地…</summary><p>先停用全部关联线路，再清退。撤销运行身份、删除专属线路密钥和诊断记录，保留账号累计已用总额；其他节点的关联传输授权将撤销，不改变其余线路与账号账本。不会登录、停止或卸载退租主机。</p><label htmlFor={returnedId}><input id={returnedId} type="checkbox" checked={hostReturned} disabled={disabled} onChange={event => setHostReturned(event.target.checked)}/>确认该主机已退租，不再使用</label><label htmlFor={confirmationId}>输入节点标识 {node.id} 确认永久清退</label><Input id={confirmationId} value={confirmation} disabled={disabled} onChange={event => setConfirmation(event.target.value)} autoComplete="off" spellCheck={false}/><Button variant="outline" disabled={disabled || !hostReturned || confirmation !== node.id} onClick={() => void onRetireLanding(node.id, confirmation, hostReturned)}>永久清退落地</Button></details> : null}
-    {node.role === "entry" && onRetireReturnedEntry && node.certificateId && pause?.reason === "maintenance" && (!pause.resumeAt || pause.resumeAt.startsWith("0001-")) ? <details className="gl-context-details"><summary>永久清退已退租入口…</summary><p>先停用关联线路。此操作不可撤销，将撤销入口身份并删除专属线路、密钥和检测记录，保留其他节点及账号累计用量。不会登录退租主机；迁移归档和备份仍需另行清理。</p><label htmlFor={returnedId}><input id={returnedId} type="checkbox" checked={hostReturned} disabled={disabled} onChange={event => setHostReturned(event.target.checked)}/>确认该主机已退租，不再使用</label><label htmlFor={confirmationId}>输入节点标识 {node.id} 确认永久清退</label><Input id={confirmationId} value={confirmation} disabled={disabled} onChange={event => setConfirmation(event.target.value)} autoComplete="off" spellCheck={false}/><Button variant="outline" disabled={disabled || !hostReturned || confirmation !== node.id} onClick={() => void onRetireReturnedEntry(node.id, confirmation, hostReturned)}>永久清退入口</Button></details> : null}
+    {node.role === "landing" && onRetireLanding && node.certificateId && pause?.reason === "maintenance" && (!pause.resumeAt || pause.resumeAt.startsWith("0001-")) ? <details className="gl-context-details"><summary>永久清退已退租落地…</summary><p>先停用全部关联线路，再清退。撤销运行身份、删除专属线路密钥和诊断记录，保留账号累计已用总额；其他节点的关联传输授权将撤销，不改变其余线路与账号账本。不会登录、停止或卸载退租主机。</p><label htmlFor={returnedId}><input id={returnedId} type="checkbox" checked={hostReturned} disabled={disabled} onChange={event => setHostReturned(event.target.checked)}/>确认该主机已退租，不再使用</label><label htmlFor={confirmationId}>输入节点标识 {maskedNodeId} 确认永久清退</label><Input id={confirmationId} type={privacy.masked ? "password" : "text"} value={confirmation} disabled={disabled} onChange={event => setConfirmation(event.target.value)} autoComplete="off" spellCheck={false}/><Button variant="outline" disabled={disabled || !hostReturned || confirmation !== node.id} onClick={() => void onRetireLanding(node.id, confirmation, hostReturned)}>永久清退落地</Button></details> : null}
+    {node.role === "entry" && onRetireReturnedEntry && node.certificateId && pause?.reason === "maintenance" && (!pause.resumeAt || pause.resumeAt.startsWith("0001-")) ? <details className="gl-context-details"><summary>永久清退已退租入口…</summary><p>先停用关联线路。此操作不可撤销，将撤销入口身份并删除专属线路、密钥和检测记录，保留其他节点及账号累计用量。不会登录退租主机；迁移归档和备份仍需另行清理。</p><label htmlFor={returnedId}><input id={returnedId} type="checkbox" checked={hostReturned} disabled={disabled} onChange={event => setHostReturned(event.target.checked)}/>确认该主机已退租，不再使用</label><label htmlFor={confirmationId}>输入节点标识 {maskedNodeId} 确认永久清退</label><Input id={confirmationId} type={privacy.masked ? "password" : "text"} value={confirmation} disabled={disabled} onChange={event => setConfirmation(event.target.value)} autoComplete="off" spellCheck={false}/><Button variant="outline" disabled={disabled || !hostReturned || confirmation !== node.id} onClick={() => void onRetireReturnedEntry(node.id, confirmation, hostReturned)}>永久清退入口</Button></details> : null}
     {node.role === "entry" && pause?.reason === "maintenance" && (!pause.resumeAt || pause.resumeAt.startsWith("0001-")) ? <details className="gl-context-details"><summary>退役入口…</summary><p>将该离线入口及其线路移出当前列表和订阅，保留身份、配置、流量与历史。入口须至少 5 分钟未上报，且未绑定服务端专属传输；此操作不会停止或清理离线主机。</p><Button variant="outline" disabled={disabled} onClick={() => onRetire(node.id)}>确认退役</Button></details> : null}
   </section>;
 }
