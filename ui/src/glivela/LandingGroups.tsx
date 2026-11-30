@@ -172,7 +172,7 @@ function CreateLandingGroupRoute({ inventory, names, disabled, save, onSaved }: 
         {groups.filter((group) => group.id !== ipv4).map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
       </select></label>
       <label>中转<select value={relay} onChange={(event) => setRelay(event.target.value)} disabled={disabled || !!ipv4}>
-        <option value="">入口直连落地组</option>
+        <option value="">双跳代理 · 出口组</option>
         {(inventory.relayPools ?? []).map((pool) => <option key={pool.id} value={pool.id}>{pool.name}</option>)}
       </select></label>
       <label>IPv4 分流<select value={ipv4} onChange={(event) => setIPv4(event.target.value)} disabled={disabled || !!relay}>

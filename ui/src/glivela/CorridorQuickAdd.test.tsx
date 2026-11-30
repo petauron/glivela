@@ -542,7 +542,7 @@ describe("corridor-quick-add-model", () => {
     expect(directCandidates.find((c) => c.id === "entry-existing")?.alreadyCoversAllSelectedExits).toBe(true);
     expect(directCandidates.find((c) => c.id === "entry-new-a")?.eligible).toBe(true);
     expect(directCandidates.find((c) => c.id === "entry-new-b")?.eligible).toBe(false);
-    expect(directCandidates.find((c) => c.id === "entry-new-b")?.reasons[0]).toContain("尚未授权直连");
+    expect(directCandidates.find((c) => c.id === "entry-new-b")?.reasons[0]).toContain("尚未授权使用落地");
   });
 
   it("executes multi-exit saves sequentially with revision chaining, skips existing pairs, reconciles uncertain writes, and guards external revision conflicts", async () => {

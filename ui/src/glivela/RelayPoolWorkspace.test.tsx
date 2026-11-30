@@ -142,6 +142,54 @@ function fixtureInventory(now: number): Inventory {
   };
 }
 
+it("shows configured native entries independently of forwarded routes", async () => {
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  const inventory = fixtureInventory(now);
+  const nativeAccount = { ...inventory.accounts[0], entryIds: ["entry-a"] };
+  const nativeOnly = { ...inventory, accounts: [nativeAccount], routes: [], relayPools: [] };
+  const names = new Map(inventory.nodes.map(({ id, name }) => [id, name]));
+  const openSubscription = vi.fn();
+  const save = vi.fn(async () => true);
+  const latency = { values: new Map<string, RouteLatency>(), now, error: "" };
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  const render = async (view: Inventory) => {
+    await act(async () => {
+      root.render(<RelayPoolWorkspace inventory={view} names={names} disabled={false} latency={latency} save={save}
+        onOpenAccountSubscription={openSubscription} />);
+    });
+  };
+  try {
+    await render(nativeOnly);
+    const nativeDetails = div.querySelector<HTMLDetailsElement>(".gl-native-entries")!;
+    expect(nativeDetails.querySelector("summary strong")?.textContent).toBe("单跳代理");
+    expect(nativeDetails.querySelector("summary span")?.textContent).toBe("1 个已配置入口");
+    expect(div.querySelector('[data-group-kind="direct"]')).toBeNull();
+    await act(async () => { nativeDetails.querySelector("summary")!.click(); });
+    expect(nativeDetails.open).toBe(true);
+    expect(nativeDetails.textContent).toContain("Entry Alpha");
+    expect(nativeDetails.textContent).not.toContain("Direct Exit");
+    await act(async () => { nativeDetails.querySelector<HTMLButtonElement>('button[aria-label="查看 Primary 的订阅"]')!.click(); });
+    expect(openSubscription).toHaveBeenCalledWith("acct-1");
+    expect(save).not.toHaveBeenCalled();
+
+    await render({ ...inventory, accounts: [nativeAccount] });
+    expect(nativeDetails.querySelector("summary")?.textContent).toContain("1 个已配置入口");
+    expect(div.querySelector('[data-group-kind="direct"]')?.textContent).toContain("双跳代理");
+    await openWorkspaceView(div, "线路列表");
+    expect(div.querySelector('[data-route-id="route-direct"] .gl-route-meta')?.textContent).toContain("双跳代理");
+    expect(div.querySelector('[data-route-id="route-pooled"] .gl-route-meta')?.textContent).toContain("三跳代理");
+    const legacyLabel = div.querySelector('[data-route-id="route-legacy-3hop"] .gl-route-meta')?.textContent;
+    expect(legacyLabel).toContain("经 Relay One");
+    expect(legacyLabel).not.toContain("三跳代理");
+    expect(nativeDetails.querySelectorAll("li")).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
 it("renders interactive SVG topology with group role, aria-pressed keyboard controls, legacy 3-hop separation, and pool mutations", async () => {
   const now = Date.parse("2026-11-28T12:00:00Z");
   const inv = fixtureInventory(now);
@@ -334,7 +382,7 @@ it("requires current-revision inspect with scopeDigest, invalidates on in-flight
     await act(async () => inspectBtn().click());
     expect(startBtn().disabled).toBe(true);
     expect(div.textContent).toContain("阻塞节点：Entry Alpha");
-    expect(div.textContent).toContain("两跳共享监听源授权");
+    expect(div.textContent).toContain("双跳代理共享监听源授权");
 
     // 2. Clean inspect enables Start, shows separate migration scope & worker-restart impact, and sends expectedScopeDigest
     nextFetch = async () =>
@@ -1039,7 +1087,7 @@ it("groups direct and active pool corridors cleanly, clips wide titles, excludes
       exitOneCard.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定出口：Exit Node 1");
-    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("直连线路（3 条）");
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("双跳代理（3 条）");
   } finally {
     await act(async () => root.unmount());
     div.remove();
@@ -1369,7 +1417,7 @@ it("highlights pooled, fixed-relay, and direct corridors via filter bar and show
 
     // Filter to pooled highlights Alerting Pool and dims fixed-relay paths
     const pooledBtn = [...div.querySelectorAll('.gl-corridor-filters button')].find((b) =>
-      b.textContent?.includes("池化中转"),
+      b.textContent?.includes("三跳代理"),
     ) as HTMLButtonElement;
     await act(async () => pooledBtn.click());
     expect(svg.querySelector('[data-path-kind="relay"]')?.getAttribute("data-dimmed")).toBe("true");
@@ -1384,7 +1432,7 @@ it("highlights pooled, fixed-relay, and direct corridors via filter bar and show
     await act(async () => poolTrigger.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     const poolDetail = div.querySelector(".gl-topology-focus-card")?.textContent ?? "";
     expect(poolDetail).toContain("中转池：Alerting Pool");
-    expect(poolDetail).toContain("绑定 1 条池化线路");
+    expect(poolDetail).toContain("绑定 1 条三跳代理");
     expect(poolDetail).toContain("成员已排空");
   } finally {
     await act(async () => root.unmount());
@@ -1794,7 +1842,7 @@ it("renders readiness states ahead of probe RTT, distinguishes admitted pool can
 
     // Summary deduplicates cross-exit IPv4 split grant (6 unique routes, 1 split path)
     const headCopy = div.querySelector(".gl-route-overview-head p")?.textContent ?? "";
-    expect(headCopy).toContain("当前 6 条线路（含 1 条跨出口 IPv4 分流路径）");
+    expect(headCopy).toContain("当前 6 条转发线路（含 1 条跨出口 IPv4 分流路径）");
 
     // Quota policy-disabled route is NOT counted as healthy despite shared peer 10ms RTT
     const primaryCard = [...div.querySelectorAll('.gl-overview-card[data-group-kind="direct"]')].find((c) =>
@@ -1943,7 +1991,7 @@ it("renders 3/2/2 direct exits as three separate corridors, highlights selected 
       exitACard.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定出口：Exit A");
-    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("直连线路（3 条）");
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("双跳代理（3 条）");
     expect(svg.querySelector('[data-node-kind="landing"][data-node-id="t3-b"]')?.getAttribute("data-dimmed")).toBe("true");
 
     // Clearing selection restores all 3 corridors un-dimmed

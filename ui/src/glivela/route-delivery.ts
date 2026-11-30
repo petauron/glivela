@@ -199,7 +199,7 @@ export function evaluateLiveRouteStage(
       kind: "verified",
       label: "该线路已核验",
       tone: "good",
-      detail: "控制端已核验该池化线路配置；请前往该账户订阅确认已出现，再由客户端导入实测连接。",
+      detail: "控制端已核验该三跳代理的配置；请前往该账户订阅确认已出现，再由客户端导入实测连接。",
     };
   }
 

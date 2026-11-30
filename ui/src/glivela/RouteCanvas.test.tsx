@@ -316,7 +316,7 @@ describe("route-canvas-model validation and save reconciliation", () => {
     };
     const incompleteCheck = validateRouteCanvasDraft(inv, names, incompleteRelay, Date.now());
     expect(incompleteCheck.valid).toBe(false);
-    expect(incompleteCheck.blockingErrors.join(" ")).toContain("不会暗中降级为直达");
+    expect(incompleteCheck.blockingErrors.join(" ")).toContain("改为双跳代理");
 
     // Definite pooled address-family mismatch (IPv6-only pool -> IPv4-only landing) is blocked
     const familyMismatch: RouteCanvasDraft = {

@@ -541,7 +541,7 @@ export function EntryObservatoryEditor({
             />
           </FieldLabel>
           <FieldDescription>
-            关闭时使用默认配置（{DEFAULT_OBSERVATORY_CONFIG.destination}，间隔 {DEFAULT_OBSERVATORY_CONFIG.intervalSec}s，采样 {DEFAULT_OBSERVATORY_CONFIG.sampling} 次，超时 {DEFAULT_OBSERVATORY_CONFIG.timeoutSec}s）。探测参数属进程级配置，仅在入口存在池化三跳线路时激活。
+            关闭时使用默认配置（{DEFAULT_OBSERVATORY_CONFIG.destination}，间隔 {DEFAULT_OBSERVATORY_CONFIG.intervalSec}s，采样 {DEFAULT_OBSERVATORY_CONFIG.sampling} 次，超时 {DEFAULT_OBSERVATORY_CONFIG.timeoutSec}s）。探测参数属进程级配置，仅在入口有使用中转池的三跳代理时启用。
           </FieldDescription>
         </Field>
 

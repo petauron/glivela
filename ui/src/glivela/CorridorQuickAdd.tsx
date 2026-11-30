@@ -357,10 +357,11 @@ export function CorridorQuickAdd({
             <div className="gl-qa-context-row">
               <span className="gl-qa-context-label">
                 <Shuffle aria-hidden="true" />
-                中转池
+                三跳代理
               </span>
               <div className="gl-qa-context-value">
                 <strong>{selectedPool?.name ?? draft.existingPoolId}</strong>
+                <small>入口 → 中转池成员 → 出口</small>
                 {selectedPool ? (
                   <small>
                     {readyPoolMembers}/{selectedPool.members.length} 成员就绪 · 复用原池
@@ -412,7 +413,7 @@ export function CorridorQuickAdd({
           <div className="gl-qa-context-row">
             <span className="gl-qa-context-label">
               <ArrowRight aria-hidden="true" />
-              直连目标
+              双跳代理
             </span>
             <div className="gl-qa-context-value">
               <strong>
@@ -425,7 +426,7 @@ export function CorridorQuickAdd({
                   "—"
                 )}
               </strong>
-              <small>直达出口（不经中转）</small>
+              <small>入口 → 出口</small>
             </div>
           </div>
         )}
@@ -691,7 +692,7 @@ export function CorridorQuickAdd({
 
       {!addingExit ? <details className="gl-rc-advanced">
         <summary>
-          高级选项（默认：UDP {draft.advanced.udp ? "开启" : "关闭"} · 入口直连
+          高级选项（默认：UDP {draft.advanced.udp ? "开启" : "关闭"} · 单跳 VLESS
           {draft.advanced.hideNative ? "隐藏" : "保留"}
           {isPoolCorridor ? ` · 地址族 ${draft.advanced.ingressFamily}` : ""}）
         </summary>
@@ -719,7 +720,7 @@ export function CorridorQuickAdd({
             </Field>
             <Field>
               <FieldLabel className="gl-toggle-label" htmlFor={`${formId}-hide-native`}>
-                隐藏入口直连
+                隐藏单跳 VLESS
                 <input
                   id={`${formId}-hide-native`}
                   className="gl-toggle"
@@ -735,7 +736,7 @@ export function CorridorQuickAdd({
                   }
                 />
               </FieldLabel>
-              <FieldDescription>在订阅中隐藏该入口的 VLESS 直连节点，保留原身份与历史流量。</FieldDescription>
+              <FieldDescription>在订阅中隐藏该入口的单跳 VLESS 节点，保留原身份与历史流量。</FieldDescription>
             </Field>
           </div>
           {isPoolCorridor ? (

@@ -70,6 +70,18 @@ Retaining issued subscription labels and an existing host guard during upgrades:
 
 - [Server forwarding through a shared public SS2022 listener](docs/server-public-transport.md)
 
+### Proxy route types
+
+Glivela supports three route types.
+
+| Panel label | Route type | Path |
+| --- | --- | --- |
+| 单跳代理 | Single-hop proxy | Entry also serves as the exit |
+| 双跳代理 | Two-hop proxy | Entry → exit |
+| 三跳代理 | Three-hop proxy | Entry → relay pool member → exit |
+
+An exit is also called a landing node in the panel.
+
 ### Retired client-side chains
 
 Client-side chains (`POST /v1/admin/client-chains`, `dialer-proxy` / `chain=` subscription output, and the UI chain mode) have been retired. Subscriptions publish only direct native entries and server-forwarded routes (including server-owned two-hop, three-hop, and provider-LAN transports under `ServerTransports`). Historical ledger tombstones remain read-only compatible on controller load.

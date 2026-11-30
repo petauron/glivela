@@ -611,10 +611,10 @@ export function RouteOverview({
 
   const summaryParts: string[] = [
     overview.splitPathCount > 0
-      ? `当前 ${overview.totalRouteCount} 条线路（含 ${overview.splitPathCount} 条跨出口 IPv4 分流路径）`
-      : `当前 ${overview.totalRouteCount} 条线路`,
+      ? `当前 ${overview.totalRouteCount} 条转发线路（含 ${overview.splitPathCount} 条跨出口 IPv4 分流路径）`
+      : `当前 ${overview.totalRouteCount} 条转发线路`,
   ];
-  if (overview.directGroupCount > 0) summaryParts.push(`${overview.directGroupCount} 组直连出口`);
+  if (overview.directGroupCount > 0) summaryParts.push(`${overview.directGroupCount} 组双跳代理`);
   if (overview.pooledGroupCount > 0) summaryParts.push(`${overview.pooledGroupCount} 个已绑定中转池`);
   if (overview.legacyGroupCount > 0) summaryParts.push(`${overview.legacyGroupCount} 组固定中转`);
 
@@ -702,7 +702,7 @@ export function RouteOverview({
 
                       {pool.activeGroup && pool.activeGroup.routes.length > 0 ? (
                         <div className="gl-overview-detail-block">
-                          <h4>已绑定线路（{pool.activeGroup.routes.length} 条）</h4>
+                          <h4>三跳代理（{pool.activeGroup.routes.length} 条）</h4>
                           <ul className="gl-overview-route-list" aria-label={`${pool.poolName} 已绑定线路明细`}>
                             {pool.activeGroup.routes.map((item) => {
                               const st = pooledRouteStatus(item);
@@ -903,7 +903,7 @@ export function RouteOverview({
       {/* Route overview header & direct/legacy route groups (route filter never hides configured pools above) */}
       <header className="gl-route-overview-head">
         <div>
-          <h2>当前线路概览</h2>
+          <h2>转发线路概览</h2>
           <p className="gl-context-copy">
             {summaryParts.join(" · ")}；点击任意分组查看来源入口与实测状态。
           </p>
@@ -932,21 +932,21 @@ export function RouteOverview({
         <div className="gl-empty">
           <h3>
             {onlyAttention
-              ? "当前没有需要特别留意的直连或固定中转分组"
+              ? "当前没有需要特别留意的双跳代理或固定中转"
               : inventory.accounts.length === 0 && overview.pooledGroupCount === 0
                 ? "还没有账户，暂无法配置线路"
                 : overview.pooledGroupCount > 0
-                  ? "当前线路均已接入上方中转池"
-                  : "还没有配置线路"}
+                  ? "当前转发线路均已接入上方中转池"
+                  : "还没有配置转发线路"}
           </h3>
           <p>
             {onlyAttention
-              ? "直连与固定中转分组均正常，可切回「全部」查看完整清单。"
+              ? "双跳代理与固定中转分组均正常，可切回「全部」查看完整清单。"
               : inventory.accounts.length === 0 && overview.pooledGroupCount === 0
                 ? "线路需要归属到账户后才能生成客户端订阅。请先前往「账户与订阅」创建账户，再回来点击「新增线路」。"
                 : overview.pooledGroupCount > 0
                   ? "可在上方「已配置中转池」中展开对应中转池查看线路明细，或切到「线路列表」逐条管理。"
-                  : "点击「新增线路」即可创建第一条线路；也可切到「线路列表」「拓扑图」查看，或在「高级管理」中配置中转池。"}
+                  : "可通过「新增线路」创建转发线路，也可在「高级管理」中配置中转池。"}
           </p>
           <div className="gl-overview-empty-actions">
             {onlyAttention ? (
@@ -1026,7 +1026,7 @@ export function RouteOverview({
                       <div className="gl-overview-card-title-row">
                         <h3><NodeLabel name={group.landingName} regionCode={regions?.get(group.landingId)} /></h3>
                         <span className="gl-overview-kind-badge" data-kind="direct">
-                          {allSplit ? "IPv4 分流出口" : "直连出口"}
+                          {allSplit ? "双跳代理 · IPv4 分流" : "双跳代理"}
                         </span>
                       </div>
                       <div className="gl-overview-card-count">
@@ -1049,7 +1049,7 @@ export function RouteOverview({
 
                   {expanded ? (
                     <div className="gl-overview-card-body">
-                      <ul className="gl-overview-route-list" aria-label={`${group.landingName} 直连来源明细`}>
+                      <ul className="gl-overview-route-list" aria-label={`${group.landingName} 双跳代理来源明细`}>
                         {group.edges.map((edge) => {
                           const st = directEdgeStatus(edge);
                           const qualifier = twoHopQualifier(edge);

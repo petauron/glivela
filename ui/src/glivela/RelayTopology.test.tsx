@@ -210,8 +210,9 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     // Accurate physical-host KPI counts, simplified direct wording, and observable pending cutover without active unbound pool corridor
     expect(div.textContent).toContain("29 台主机");
     expect(div.textContent).toContain("22 台已连线 · 7 台未连线");
-    expect(div.textContent).toContain("16 条直连");
+    expect(div.textContent).toContain("16 条双跳代理");
     expect(div.textContent).toContain("18 条固定中转");
+    expect(div.textContent).toContain("0 条三跳代理");
     expect(div.textContent).not.toContain("个角色");
     expect(div.textContent).not.toContain("双角色");
     expect(div.textContent).not.toContain("直连转发");
@@ -269,7 +270,7 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
       div.querySelector('[data-path-id="corridor-relay-out-syn-l-hk-syn-l-jp"]')?.getAttribute("data-dimmed"),
     ).toBeNull();
     expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定中转枢纽：合成香港中转枢纽");
-    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("直连线路（7 条）");
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("双跳代理（7 条）");
     expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定中转线路（18 条）");
 
     // Physical host SG is active in the corridor and is NOT duplicated as an idle bottom-dock chip
@@ -340,7 +341,7 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     expect(div.querySelector('[data-path-id="corridor-direct-l-jp-e-sg"]')?.getAttribute("data-dimmed")).toBeNull();
     const focusText = div.querySelector(".gl-topology-focus-card")?.textContent ?? "";
     expect(focusText).toContain("🇸🇬 新加坡主机");
-    expect(focusText).toContain("直连线路（2 条）");
+    expect(focusText).toContain("双跳代理（2 条）");
   });
 
   it("handles Overview legacy-relay:<id> focusRequest accurately and falls back to h2 when target is missing", async () => {

@@ -19,7 +19,7 @@ type Props = {
   save: (operation: string, body: unknown) => Promise<boolean>;
 };
 
-const kindLabel: Record<string, string> = { native: "直连", route: "服务端转发" };
+const kindLabel: Record<string, string> = { native: "单跳代理", route: "服务端转发" };
 const sameOrder = (left: SubscriptionOrderItem[], right: SubscriptionOrderItem[]) =>
   left.length === right.length && left.every((item, index) => item.id === right[index].id);
 
@@ -168,7 +168,7 @@ export function SubscriptionOrderEditor({
     <section className="gl-subscription-order" aria-label="订阅排序">
       <h3>订阅排序</h3>
       <p>
-        调整本账户代理顺序并保存，OpenClash 刷新订阅后生效。仅列出当前可发布代理；暂不可发布项保留已保存的位置。新增直连排在现有直连之后；没有现有直连时排在最前，其他新增代理排在末尾。
+        调整本账户代理顺序并保存，OpenClash 刷新订阅后生效。仅列出当前可发布代理；暂不可发布项保留已保存的位置。新增单跳代理排在现有单跳代理之后。首次添加单跳代理会排到最前，其他新增代理排在末尾。
       </p>
       {error ? (
         <Alert variant="destructive">
