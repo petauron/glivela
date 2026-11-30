@@ -259,7 +259,33 @@ export function CorridorQuickAdd({
   };
 
   const selectedAccount = inventory.accounts.find((a) => a.account.id === draft.accountId);
+  const singleMatchingAccount =
+    inventory.accounts.length === 1 && draft.accountId === inventory.accounts[0].account.id;
+  const completedEntryIds = useMemo(() => {
+    const done = new Set<string>();
+    if (session.phase === "done") {
+      for (const id of draft.selectedEntryIds) done.add(id);
+      for (const row of draft.lockedRows) {
+        if (row.status === "saved") done.add(row.entryId);
+      }
+      return done;
+    }
+    if (draft.lockedRows.length > 0) {
+      const byEntry = new Map<string, boolean>();
+      for (const row of draft.lockedRows) {
+        const prev = byEntry.get(row.entryId) ?? true;
+        byEntry.set(row.entryId, prev && row.status === "saved");
+      }
+      for (const [entryId, allSaved] of byEntry) {
+        if (allSaved) done.add(entryId);
+      }
+    }
+    return done;
+  }, [draft.lockedRows, draft.selectedEntryIds, session.phase]);
   const needsExternalAck = Boolean(session.externalRevisionConflict);
+  const canSwitchToFullCanvasInPartial = Boolean(
+    onSwitchToFullCanvas && !partialProgress && !hasUncertainWrite && !hasRowConflict,
+  );
   const canRetry =
     session.phase === "partial" &&
     !isSubmitting &&
@@ -373,7 +399,7 @@ export function CorridorQuickAdd({
           </div>
         )}
 
-        {inventory.accounts.length === 1 ? (
+        {singleMatchingAccount ? (
           <div className="gl-qa-account-inline" data-account-id={inventory.accounts[0].account.id}>
             所属账户：{inventory.accounts[0].account.displayName}
           </div>
@@ -384,7 +410,7 @@ export function CorridorQuickAdd({
         <p role="alert" className="gl-status" data-tone="warning">
           当前暂无可用账户，请先在「账户」页新增账户。
         </p>
-      ) : inventory.accounts.length > 1 ? (
+      ) : !singleMatchingAccount ? (
         <div className="gl-qa-account-select">
           <Field>
             <FieldLabel htmlFor={`${formId}-account`}>所属账户</FieldLabel>
@@ -392,7 +418,7 @@ export function CorridorQuickAdd({
               id={`${formId}-account`}
               aria-label="线路所属账户"
               disabled={draftLocked}
-              value={draft.accountId}
+              value={selectedAccount ? draft.accountId : ""}
               onValueChange={(value) => {
                 updateDraftEditable((prev) => ({ ...prev, accountId: value }));
               }}
@@ -402,6 +428,9 @@ export function CorridorQuickAdd({
                 label: `${item.account.displayName}（R${item.account.desiredRevision}${item.account.plan.enabled ? "" : " · 已停用"}）`,
               }))}
             />
+            {draft.accountId && !selectedAccount ? (
+              <FieldDescription>原选账户已不在当前清单中，请重新选择可用账户。</FieldDescription>
+            ) : null}
           </Field>
         </div>
       ) : null}
@@ -456,7 +485,8 @@ export function CorridorQuickAdd({
         ) : (
           <ul className="gl-qa-entry-list" aria-label="可添加的入口节点">
             {visibleSelectable.map((item) => {
-              const invalidSelected = item.selected && !item.eligible;
+              const isCompletedEntry = completedEntryIds.has(item.id);
+              const invalidSelected = item.selected && !item.eligible && !isCompletedEntry;
               return (
                 <li key={item.id}>
                   <label
@@ -476,13 +506,15 @@ export function CorridorQuickAdd({
                       <strong>
                         <NodeLabel name={item.name} regionCode={regions?.get(item.id)} />
                       </strong>
-                      {item.reasons.length > 0 ? (
+                      {isCompletedEntry ? (
+                        <small className="gl-qa-entry-note">本次已添加</small>
+                      ) : item.reasons.length > 0 ? (
                         <small className="gl-qa-entry-reason">{item.reasons.join("；")}</small>
                       ) : item.notes.length > 0 ? (
                         <small className="gl-qa-entry-note">{item.notes.join(" · ")}</small>
                       ) : null}
                     </span>
-                    {isMultiExit && item.newRouteCount > 0 && !invalidSelected ? (
+                    {isMultiExit && item.newRouteCount > 0 && !invalidSelected && !isCompletedEntry ? (
                       <span className="gl-qa-entry-badge">+{item.newRouteCount} 条</span>
                     ) : null}
                   </label>
@@ -769,18 +801,27 @@ export function CorridorQuickAdd({
             })()}
           </div>
         ) : session.phase === "partial" ? (
-          <div className="gl-qa-footer-right">
-            <Button type="button" variant="outline" disabled={isSubmitting || busy} onClick={() => void handleManualRefresh()}>
-              <RefreshCw />
-              刷新状态
-            </Button>
-            <Button type="button" variant="outline" disabled={isSubmitting} onClick={onClose}>
-              {partialProgress || hasUncertainWrite ? "关闭（保留已保存项）" : "关闭"}
-            </Button>
-            <Button type="button" disabled={!canRetry} onClick={() => void handleConfirmOrRetrySave()}>
-              仅重试待保存项（剩余 {validation.pendingCount} 条）
-            </Button>
-          </div>
+          <>
+            <div className="gl-qa-footer-left">
+              {canSwitchToFullCanvasInPartial ? (
+                <Button type="button" variant="ghost" disabled={isSubmitting} onClick={onSwitchToFullCanvas}>
+                  改用完整线路画布
+                </Button>
+              ) : null}
+            </div>
+            <div className="gl-qa-footer-right">
+              <Button type="button" variant="outline" disabled={isSubmitting || busy} onClick={() => void handleManualRefresh()}>
+                <RefreshCw />
+                刷新状态
+              </Button>
+              <Button type="button" variant="outline" disabled={isSubmitting} onClick={onClose}>
+                {partialProgress || hasUncertainWrite ? "关闭（保留已保存项）" : "关闭"}
+              </Button>
+              <Button type="button" disabled={!canRetry} onClick={() => void handleConfirmOrRetrySave()}>
+                仅重试待保存项（剩余 {validation.pendingCount} 条）
+              </Button>
+            </div>
+          </>
         ) : (
           <>
             <div className="gl-qa-footer-left">

@@ -266,8 +266,15 @@ export function evaluateQuickAddEntryCandidates(
       } else if (hasEndpoints && !activeIds.has(rt.id)) {
         reasons.push("该入口缺少有效端点登记");
       }
-      if (draft.relayMode === "existing-pool" && !rt.relayPoolCapable) {
-        reasons.push("不支持中转池");
+      if (draft.relayMode === "existing-pool") {
+        if (!rt.relayPoolCapable) {
+          reasons.push("不支持中转池");
+        }
+        if (!pool) {
+          reasons.push("目标中转池已不存在");
+        } else if (!hasUsableMembers) {
+          reasons.push("当前中转池暂无可用成员");
+        }
       }
 
       const missingExitIds = selectedExitIds.filter(
@@ -286,7 +293,9 @@ export function evaluateQuickAddEntryCandidates(
       const newRouteCount = missingExitIds.length;
       const alreadyCoversAllSelectedExits = selectedExitIds.length > 0 && missingExitIds.length === 0;
 
-      if (alreadyCoversAllSelectedExits) {
+      if (selectedExitIds.length === 0) {
+        reasons.push("请先至少保留 1 个目标固定出口");
+      } else if (alreadyCoversAllSelectedExits) {
         reasons.push(
           selectedExitIds.length > 1
             ? `已接入全部 ${selectedExitIds.length} 个所选出口`
@@ -303,35 +312,29 @@ export function evaluateQuickAddEntryCandidates(
             reasons.push(`尚未授权直连至「${unauthorizedExits.map(nodeName).join("、")}」`);
           }
         } else {
-          if (!pool) {
-            reasons.push("目标中转池已不存在");
-          } else if (!hasUsableMembers) {
-            reasons.push("当前中转池暂无可用成员");
-          } else {
-            const incompatibleExits: Array<{ exitId: string; reason: string }> = [];
-            for (const exitId of missingExitIds) {
-              const landing = runtimesById.get(exitId);
-              const preflight = evaluatePooledPreflightForEntries({
-                inventory,
-                entryIds: [rt.id],
-                members: nonRetiredMembers,
-                landing,
-                ingressFamily: draft.advanced.ingressFamily,
-              })[0];
-              if (preflight && preflight.compatibleCount === 0) {
-                incompatibleExits.push({
-                  exitId,
-                  reason: preflight.excludedReasons[0] ?? "无兼容中转成员",
-                });
-              }
+          const incompatibleExits: Array<{ exitId: string; reason: string }> = [];
+          for (const exitId of missingExitIds) {
+            const landing = runtimesById.get(exitId);
+            const preflight = evaluatePooledPreflightForEntries({
+              inventory,
+              entryIds: [rt.id],
+              members: nonRetiredMembers,
+              landing,
+              ingressFamily: draft.advanced.ingressFamily,
+            })[0];
+            if (preflight && preflight.compatibleCount === 0) {
+              incompatibleExits.push({
+                exitId,
+                reason: preflight.excludedReasons[0] ?? "无兼容中转成员",
+              });
             }
-            if (incompatibleExits.length > 0) {
-              if (missingExitIds.length === 1) {
-                reasons.push(incompatibleExits[0].reason);
-              } else {
-                const exitNames = incompatibleExits.map((item) => nodeName(item.exitId)).join("、");
-                reasons.push(`到「${exitNames}」无兼容中转成员（${incompatibleExits[0].reason}）`);
-              }
+          }
+          if (incompatibleExits.length > 0) {
+            if (missingExitIds.length === 1) {
+              reasons.push(incompatibleExits[0].reason);
+            } else {
+              const exitNames = incompatibleExits.map((item) => nodeName(item.exitId)).join("、");
+              reasons.push(`到「${exitNames}」无兼容中转成员（${incompatibleExits[0].reason}）`);
             }
           }
         }
@@ -758,27 +761,6 @@ export async function executeCorridorQuickAddSave(params: {
   }
 
   const freshAccount = latestInventory.accounts.find((a) => a.account.id === workingDraft.accountId);
-  if (freshAccount && baselineAccountRevision) {
-    const expectedAfterReconcile = (BigInt(baselineAccountRevision) + BigInt(newlyReconciled)).toString();
-    if (
-      freshAccount.account.desiredRevision !== expectedAfterReconcile &&
-      workingSession.acknowledgedExternalRevision !== freshAccount.account.desiredRevision
-    ) {
-      workingSession = {
-        ...workingSession,
-        phase: "partial",
-        externalRevisionConflict: {
-          expectedRevision: expectedAfterReconcile,
-          actualRevision: freshAccount.account.desiredRevision,
-        },
-        summaryMessage: `读取最新清单检测到账户修订已由其他操作变更为 R${freshAccount.account.desiredRevision}（预期 R${expectedAfterReconcile}）；请核对并勾选确认后再继续，不会覆盖他人更改。`,
-      };
-      commitProgress();
-      return { draft: workingDraft, session: workingSession };
-    }
-    workingSession.externalRevisionConflict = undefined;
-    workingSession.lastKnownAccountRevision = freshAccount.account.desiredRevision;
-  }
 
   if (workingDraft.lockedRows.length > 0 && workingDraft.lockedRows.every((r) => r.status === "saved")) {
     workingSession = {
@@ -789,6 +771,35 @@ export async function executeCorridorQuickAddSave(params: {
     };
     commitProgress();
     return { draft: workingDraft, session: workingSession };
+  }
+
+  if (freshAccount && baselineAccountRevision) {
+    const expectedAfterReconcile = (BigInt(baselineAccountRevision) + BigInt(newlyReconciled)).toString();
+    const revisionMismatch = freshAccount.account.desiredRevision !== expectedAfterReconcile;
+    const unackedExistingConflict = Boolean(
+      workingSession.externalRevisionConflict &&
+        workingSession.acknowledgedExternalRevision !== freshAccount.account.desiredRevision,
+    );
+    if (
+      (revisionMismatch && workingSession.acknowledgedExternalRevision !== freshAccount.account.desiredRevision) ||
+      unackedExistingConflict
+    ) {
+      const displayExpected = workingSession.externalRevisionConflict?.expectedRevision ?? expectedAfterReconcile;
+      workingSession = {
+        ...workingSession,
+        phase: "partial",
+        lastKnownAccountRevision: expectedAfterReconcile,
+        externalRevisionConflict: {
+          expectedRevision: displayExpected,
+          actualRevision: freshAccount.account.desiredRevision,
+        },
+        summaryMessage: `读取最新清单检测到账户修订已由其他操作变更为 R${freshAccount.account.desiredRevision}（预期 R${displayExpected}）；请核对并勾选确认后再继续，不会覆盖他人更改。`,
+      };
+      commitProgress();
+      return { draft: workingDraft, session: workingSession };
+    }
+    workingSession.externalRevisionConflict = undefined;
+    workingSession.lastKnownAccountRevision = freshAccount.account.desiredRevision;
   }
 
   if (workingSession.externalRevisionConflict) {
@@ -927,7 +938,9 @@ export async function executeCorridorQuickAddSave(params: {
           workingSession = {
             phase: "partial",
             needsReconcile: false,
-            lastKnownAccountRevision: postFailAccount?.account.desiredRevision ?? expectedAfterReconcile,
+            lastKnownAccountRevision: externalConflict
+              ? expectedAfterReconcile
+              : (postFailAccount?.account.desiredRevision ?? expectedAfterReconcile),
             externalRevisionConflict: externalConflict,
             acknowledgedExternalRevision: undefined,
             summaryMessage: hasConflict

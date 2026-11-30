@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountChangeResult, Inventory, Route } from "./control-types";
@@ -882,5 +882,414 @@ describe("CorridorQuickAdd UI and GlivelaControl topology routing", () => {
     await act(async () => findButtonByText(container, "新增线路").click());
     expect(document.body.querySelector(".gl-route-canvas-sheet")).not.toBeNull();
     expect(document.body.querySelector('[data-canvas-empty="true"]')).not.toBeNull();
+  });
+
+  it("completes cleanly when all locked rows reconcile alongside an external revision bump, and blocks unacknowledged external conflict retries", async () => {
+    const now = Date.parse("2026-11-30T00:00:00Z");
+    const baseInv = buildSyntheticInventory();
+    const names = namesOf(baseInv);
+    const layout = buildCorridorTopologyLayout({
+      inventory: baseInv,
+      names,
+      latencies: new Map(),
+      now,
+      latencyFailed: false,
+    });
+    const poolCorridor = layout.corridors.find((c) => c.id === "corridor-pool-pool-syn-relay")!;
+    const poolPreset = buildCorridorAddEntryPreset(poolCorridor, baseInv, names);
+
+    // 1. P1 regression: needsReconcile retry where all rows already succeeded on server AND another operator bumped revision -> done (zero deadlock)
+    const serverAfterBoth = buildSyntheticInventory();
+    serverAfterBoth.accounts[0].account.desiredRevision = "14"; // +1 our row, +3 external
+    serverAfterBoth.routes.push({
+      id: "rt-reconcile-only",
+      accountId: "acct-1",
+      entryId: "entry-new-a",
+      egressId: "exit-1",
+      relayPoolId: "pool-syn-relay",
+      port: 24000,
+      enabled: true,
+      hideNative: false,
+      state: "reconciling",
+    });
+    const pendingDraft: CorridorQuickAddDraft = {
+      ...createInitialQuickAddDraft(baseInv, poolPreset),
+      selectedExitIds: ["exit-1"],
+      selectedEntryIds: ["entry-new-a"],
+      lockedRows: [
+        { routeId: "rt-reconcile-only", entryId: "entry-new-a", egressId: "exit-1", status: "failed", error: "timeout" },
+      ],
+    };
+    let extraOps = 0;
+    const doneOutcome = await executeCorridorQuickAddSave({
+      draft: pendingDraft,
+      session: {
+        phase: "partial",
+        needsReconcile: true,
+        lastKnownAccountRevision: "10",
+        summaryMessage: "uncertain",
+      },
+      inventory: baseInv,
+      names,
+      now,
+      executeOp: async <T,>() => {
+        extraOps += 1;
+        return {} as T;
+      },
+      reloadInventory: async () => structuredClone(serverAfterBoth),
+      onUpdate: () => {},
+    });
+    expect(extraOps).toBe(0);
+    expect(doneOutcome.session.phase).toBe("done");
+    expect(doneOutcome.draft.lockedRows[0].status).toBe("saved");
+    expect(doneOutcome.draft.lockedRows[0].reconciledFromInventory).toBe(true);
+
+    // 2. P2 regression: pre-write external revision conflict MUST stay blocked on unacknowledged retry even after inventory refreshes
+    const serverBumped = buildSyntheticInventory();
+    const staleSnap = structuredClone(serverBumped);
+    serverBumped.accounts[0].account.desiredRevision = "15";
+    const preWriteDraft: CorridorQuickAddDraft = {
+      ...createInitialQuickAddDraft(staleSnap, poolPreset),
+      selectedExitIds: ["exit-1"],
+      selectedEntryIds: ["entry-new-a"],
+    };
+    let preWriteOps = 0;
+    const firstConflict = await executeCorridorQuickAddSave({
+      draft: preWriteDraft,
+      session: createIdleSaveSession(),
+      inventory: staleSnap,
+      names,
+      now,
+      executeOp: async <T,>() => {
+        preWriteOps += 1;
+        return {} as T;
+      },
+      reloadInventory: async () => structuredClone(serverBumped),
+      onUpdate: () => {},
+    });
+    expect(preWriteOps).toBe(0);
+    expect(firstConflict.session.phase).toBe("partial");
+    expect(firstConflict.session.lastKnownAccountRevision).toBe("10");
+    expect(firstConflict.session.externalRevisionConflict).toEqual({ expectedRevision: "10", actualRevision: "15" });
+
+    // Retrying with refreshed inventory (R15) but WITHOUT acknowledging must STILL block with zero writes
+    const unackedRetry = await executeCorridorQuickAddSave({
+      draft: firstConflict.draft,
+      session: firstConflict.session,
+      inventory: structuredClone(serverBumped),
+      names,
+      now,
+      executeOp: async <T,>() => {
+        preWriteOps += 1;
+        return {} as T;
+      },
+      reloadInventory: async () => structuredClone(serverBumped),
+      onUpdate: () => {},
+    });
+    expect(preWriteOps).toBe(0);
+    expect(unackedRetry.session.phase).toBe("partial");
+    expect(unackedRetry.session.externalRevisionConflict).toEqual({ expectedRevision: "10", actualRevision: "15" });
+
+    // Retrying AFTER explicit acknowledgement succeeds with expectedRevision "15"
+    const ackedPayloads: Record<string, unknown>[] = [];
+    const ackedRetry = await executeCorridorQuickAddSave({
+      draft: unackedRetry.draft,
+      session: { ...unackedRetry.session, acknowledgedExternalRevision: "15" },
+      inventory: structuredClone(serverBumped),
+      names,
+      now,
+      executeOp: async <T,>(_op: string, body: unknown) => {
+        const p = body as Record<string, unknown>;
+        ackedPayloads.push(p);
+        serverBumped.accounts[0].account.desiredRevision = "16";
+        return { accountId: "acct-1", desiredRevision: "16", appliedRevision: "15", state: "reconciling", pendingEntries: ["entry-new-a"] } as AccountChangeResult as T;
+      },
+      reloadInventory: async () => structuredClone(serverBumped),
+      onUpdate: () => {},
+    });
+    expect(ackedRetry.session.phase).toBe("done");
+    expect(ackedPayloads).toHaveLength(1);
+    expect(ackedPayloads[0].expectedRevision).toBe("15");
+
+    // 3. P2 regression: post-write partial failure + external revision bump preserves expectedAfterReconcile and blocks unacked retry
+    const serverPartial = buildSyntheticInventory();
+    const partialDraft: CorridorQuickAddDraft = {
+      ...createInitialQuickAddDraft(serverPartial, poolPreset),
+      selectedExitIds: ["exit-1", "exit-2"],
+      selectedEntryIds: ["entry-new-a"],
+    };
+    let attempt = 0;
+    const partialFail = await executeCorridorQuickAddSave({
+      draft: partialDraft,
+      session: createIdleSaveSession(),
+      inventory: structuredClone(serverPartial),
+      names,
+      now,
+      executeOp: async <T,>(_op: string, body: unknown) => {
+        attempt += 1;
+        const p = body as Record<string, unknown>;
+        if (attempt === 1) {
+          serverPartial.accounts[0].account.desiredRevision = "11";
+          serverPartial.routes.push({
+            id: String(p.id),
+            accountId: "acct-1",
+            entryId: "entry-new-a",
+            egressId: "exit-1",
+            relayPoolId: "pool-syn-relay",
+            port: 24000,
+            enabled: true,
+            hideNative: false,
+            state: "reconciling",
+          });
+          return { accountId: "acct-1", desiredRevision: "11", appliedRevision: "10", state: "reconciling", pendingEntries: ["entry-new-a"] } as AccountChangeResult as T;
+        }
+        // Concurrent external edit bumps revision to 13 before row 2 fails
+        serverPartial.accounts[0].account.desiredRevision = "13";
+        throw new Error("409 revision mismatch");
+      },
+      reloadInventory: async () => structuredClone(serverPartial),
+      onUpdate: () => {},
+    });
+    expect(partialFail.session.phase).toBe("partial");
+    expect(partialFail.session.lastKnownAccountRevision).toBe("11");
+    expect(partialFail.session.externalRevisionConflict).toEqual({ expectedRevision: "11", actualRevision: "13" });
+
+    let unackedPostWrites = 0;
+    const unackedPostRetry = await executeCorridorQuickAddSave({
+      draft: partialFail.draft,
+      session: partialFail.session,
+      inventory: structuredClone(serverPartial),
+      names,
+      now,
+      executeOp: async <T,>() => {
+        unackedPostWrites += 1;
+        return {} as T;
+      },
+      reloadInventory: async () => structuredClone(serverPartial),
+      onUpdate: () => {},
+    });
+    expect(unackedPostWrites).toBe(0);
+    expect(unackedPostRetry.session.phase).toBe("partial");
+    expect(unackedPostRetry.session.externalRevisionConflict).toEqual({ expectedRevision: "11", actualRevision: "13" });
+  });
+
+  it("handles live deleted-account fallback, unchecking all exits, non-invalid completed rows, advanced options, sheet locking, and zero-write fallback to full canvas", async () => {
+    const now = Date.parse("2026-11-30T00:00:00Z");
+    const baseInv = buildSyntheticInventory();
+    const multiAccInv: Inventory = {
+      ...baseInv,
+      accounts: [
+        ...baseInv.accounts,
+        {
+          account: {
+            id: "acct-2",
+            displayName: "Backup Account",
+            desiredRevision: "4",
+            plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
+          },
+          entryIds: ["entry-new-a", "entry-new-b"],
+          usage: [],
+          schedule: { nextResetAt: "" },
+          traffic: {},
+        },
+      ],
+    };
+    const names = namesOf(multiAccInv);
+    const layout = buildCorridorTopologyLayout({
+      inventory: multiAccInv,
+      names,
+      latencies: new Map(),
+      now,
+      latencyFailed: false,
+    });
+    const poolCorridor = layout.corridors.find((c) => c.id === "corridor-pool-pool-syn-relay")!;
+    const poolPreset = buildCorridorAddEntryPreset(poolCorridor, multiAccInv, names);
+
+    // 1. P2 UI regression: deleting selected acct-1 leaving only acct-2 reveals selector instead of contradictory inline label
+    let serverInv = structuredClone(multiAccInv);
+    let pushInventory!: (next: Inventory) => void;
+    const routeWrites: Record<string, unknown>[] = [];
+    const lockStates: boolean[] = [];
+
+    function LiveHarness() {
+      const [inv, setInv] = useState<Inventory>(() => structuredClone(serverInv));
+      pushInventory = (next: Inventory) => {
+        serverInv = structuredClone(next);
+        setInv(structuredClone(next));
+      };
+      return (
+        <CorridorQuickAdd
+          inventory={inv}
+          names={names}
+          now={now}
+          busy={false}
+          preset={poolPreset}
+          onLockChange={(locked) => lockStates.push(locked)}
+          executeBatch={async (runner) => {
+            await runner({
+              executeOp: async <T,>(_op: string, body: unknown) => {
+                const p = body as Record<string, unknown>;
+                routeWrites.push(p);
+                const acc = serverInv.accounts.find((a) => a.account.id === p.accountId)!;
+                const nextRev = (BigInt(acc.account.desiredRevision) + 1n).toString();
+                acc.account.desiredRevision = nextRev;
+                serverInv.routes.push({
+                  id: String(p.id),
+                  accountId: String(p.accountId),
+                  entryId: String(p.entryId),
+                  egressId: String(p.egressId),
+                  relayPoolId: String(p.relayPoolId),
+                  udp: Boolean(p.udp),
+                  hideNative: Boolean(p.hideNative),
+                  ingressFamily: typeof p.ingressFamily === "string" ? p.ingressFamily : undefined,
+                  port: 24000,
+                  enabled: true,
+                  state: "reconciling",
+                });
+                setInv(structuredClone(serverInv));
+                return {
+                  accountId: String(p.accountId),
+                  desiredRevision: nextRev,
+                  appliedRevision: "4",
+                  state: "reconciling",
+                  pendingEntries: [String(p.entryId)],
+                } as AccountChangeResult as T;
+              },
+              reloadInventory: async () => {
+                const snap = structuredClone(serverInv);
+                setInv(snap);
+                return snap;
+              },
+            });
+          }}
+          onRefreshInventory={async () => {
+            const snap = structuredClone(serverInv);
+            setInv(snap);
+            return snap;
+          }}
+          onClose={() => {}}
+        />
+      );
+    }
+
+    const container = mount(<LiveHarness />);
+    expect(container.querySelector<HTMLSelectElement>('select[aria-label="线路所属账户"]')?.value).toBe("acct-1");
+
+    // Live refresh removes acct-1 leaving only acct-2
+    const onlyAcct2: Inventory = {
+      ...structuredClone(multiAccInv),
+      accounts: [structuredClone(multiAccInv.accounts[1])],
+    };
+    await act(async () => pushInventory(onlyAcct2));
+    expect(container.querySelector(".gl-qa-account-inline")).toBeNull();
+    const accountSelect = container.querySelector<HTMLSelectElement>('select[aria-label="线路所属账户"]')!;
+    expect(accountSelect).not.toBeNull();
+    expect(container.textContent).toContain("原选账户已不在当前清单中");
+
+    // Re-selecting acct-2 restores single-matching inline label cleanly
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+    await act(async () => {
+      setter?.call(accountSelect, "acct-2");
+      accountSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(container.querySelector(".gl-qa-account-inline")?.textContent).toContain("Backup Account");
+
+    // 2. P3 regression: unchecking all exits marks every entry ineligible (no false eligible flip)
+    const exitChips = [...container.querySelectorAll<HTMLButtonElement>(".gl-qa-exit-chip")];
+    for (const chip of exitChips) {
+      await act(async () => chip.click());
+    }
+    expect(container.querySelectorAll(".gl-qa-entry-list li")).toHaveLength(0);
+    expect(container.textContent).toContain("请至少保留 1 个目标固定出口");
+
+    // Re-enable Exit Alpha only, set advanced options (udp + hideNative + ipv4), select Entry New A, save
+    await act(async () => exitChips[0].click());
+    const udpToggle = container.querySelector<HTMLInputElement>('input[role="switch"][id$="-udp"]')!;
+    const hideNativeToggle = container.querySelector<HTMLInputElement>('input[role="switch"][id$="-hide-native"]')!;
+    const familySelect = container.querySelector<HTMLSelectElement>('select[aria-label="入口到中转地址族"]')!;
+    await act(async () => {
+      udpToggle.click();
+      hideNativeToggle.click();
+      setter?.call(familySelect, "ipv4");
+      familySelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const entryA = container.querySelector<HTMLInputElement>('input[aria-label="选择入口 Entry New A"]')!;
+    await act(async () => entryA.click());
+    await act(async () => findButtonByText(container, "确认添加（1 条线路）").click());
+    await flushMicrotasks();
+
+    // 3. P3 regression: completed row has NO data-invalid="true" and shows "本次已添加", advanced fields forwarded
+    expect(routeWrites).toHaveLength(1);
+    expect(routeWrites[0]).toMatchObject({
+      accountId: "acct-2",
+      entryId: "entry-new-a",
+      egressId: "exit-1",
+      relayPoolId: "pool-syn-relay",
+      udp: true,
+      hideNative: true,
+      ingressFamily: "ipv4",
+    });
+    const completedRow = container.querySelector<HTMLLabelElement>('label[data-entry-id="entry-new-a"]')!;
+    expect(completedRow.getAttribute("data-invalid")).toBeNull();
+    expect(completedRow.textContent).toContain("本次已添加");
+    expect(lockStates.at(-1)).toBe(false);
+  });
+
+  it("keeps full-canvas fallback available after zero-write live validation failure and locks sheet during partial progress", async () => {
+    const now = Date.parse("2026-11-30T00:00:00Z");
+    const baseInv = buildSyntheticInventory();
+    const names = namesOf(baseInv);
+    const layout = buildCorridorTopologyLayout({
+      inventory: baseInv,
+      names,
+      latencies: new Map(),
+      now,
+      latencyFailed: false,
+    });
+    const poolCorridor = layout.corridors.find((c) => c.id === "corridor-pool-pool-syn-relay")!;
+    const poolPreset = buildCorridorAddEntryPreset(poolCorridor, baseInv, names);
+
+    // Zero-write live-validation failure (pool drained right before save) keeps "改用完整线路画布" available in partial
+    const drainedServer = buildSyntheticInventory({
+      relayPools: baseInv.relayPools!.map((p) => ({
+        ...p,
+        members: p.members.map((m) => ({ ...m, drained: true })),
+      })),
+    });
+    const switchFn = vi.fn();
+    const lockStates: boolean[] = [];
+    const partialContainer = mount(
+      <CorridorQuickAdd
+        inventory={structuredClone(baseInv)}
+        names={names}
+        now={now}
+        busy={false}
+        preset={poolPreset}
+        onLockChange={(locked) => lockStates.push(locked)}
+        executeBatch={async (runner) => {
+          await runner({
+            executeOp: async <T,>() => {
+              throw new Error("should not write when pool drained");
+            },
+            reloadInventory: async () => structuredClone(drainedServer),
+          });
+        }}
+        onRefreshInventory={async () => structuredClone(drainedServer)}
+        onSwitchToFullCanvas={switchFn}
+        onClose={() => {}}
+      />,
+    );
+    await act(async () =>
+      partialContainer.querySelector<HTMLInputElement>('input[aria-label="选择入口 Entry New A"]')!.click(),
+    );
+    await act(async () => findButtonByText(partialContainer, "确认添加（3 条线路）").click());
+    await flushMicrotasks();
+
+    expect(partialContainer.querySelector('[data-save-phase="partial"]')).not.toBeNull();
+    expect(lockStates.at(-1)).toBe(false);
+    const switchBtn = findButtonByText(partialContainer, "改用完整线路画布");
+    expect(switchBtn.disabled).toBe(false);
+    await act(async () => switchBtn.click());
+    expect(switchFn).toHaveBeenCalledTimes(1);
   });
 });
