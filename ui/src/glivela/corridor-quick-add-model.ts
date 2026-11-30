@@ -1,5 +1,6 @@
 import { isSuspensionActive } from "./control-format";
 import type {
+  Account,
   AccountChangeResult,
   Inventory,
   RelayPoolMemberView,
@@ -7,10 +8,12 @@ import type {
   Route,
   Runtime,
 } from "./control-types";
+import { buildDefaultRelayPoolMember, type RelayHostAddresses } from "./relay-pool-model";
 import {
   activeEndpointSet,
   entryAuthorizedForAccount,
   evaluatePooledPreflightForEntries,
+  isPlausibleIpLiteral,
   makeRouteId,
   type ExternalRevisionConflict,
   type IngressFamilyChoice,
@@ -47,10 +50,86 @@ export type CorridorQuickAddDraft = {
   availableExitIds: string[];
   selectedExitIds: string[];
   selectedEntryIds: string[];
+  /** Present only when adding fixed exits to existing entries. */
+  exitAddresses?: Record<string, string>;
   /** Frozen route rows once a save has begun; empty while still editing before any write. */
   lockedRows: QuickAddRouteRow[];
   advanced: QuickAddAdvanced;
 };
+
+export function buildPoolAddExitPreset(pool: RelayPoolView): RouteCanvasPreset {
+  return {
+    corridorKind: "pool",
+    relayMode: "existing-pool",
+    existingPoolId: pool.id,
+    addPoolExit: true,
+    contextTitle: `添加出口 · ${pool.name}`,
+    contextNote: "选择固定出口，将它们接到该账户在池里的现有入口。",
+  };
+}
+
+export function poolExitEntryIds(inventory: Inventory, poolId: string, account: Account): string[] {
+  const { retiredIds } = activeEndpointSet(inventory);
+  const ids = new Set<string>();
+  for (const route of inventory.routes) {
+    if (
+      route.enabled &&
+      route.accountId === account.account.id &&
+      routeUsesPool(route, poolId) &&
+      !retiredIds.has(route.entryId) &&
+      entryAuthorizedForAccount(account, route.entryId)
+    ) {
+      ids.add(route.entryId);
+    }
+  }
+  return [...ids];
+}
+
+export function poolExitAccounts(inventory: Inventory, poolId: string): Account[] {
+  return inventory.accounts.filter((account) => poolExitEntryIds(inventory, poolId, account).length > 0);
+}
+
+function routeUsesPool(route: Route, poolId: string): boolean {
+  return route.relayPoolId === poolId || route.pendingRelayPoolId === poolId;
+}
+
+export function defaultPoolExitAddress(
+  inventory: Inventory,
+  draft: CorridorQuickAddDraft,
+  runtime: Runtime,
+  hostAddresses?: RelayHostAddresses,
+): string {
+  const reported = buildDefaultRelayPoolMember(runtime, hostAddresses);
+  const pool = inventory.relayPools?.find((item) => item.id === draft.existingPoolId);
+  if (!reported || !pool) return "";
+  const { retiredIds } = activeEndpointSet(inventory);
+  const members = pool.members.filter((member) => !member.drained && !retiredIds.has(member.nodeId));
+  const entryIds = draft.selectedEntryIds.filter((entryId) => !hasExistingCorridorRoute(
+    inventory.routes, draft.accountId, entryId, draft.relayMode, pool.id, runtime.id, true,
+  ));
+  if (entryIds.length === 0) return "";
+  return [reported.ingressIpv6, reported.ingressIpv4].find((address) =>
+    address && evaluatePooledPreflightForEntries({
+      inventory,
+      entryIds,
+      members,
+      landing: runtime,
+      landingAddress: address,
+      ingressFamily: draft.advanced.ingressFamily,
+    }).every((entry) => entry.compatibleCount > 0),
+  ) ?? "";
+}
+
+export function isValidPoolExitAddress(raw: string): boolean {
+  const address = raw.trim();
+  if (!address || !isPlausibleIpLiteral(address)) return false;
+  const host = address.includes(":") ? `[${address}]` : address;
+  try {
+    return new URL(`http://${host}/`).hostname === host;
+  } catch {
+    return false;
+  }
+}
 
 export type QuickAddEntryCandidate = {
   id: string;
@@ -118,6 +197,7 @@ export function canUseCorridorQuickAdd(
     if (preset.relayMode !== "existing-pool" || !preset.existingPoolId) return false;
     const pool = (inventory.relayPools ?? []).find((item) => item.id === preset.existingPoolId);
     if (!pool) return false;
+    if (preset.addPoolExit) return true;
     const hasUsableMember = pool.members.some((m) => !m.drained && !retiredIds.has(m.nodeId));
     if (!hasUsableMember) return false;
     return resolvePresetExitIds(preset, inventory, pool).length > 0;
@@ -133,6 +213,7 @@ export function hasExistingCorridorRoute(
   relayMode: QuickAddMode,
   poolId: string,
   egressId: string,
+  includePendingPool = false,
 ): boolean {
   if (!accountId || !entryId || !egressId) return false;
   if (relayMode === "direct") {
@@ -152,7 +233,7 @@ export function hasExistingCorridorRoute(
       route.accountId === accountId &&
       route.entryId === entryId &&
       route.egressId === egressId &&
-      route.relayPoolId === poolId,
+      (route.relayPoolId === poolId || (includePendingPool && route.pendingRelayPoolId === poolId)),
   );
 }
 
@@ -164,15 +245,28 @@ export function createInitialQuickAddDraft(
   const pool = isPool && preset.existingPoolId
     ? (inventory.relayPools ?? []).find((item) => item.id === preset.existingPoolId)
     : undefined;
-  const availableExitIds = resolvePresetExitIds(preset, inventory, pool);
-  const liveAccountIds = new Set(inventory.accounts.map((a) => a.account.id));
+  const addExitPool = preset.addPoolExit ? pool : undefined;
+  const addingExit = Boolean(addExitPool);
+  const availableExitIds = resolvePresetExitIds(
+    addingExit ? {
+      ...preset,
+      corridorExitIds: inventory.runtimes
+        .filter((runtime) => runtime.role === "landing" && runtime.certificateId)
+        .map((runtime) => runtime.id),
+    } : preset,
+    inventory,
+    pool,
+  );
+  const accounts = addExitPool ? poolExitAccounts(inventory, addExitPool.id) : inventory.accounts;
+  const liveAccountIds = new Set(accounts.map((a) => a.account.id));
   const accountId =
-    inventory.accounts.length === 1
-      ? inventory.accounts[0].account.id
+    accounts.length === 1
+      ? accounts[0].account.id
       : preset.corridorAccountId && liveAccountIds.has(preset.corridorAccountId)
         ? preset.corridorAccountId
         : "";
 
+  const selectedAccount = accounts.find((account) => account.account.id === accountId);
   return {
     corridorId: preset.corridorId ?? "",
     corridorKind: isPool ? "pool" : "direct",
@@ -180,8 +274,9 @@ export function createInitialQuickAddDraft(
     existingPoolId: isPool ? (preset.existingPoolId ?? "") : "",
     accountId,
     availableExitIds,
-    selectedExitIds: [...availableExitIds],
-    selectedEntryIds: [],
+    selectedExitIds: addingExit ? [] : [...availableExitIds],
+    selectedEntryIds: addExitPool && selectedAccount ? poolExitEntryIds(inventory, addExitPool.id, selectedAccount) : [],
+    exitAddresses: addingExit ? {} : undefined,
     lockedRows: [],
     advanced: {
       udp: false,
@@ -215,6 +310,7 @@ export function computeQuickAddPlannedPairs(
           draft.relayMode,
           draft.existingPoolId,
           egressId,
+          draft.exitAddresses !== undefined,
         )
       ) {
         skippedExistingCount++;
@@ -398,6 +494,14 @@ export function validateCorridorQuickAddDraft(
   } else if (!account.account.plan.enabled) {
     noticeSet.add(`账户「${account.account.displayName}」当前处于停用状态：控制端可保存线路，但策略生效前不会放行流量。`);
   }
+  if (draft.exitAddresses && account) {
+    const entryIds = new Set(poolExitEntryIds(inventory, draft.existingPoolId, account));
+    if (entryIds.size === 0) {
+      blockingSet.add("此账户在中转池里没有可复用的现有入口。");
+    } else if (draft.selectedEntryIds.length !== entryIds.size || draft.selectedEntryIds.some((id) => !entryIds.has(id))) {
+      blockingSet.add("此账户在池里的入口已变化，请重新打开「添加出口」核对。");
+    }
+  }
 
   const hasLockedRows = draft.lockedRows.length > 0;
   const savedCount = draft.lockedRows.filter((row) => row.status === "saved").length;
@@ -417,7 +521,7 @@ export function validateCorridorQuickAddDraft(
     const selectedExitIds = [...new Set(draft.selectedExitIds)];
     const selectedEntryIds = [...new Set(draft.selectedEntryIds)];
     if (selectedExitIds.length === 0) {
-      blockingSet.add("请至少保留 1 个目标固定出口。");
+      if (!draft.exitAddresses) blockingSet.add("请至少保留 1 个目标固定出口。");
     }
     if (selectedEntryIds.length === 0) {
       needsEntrySelection = true;
@@ -435,8 +539,10 @@ export function validateCorridorQuickAddDraft(
 
   // Validate relay pool (when pooled corridor)
   let nonRetiredMembers: RelayPoolMemberView[] = [];
+  const pool = draft.relayMode === "existing-pool"
+    ? inventory.relayPools?.find((item) => item.id === draft.existingPoolId)
+    : undefined;
   if (draft.relayMode === "existing-pool") {
-    const pool = (inventory.relayPools ?? []).find((item) => item.id === draft.existingPoolId);
     if (!pool) {
       blockingSet.add("目标中转池已不存在，已阻止保存（不会降级为直达）。");
     } else if (pool.members.length === 0) {
@@ -458,7 +564,7 @@ export function validateCorridorQuickAddDraft(
   // Validate unique entries and exits involved in pending pairs (plus selected exits even before entry pick)
   const entryIdsToCheck = new Set(pairsToValidate.map((pair) => pair.entryId));
   const exitIdsForBlocking = new Set(
-    hasLockedRows
+    hasLockedRows || draft.exitAddresses
       ? pairsToValidate.map((pair) => pair.egressId)
       : [...new Set(draft.selectedExitIds)],
   );
@@ -494,7 +600,18 @@ export function validateCorridorQuickAddDraft(
       continue;
     }
     if (retiredIds.has(exitId)) {
-      blockingSet.add(`固定出口「${nodeName(exitId)}」已退役，请取消勾选或改用完整画布。`);
+      blockingSet.add(`固定出口「${nodeName(exitId)}」已退役，请取消勾选。`);
+    }
+    if (draft.exitAddresses) {
+      if (!isValidPoolExitAddress(draft.exitAddresses[exitId] ?? "")) {
+        blockingSet.add(`请为固定出口「${nodeName(exitId)}」填写公网 IP 地址。`);
+      }
+      if (pool?.members.some((member) => member.nodeId === exitId)) {
+        blockingSet.add(`固定出口「${nodeName(exitId)}」已成为此池的中转成员。`);
+      }
+      if (!landing.certificateId) {
+        blockingSet.add(`固定出口「${nodeName(exitId)}」缺少有效的落地身份。`);
+      }
     }
   }
 
@@ -515,7 +632,16 @@ export function validateCorridorQuickAddDraft(
   }
 
   // Pair-level validation (same-node check, direct peer authorization, pooled preflight)
+  const preflightMembers = draft.exitAddresses
+    ? nonRetiredMembers.filter((member) => !member.drained)
+    : nonRetiredMembers;
   for (const pair of pairsToValidate) {
+    if (draft.exitAddresses && hasLockedRows && hasExistingCorridorRoute(
+      inventory.routes, draft.accountId, pair.entryId, draft.relayMode, draft.existingPoolId, pair.egressId, true,
+    )) {
+      blockingSet.add(`「${nodeName(pair.entryId)} → ${nodeName(pair.egressId)}」已存在，请重新打开「添加出口」核对。`);
+      continue;
+    }
     const entry = runtimesById.get(pair.entryId);
     const landing = runtimesById.get(pair.egressId);
     if (pair.entryId === pair.egressId) {
@@ -529,12 +655,13 @@ export function validateCorridorQuickAddDraft(
       if (!entry.peers.includes(landing.id)) {
         blockingSet.add(`入口「${nodeName(entry.id)}」未授权直连固定出口「${nodeName(landing.id)}」。`);
       }
-    } else if (nonRetiredMembers.length > 0) {
+    } else if (preflightMembers.length > 0) {
       const preflight = evaluatePooledPreflightForEntries({
         inventory,
         entryIds: [entry.id],
-        members: nonRetiredMembers,
+        members: preflightMembers,
         landing,
+        landingAddress: draft.exitAddresses?.[landing.id],
         ingressFamily: draft.advanced.ingressFamily,
       })[0];
       if (preflight) {
@@ -585,6 +712,8 @@ export function buildQuickAddRoutePayload(
   if (draft.advanced.udp) payload.udp = true;
   if (draft.relayMode === "existing-pool") {
     payload.relayPoolId = resolvedPoolId;
+    const landingAddress = draft.exitAddresses?.[row.egressId]?.trim();
+    if (landingAddress) payload.landingAddress = landingAddress;
     if (draft.advanced.ingressFamily !== "auto") {
       payload.ingressFamily = draft.advanced.ingressFamily;
     }
@@ -608,6 +737,9 @@ function quickAddRowMatchesInventoryRoute(
     Boolean(existing.udp) !== Boolean(draft.advanced.udp) ||
     Boolean(existing.hideNative) !== Boolean(draft.advanced.hideNative)
   ) {
+    return false;
+  }
+  if (draft.exitAddresses && existing.landingAddress !== draft.exitAddresses[row.egressId]?.trim()) {
     return false;
   }
   if (

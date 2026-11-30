@@ -25,6 +25,7 @@ import {
 import type { Inventory, RelayPoolView, Runtime } from "./control-types";
 import { accountDisplayLabel } from "./route-delivery";
 import { buildCorridorAddEntryPreset, type RouteCanvasPreset } from "./route-canvas-model";
+import { poolExitAccounts } from "./corridor-quick-add-model";
 import {
   buildCorridorTopologyLayout,
   estimateSvgTextWidth,
@@ -353,6 +354,7 @@ export function RelayTopology({
   onRequestAddNodeToPool,
   onEditEntryObservatory,
   onAddEntryToCorridor,
+  onAddPoolExit,
 }: {
   inventory: Inventory;
   names: Map<string, string>;
@@ -368,6 +370,7 @@ export function RelayTopology({
   onRequestAddNodeToPool?: (poolId: string, nodeId: string) => void;
   onEditEntryObservatory?: (entry: Runtime) => void;
   onAddEntryToCorridor?: (preset: RouteCanvasPreset) => void;
+  onAddPoolExit?: (pool: RelayPoolView) => void;
 }) {
   const svgId = useId().replace(/[^A-Za-z0-9_-]/g, "") || "corridor";
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -2785,6 +2788,16 @@ export function RelayTopology({
               </span>
             </div>
             <div className="gl-corridor-focus-actions">
+              {focusContent.poolView && onAddPoolExit ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={disabled || poolExitAccounts(inventory, focusContent.poolView.id).length === 0}
+                  onClick={() => onAddPoolExit(focusContent.poolView!)}
+                >
+                  添加出口
+                </Button>
+              ) : null}
               {focusContent.poolView && onEditPool ? (
                 <Button type="button" variant="outline" disabled={disabled} onClick={() => onEditPool(focusContent.poolView!)}>
                   编辑中转池
