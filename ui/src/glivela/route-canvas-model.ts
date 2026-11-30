@@ -21,6 +21,7 @@ import {
   normalizeRelayPoolMember,
   validatePoolDraft,
   type CorridorBlock,
+  type RelayHostAddresses,
 } from "./relay-pool-model";
 
 export type CanvasStep = "entry-group" | "relay" | "landing" | "review";
@@ -695,6 +696,7 @@ export function evaluateRelayMemberCandidates(
   names: Map<string, string>,
   draft: RouteCanvasDraft,
   now: number,
+  relayHostAddresses?: ReadonlyMap<string, RelayHostAddresses>,
 ): CandidateCardItem[] {
   const { retiredIds } = activeEndpointSet(inventory);
   const selectedEntrySet = new Set(draft.rows.map((row) => row.entryId));
@@ -726,7 +728,12 @@ export function evaluateRelayMemberCandidates(
         reasons.push("已加入当前新建中转池草稿");
       }
 
-      const defaultMember = buildDefaultRelayPoolMember(rt);
+      const addresses = relayHostAddresses?.get(rt.id);
+      const defaultMember = buildDefaultRelayPoolMember(rt, addresses);
+      const needsAddressChoice = defaultMember && addresses && (
+        (addresses.ipv4.length > 1 && (!defaultMember.ingressIpv4 || !defaultMember.egressIpv4)) ||
+        (addresses.ipv6.length > 1 && (!defaultMember.ingressIpv6 || !defaultMember.egressIpv6))
+      );
       if (reasons.length === 0 && defaultMember && draft.rows.length > 0) {
         const preflight = evaluatePooledPreflightForEntries({
           inventory,
@@ -737,13 +744,15 @@ export function evaluateRelayMemberCandidates(
           ingressFamily: draft.advanced.ingressFamily,
         });
         const allBlocked = preflight.every((item) => item.compatibleCount === 0);
-        if (allBlocked && preflight[0]?.excludedReasons[0]) {
+        if (allBlocked && !needsAddressChoice && preflight[0]?.excludedReasons[0]) {
           reasons.push(preflight[0].excludedReasons[0]);
         }
       }
 
-      if (defaultMember && !defaultMember.ingressIpv4 && !defaultMember.ingressIpv6) {
-        notes.push("加入后需手动填写公网入站/出站地址");
+      if (needsAddressChoice) {
+        notes.push("加入后可在地址设置中选择节点公网地址");
+      } else if (defaultMember && !defaultMember.ingressIpv4 && !defaultMember.ingressIpv6) {
+        notes.push("缺少公网入站地址");
       }
       if (!rt.runtimeReady) {
         notes.push("配置可选 · 节点当前未就绪（保存后待回执生效）");

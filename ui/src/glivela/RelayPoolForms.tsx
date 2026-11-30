@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { SelectControl } from "@/components/SelectControl";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { NodeLabel } from "./NodeLabel";
+import { RelayMemberAddressEditor } from "./RelayMemberAddressEditor";
 import { formatNodeWithFlag } from "./control-format";
 import type {
   EntryRelayConfig,
@@ -30,12 +31,14 @@ import {
   normalizeRelayPoolMember,
   validateObservatoryDraft,
   validatePoolDraft,
+  type RelayHostAddresses,
 } from "./relay-pool-model";
 
 export function RelayPoolEditor({
   inventory,
   names,
   regions,
+  relayHostAddresses,
   initial,
   initialAppendNodeId,
   disabled,
@@ -44,6 +47,7 @@ export function RelayPoolEditor({
   inventory: Inventory;
   names: Map<string, string>;
   regions?: Map<string, string>;
+  relayHostAddresses?: ReadonlyMap<string, RelayHostAddresses>;
   initial?: RelayPoolView;
   initialAppendNodeId?: string;
   disabled: boolean;
@@ -58,7 +62,7 @@ export function RelayPoolEditor({
       return { members: existing, appendedNodeId: null as string | null };
     }
     const target = inventory.runtimes.find((rt) => rt.id === initialAppendNodeId);
-    const nextMember = buildDefaultRelayPoolMember(target);
+    const nextMember = buildDefaultRelayPoolMember(target, relayHostAddresses?.get(initialAppendNodeId));
     if (!nextMember) return { members: existing, appendedNodeId: null as string | null };
     return { members: [...existing, nextMember], appendedNodeId: nextMember.nodeId };
   })();
@@ -95,7 +99,7 @@ export function RelayPoolEditor({
 
   const addMember = () => {
     const target = landings.find((rt) => rt.id === addNodeId);
-    const next = buildDefaultRelayPoolMember(target);
+    const next = buildDefaultRelayPoolMember(target, relayHostAddresses?.get(addNodeId));
     if (!next) return;
     if (members.some((m) => m.nodeId === next.nodeId)) return;
     setMembers((prev) => [...prev, next]);
@@ -292,52 +296,12 @@ export function RelayPoolEditor({
                         </Button>
                       </div>
                     </div>
-                    <div className="gl-pool-member-ip-grid">
-                      <Field>
-                        <FieldLabel>
-                          入站 IPv4 (24000)
-                          <Input
-                            disabled={disabled}
-                            placeholder="例如：198.51.100.10"
-                            value={member.ingressIpv4 ?? ""}
-                            onChange={(event) => updateMember(index, { ingressIpv4: event.target.value })}
-                          />
-                        </FieldLabel>
-                      </Field>
-                      <Field>
-                        <FieldLabel>
-                          入站 IPv6 (24000)
-                          <Input
-                            disabled={disabled}
-                            placeholder="例如：2001:db8::10"
-                            value={member.ingressIpv6 ?? ""}
-                            onChange={(event) => updateMember(index, { ingressIpv6: event.target.value })}
-                          />
-                        </FieldLabel>
-                      </Field>
-                      <Field>
-                        <FieldLabel>
-                          出站源 IPv4
-                          <Input
-                            disabled={disabled}
-                            placeholder="例如：198.51.100.10"
-                            value={member.egressIpv4 ?? ""}
-                            onChange={(event) => updateMember(index, { egressIpv4: event.target.value })}
-                          />
-                        </FieldLabel>
-                      </Field>
-                      <Field>
-                        <FieldLabel>
-                          出站源 IPv6
-                          <Input
-                            disabled={disabled}
-                            placeholder="例如：2001:db8::10"
-                            value={member.egressIpv6 ?? ""}
-                            onChange={(event) => updateMember(index, { egressIpv6: event.target.value })}
-                          />
-                        </FieldLabel>
-                      </Field>
-                    </div>
+                    <RelayMemberAddressEditor
+                      member={member}
+                      addresses={relayHostAddresses?.get(member.nodeId)}
+                      disabled={disabled}
+                      onChange={(patch) => updateMember(index, patch)}
+                    />
                     {member.drained ? (
                       <p className="gl-context-copy">
                         当前状态：成员排空{member.drainReason ? `（${member.drainReason}）` : ""}
