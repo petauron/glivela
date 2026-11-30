@@ -207,7 +207,10 @@ export function AccountWorkspace({
     (id: string) => privacy.accountName(id, accountDisplayLabel(inventory.accounts, id)),
     [inventory.accounts, privacy],
   );
-  const resolvedNames = useMemo(() => names ?? new Map<string, string>(), [names]);
+  const resolvedNames = useMemo(
+    () => privacy.displayNames(names ?? new Map<string, string>()),
+    [names, privacy],
+  );
   const trackedForCurrent = useMemo((): DeliveredRouteRef[] => {
     if (!current) return [];
     const accountId = current.account.id;
@@ -215,13 +218,15 @@ export function AccountWorkspace({
       return focusedRouteContext.routeIds.map((routeId): DeliveredRouteRef => {
         const live = inventory.routes.find((r) => r.id === routeId && r.accountId === accountId);
         if (live) {
+          const entryName = resolvedNames.get(live.entryId) ?? (privacy.masked ? privacy.nodeName(live.entryId) : live.entryId);
+          const egressName = resolvedNames.get(live.egressId) ?? (privacy.masked ? privacy.nodeName(live.egressId) : live.egressId);
           return {
             routeId: live.id,
             accountId: live.accountId,
             entryId: live.entryId,
             egressId: live.egressId,
             relayPoolId: live.relayPoolId,
-            label: `${formatNodeWithFlag(resolvedNames.get(live.entryId) ?? live.entryId, regions?.get(live.entryId))} → ${formatNodeWithFlag(resolvedNames.get(live.egressId) ?? live.egressId, regions?.get(live.egressId))}`,
+            label: `${formatNodeWithFlag(entryName, regions?.get(live.entryId))} → ${formatNodeWithFlag(egressName, regions?.get(live.egressId))}`,
           };
         }
         const fromRecent = recentDelivery?.routes.find(
@@ -254,6 +259,7 @@ export function AccountWorkspace({
             now: now ?? Date.now(),
             refreshPending: recentDelivery?.accountId === current.account.id && Boolean(recentDelivery.refreshPending),
             maskItemName: privacy.masked ? (name) => privacy.subscriptionItemName(name) : undefined,
+            sanitizeError: privacy.masked ? privacy.sanitizeMessage : undefined,
           })
         : [],
     [current, inventory, now, orderStatus, privacy, recentDelivery?.accountId, recentDelivery?.refreshPending, trackedForCurrent],

@@ -126,6 +126,8 @@ export function GlivelaControl({
     seq: number;
     routeId: string;
     accountId?: string;
+    entryId?: string;
+    egressId?: string;
     label?: string;
   } | null>(null);
   const [focusAccountRequest, setFocusAccountRequest] = useState<{
@@ -578,11 +580,11 @@ export function GlivelaControl({
   }, []);
 
   const focusSavedRoute = useCallback(
-    (routeId: string, label?: string, accountId?: string) => {
+    (routeId: string, label?: string, accountId?: string, entryId?: string, egressId?: string) => {
       const seq = ++focusSeq.current;
       navigateTo("routes");
       setRoutesView("list");
-      setFocusRouteRequest({ seq, routeId, accountId, label });
+      setFocusRouteRequest({ seq, routeId, accountId, entryId, egressId, label });
     },
     [navigateTo],
   );
@@ -638,7 +640,7 @@ export function GlivelaControl({
             refreshPending: Boolean(refreshErr),
             refreshError: refreshErr || undefined,
           });
-          setFocusRouteRequest({ seq: ++focusSeq.current, routeId, accountId, label: routeLabel });
+          setFocusRouteRequest({ seq: ++focusSeq.current, routeId, accountId, entryId: entryId || undefined, egressId: egressId || undefined, label: routeLabel });
         }
       }
     }
@@ -757,23 +759,71 @@ export function GlivelaControl({
 
   const resolvedRouteCanvasPreset = useMemo(() => {
     if (!routeCanvasPreset) return null;
-    if (!privacy.masked) return routeCanvasPreset;
-    let contextTitle = privacy.sanitizeMessage(routeCanvasPreset.contextTitle);
+    const activeNames = privacy.masked ? names : realNames;
+    const labelNode = (id: string) =>
+      activeNames.get(id) ?? (privacy.masked ? privacy.nodeName(id) : id);
+    const labelPool = (id: string) => {
+      const live = inventory?.relayPools?.find((item) => item.id === id);
+      return privacy.masked ? privacy.poolName(id, live?.name ?? id) : (live?.name ?? id);
+    };
+
+    let contextTitle = privacy.masked
+      ? privacy.sanitizeMessage(routeCanvasPreset.contextTitle)
+      : routeCanvasPreset.contextTitle;
+    let contextNote = privacy.masked
+      ? privacy.sanitizeMessage(routeCanvasPreset.contextNote)
+      : routeCanvasPreset.contextNote;
+
     if (routeCanvasPreset.addPoolExit && routeCanvasPreset.existingPoolId) {
-      const pool = inventory?.relayPools?.find((item) => item.id === routeCanvasPreset.existingPoolId);
-      contextTitle = `添加出口 · ${privacy.poolName(routeCanvasPreset.existingPoolId, pool?.name ?? routeCanvasPreset.existingPoolId)}`;
-    } else if (routeCanvasPreset.corridorKind === "pool" && routeCanvasPreset.existingPoolId) {
-      const pool = inventory?.relayPools?.find((item) => item.id === routeCanvasPreset.existingPoolId);
-      contextTitle = `添加到中转池走廊 · ${privacy.poolName(routeCanvasPreset.existingPoolId, pool?.name ?? routeCanvasPreset.existingPoolId)}`;
-    } else if (routeCanvasPreset.corridorKind === "direct" && routeCanvasPreset.egressId) {
-      contextTitle = `添加双跳代理 · ${names.get(routeCanvasPreset.egressId) ?? privacy.nodeName(routeCanvasPreset.egressId)}`;
+      contextTitle = `添加出口 · ${labelPool(routeCanvasPreset.existingPoolId)}`;
+      contextNote = "选择固定出口，将它们接到该账户在池里的现有入口。";
+    } else if (routeCanvasPreset.corridorKind === "direct") {
+      const landingId = routeCanvasPreset.egressId ?? routeCanvasPreset.corridorExitIds?.[0] ?? routeCanvasPreset.corridorHubId ?? "";
+      if (landingId) {
+        const landingLabel = labelNode(landingId);
+        contextTitle = `添加双跳代理 · ${landingLabel}`;
+        contextNote = routeCanvasPreset.egressId
+          ? `已选用双跳代理与固定出口「${landingLabel}」。请选择已授权的入口。`
+          : "已选用双跳代理。原出口当前不可用，请选择入口与有效的固定出口。";
+      }
+    } else if (routeCanvasPreset.corridorKind === "pool") {
+      const poolId = routeCanvasPreset.existingPoolId ?? routeCanvasPreset.corridorHubId ?? "";
+      if (poolId) {
+        const poolLabel = labelPool(poolId);
+        contextTitle = `添加到中转池走廊 · ${poolLabel}`;
+        const livePool = inventory?.relayPools?.find((item) => item.id === poolId);
+        if (livePool) {
+          if (routeCanvasPreset.egressId) {
+            contextNote = `已预选中转池「${poolLabel}」与唯一固定出口「${labelNode(routeCanvasPreset.egressId)}」；复用现有池不会修改池成员。`;
+          } else {
+            const exitCount = routeCanvasPreset.corridorExitCount ?? routeCanvasPreset.corridorExitIds?.length ?? 0;
+            contextNote = `已预选中转池「${poolLabel}」；该走廊包含 ${exitCount} 个出口，请继续选择入口与本次目标固定出口（不会修改池成员）。`;
+          }
+        } else {
+          contextNote = "原中转池已变动，请先重新选择或新建中转池，再选择入口与固定出口。";
+        }
+      }
+    } else if (routeCanvasPreset.corridorKind === "fixed-relay") {
+      if (routeCanvasPreset.corridorHubId) {
+        contextTitle = `为「${labelNode(routeCanvasPreset.corridorHubId)}」中转走廊新增池化入口`;
+      }
+      if (routeCanvasPreset.existingPoolId) {
+        const poolLabel = labelPool(routeCanvasPreset.existingPoolId);
+        contextNote = routeCanvasPreset.egressId
+          ? `旧固定单中转不再新建；已预选其预置中转池「${poolLabel}」与固定出口「${labelNode(routeCanvasPreset.egressId)}」，不会改动现有固定中转线路或池成员。`
+          : `旧固定单中转不再新建；已预选其预置中转池「${poolLabel}」，请继续选择入口与本次目标固定出口（不会改动现有固定中转线路或池成员）。`;
+      } else if (routeCanvasPreset.corridorPendingPoolId) {
+        const poolLabel = labelPool(routeCanvasPreset.corridorPendingPoolId);
+        contextNote = `旧固定单中转不再新建；预置中转池「${poolLabel}」当前暂无可用未排空成员，请先显式选择可用中转池或新建中转池，再选择入口与固定出口（不会改动现有固定中转线路或池成员）。`;
+      }
     }
+
     return {
       ...routeCanvasPreset,
       contextTitle,
-      contextNote: privacy.sanitizeMessage(routeCanvasPreset.contextNote),
+      contextNote,
     };
-  }, [inventory?.relayPools, names, privacy, routeCanvasPreset]);
+  }, [inventory?.relayPools, names, privacy, realNames, routeCanvasPreset]);
 
   return (
     <PrivacyProvider value={privacy}>
@@ -875,7 +925,7 @@ export function GlivelaControl({
                 variant="outline"
                 onClick={() => {
                   const r = recentDelivery.routes[0];
-                  focusSavedRoute(r.routeId, deliveredRouteDisplayLabel(r, names, regions), r.accountId);
+                  focusSavedRoute(r.routeId, deliveredRouteDisplayLabel(r, names, regions), r.accountId, r.entryId, r.egressId);
                 }}
               >
                 查看这条线路
@@ -886,7 +936,7 @@ export function GlivelaControl({
                   key={r.routeId}
                   type="button"
                   variant="outline"
-                  onClick={() => focusSavedRoute(r.routeId, deliveredRouteDisplayLabel(r, names, regions), r.accountId)}
+                  onClick={() => focusSavedRoute(r.routeId, deliveredRouteDisplayLabel(r, names, regions), r.accountId, r.entryId, r.egressId)}
                 >
                   查看：{deliveredRouteDisplayLabel(r, names, regions)}（{privacy.masked ? privacy.identifier(r.routeId) : r.routeId.slice(0, 6)}）
                 </Button>
@@ -1023,7 +1073,7 @@ export function GlivelaControl({
                   : live
                     ? `${formatNodeWithFlag(names.get(live.entryId) ?? live.entryId, regions.get(live.entryId))} → ${formatNodeWithFlag(names.get(live.egressId) ?? live.egressId, regions.get(live.egressId))}`
                     : undefined;
-                focusSavedRoute(routeId, resolvedLabel, resolvedAccountId);
+                focusSavedRoute(routeId, resolvedLabel, resolvedAccountId, matched?.entryId ?? live?.entryId, matched?.egressId ?? live?.egressId);
               }}
               onCreate={() => setDialog("account")}
             />
@@ -1084,7 +1134,7 @@ export function GlivelaControl({
                       <Button
                         type="button"
                         variant="outline"
-                        onClick={() => focusSavedRoute(item.route.id, item.label, item.route.accountId)}
+                        onClick={() => focusSavedRoute(item.route.id, item.label, item.route.accountId, item.route.entryId, item.route.egressId)}
                       >
                         定位线路详情
                       </Button>
@@ -1214,7 +1264,7 @@ export function GlivelaControl({
                           const saved = recordDelivery(delivery);
                           const item = saved.routes.find((r) => r.routeId === routeId);
                           closeDialog();
-                          focusSavedRoute(routeId, item ? deliveredRouteDisplayLabel(item, names, regions) : undefined, saved.accountId);
+                          focusSavedRoute(routeId, item ? deliveredRouteDisplayLabel(item, names, regions) : undefined, saved.accountId, item?.entryId, item?.egressId);
                         }}
                         onViewAccountSubscription={(accountId, delivery) => {
                           const saved = recordDelivery(delivery);
@@ -1253,7 +1303,7 @@ export function GlivelaControl({
                           const saved = recordDelivery(delivery);
                           const item = saved.routes.find((r) => r.routeId === routeId);
                           closeDialog();
-                          focusSavedRoute(routeId, item ? deliveredRouteDisplayLabel(item, names, regions) : undefined, saved.accountId);
+                          focusSavedRoute(routeId, item ? deliveredRouteDisplayLabel(item, names, regions) : undefined, saved.accountId, item?.entryId, item?.egressId);
                         }}
                         onViewAccountSubscription={(accountId, delivery) => {
                           const saved = recordDelivery(delivery);

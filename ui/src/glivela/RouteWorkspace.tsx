@@ -93,7 +93,7 @@ export function RouteWorkspace({
   loadSpeeds: (body: SpeedBody, signal?: AbortSignal) => Promise<SpeedList>;
   active: boolean;
   visible?: boolean;
-  focusRouteRequest?: { seq: number; routeId: string; accountId?: string; label?: string } | null;
+  focusRouteRequest?: { seq: number; routeId: string; accountId?: string; entryId?: string; egressId?: string; label?: string } | null;
   onFocusRouteResolved?: (seq: number) => void;
   onRefreshInventory?: () => void;
   onOpenAccountSubscription?: (accountId: string, routeIds?: string[]) => void;
@@ -107,7 +107,7 @@ export function RouteWorkspace({
   const [filter, setFilter] = useState("all");
   const [selected, setSelected] = useState("");
   const [deleteKey, setDeleteKey] = useState("");
-  const [pendingFocus, setPendingFocus] = useState<{ seq: number; routeId: string; accountId?: string; label?: string } | null>(null);
+  const [pendingFocus, setPendingFocus] = useState<{ seq: number; routeId: string; accountId?: string; entryId?: string; egressId?: string; label?: string } | null>(null);
   const lastHandledFocusSeq = useRef(0);
   const probeSectionRef = useRef<HTMLElement | null>(null);
   const speedSectionRef = useRef<HTMLDivElement | null>(null);
@@ -390,7 +390,7 @@ export function RouteWorkspace({
         {pendingFocus ? (
           <div className="gl-delivery-missing-bar" role="status">
             <span>
-              目标线路（{privacy.masked ? (pendingFocus.label ? privacy.sanitizeMessage(pendingFocus.label) : privacy.identifier(pendingFocus.routeId)) : (pendingFocus.label || pendingFocus.routeId)}）暂未出现在当前本地清单中；如刚完成保存，可点击刷新状态同步（不会重复写入）。
+              目标线路（{pendingFocus.entryId && pendingFocus.egressId ? `${nodeLabelText(pendingFocus.entryId)} → ${nodeLabelText(pendingFocus.egressId)}` : privacy.masked ? (pendingFocus.label ? privacy.sanitizeMessage(pendingFocus.label) : privacy.identifier(pendingFocus.routeId)) : (pendingFocus.label || pendingFocus.routeId)}）暂未出现在当前本地清单中；如刚完成保存，可点击刷新状态同步（不会重复写入）。
             </span>
             <div className="gl-delivery-missing-actions">
               {onRefreshInventory ? (

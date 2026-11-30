@@ -95,7 +95,7 @@ export function NodeEgress({ node, disabled, onSaved }: { node: Runtime; disable
       <p className="gl-secondary">当前已保存：{entry ? policies.find(option => option.value === view.nativeEgress)?.label : `${view.egressIp?.includes(":") ? "IPv6" : "IPv4"} · ${privacy.ip(view.egressIp)}`} · 修订 {view.revision} · 本次读取：{ready ? "节点已应用" : "节点尚未确认应用"}</p>
       <div><Button type="submit" disabled={locked || !changed || !!reason || !entry && (!address.trim() || view.linkedEntries > 0 && !expectedExit.trim())}>{saving ? "正在保存…" : "保存出口选择"}</Button></div>
     </> : null}
-    {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
+    {error ? <Alert variant="destructive"><AlertDescription>{privacy.sanitizeMessage(error)}</AlertDescription></Alert> : null}
     {notice ? <p role="status">{notice}</p> : null}
   </FieldGroup></form>;
 }

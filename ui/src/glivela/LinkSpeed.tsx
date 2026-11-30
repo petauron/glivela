@@ -158,6 +158,7 @@ function SpeedBars({ points, max, label, compact = false, emptyText = "等待数
 // The summary belongs to the entry/landing pair, so multiple account routes
 // using that pair deliberately display the same measurement.
 export function RouteSpeedSummary({ test }: { test?: SpeedTest }) {
+ const privacy = usePrivacy();
  if (!test) return <span className="gl-secondary" aria-label="暂无测速数据">—</span>;
  if (inProgress(test)) return <span className="gl-secondary">{stateLabel[test.state]}</span>;
  const modes = ([ ["直连", test.direct, test.modes.includes("direct")], ["加密", test.ss2022, test.modes.includes("ss2022")] ] as const)
@@ -173,7 +174,7 @@ export function RouteSpeedSummary({ test }: { test?: SpeedTest }) {
    const max = Math.max(1, ...points.map(point => point.mbps));
    const accessible = [upload ? `线路到落地 ${sampleLabel(upload)} MB/s` : measurement?.uploadError ? "上传失败" : "", download ? `落地到线路 ${sampleLabel(download)} MB/s` : measurement?.downloadError ? "下载失败" : "", measurement?.error ? "测速未完成" : ""].filter(Boolean).join("，");
    return <span key={name}><span title={name === "加密" ? "使用 SS2022 加密通道" : "公网直连"}>{name}</span><strong title="↑ 线路到落地；↓ 落地到线路" aria-label={`${name}，${accessible || "测速失败"}`}>
-    {upload?<span className="gl-speed-value" data-tone={speedBand(upload).tone} title={speedBandTitle(upload)}>↑{sampleLabel(upload)}{directionFailed ? " MB/s" : ""}</span>:measurement?.uploadError?<span title={describe(measurement.uploadError)}>↑失败</span>:null}{(upload||measurement?.uploadError)&&(download||measurement?.downloadError)?" ":null}{download?<span className="gl-speed-value" data-tone={speedBand(download).tone} title={speedBandTitle(download)}>↓{sampleLabel(download)}{directionFailed ? " MB/s" : ""}</span>:measurement?.downloadError?<span title={describe(measurement.downloadError)}>↓失败</span>:null}{upload||download?`${directionFailed ? "" : " MB/s"}${measurement?.error ? " · 未完成" : ""}`:directionFailed?null:"失败"}
+    {upload?<span className="gl-speed-value" data-tone={speedBand(upload).tone} title={speedBandTitle(upload)}>↑{sampleLabel(upload)}{directionFailed ? " MB/s" : ""}</span>:measurement?.uploadError?<span title={privacy.sanitizeMessage(describe(measurement.uploadError))}>↑失败</span>:null}{(upload||measurement?.uploadError)&&(download||measurement?.downloadError)?" ":null}{download?<span className="gl-speed-value" data-tone={speedBand(download).tone} title={speedBandTitle(download)}>↓{sampleLabel(download)}{directionFailed ? " MB/s" : ""}</span>:measurement?.downloadError?<span title={privacy.sanitizeMessage(describe(measurement.downloadError))}>↓失败</span>:null}{upload||download?`${directionFailed ? "" : " MB/s"}${measurement?.error ? " · 未完成" : ""}`:directionFailed?null:"失败"}
    </strong>{points.length?<span className="gl-speed-sparks"><SpeedBars compact slots={test.policy?.durationSeconds ?? 8} points={points.filter(point=>point.direction==="upload")} max={max} label={`${name}上传`}/><SpeedBars compact slots={test.policy?.durationSeconds ?? 8} points={points.filter(point=>point.direction==="download")} max={max} label={`${name}下载`}/></span>:null}</span>;
   })}
   {test.state === "failed"?<small>本轮未完成</small>:null}

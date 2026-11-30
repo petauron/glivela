@@ -245,8 +245,9 @@ export function evaluateTrackedRoutesInSubscription(params: {
   now: number;
   refreshPending?: boolean;
   maskItemName?: (name: string) => string;
+  sanitizeError?: (error?: string) => string;
 }): RouteSubscriptionPublishCheck[] {
-  const { inventory, accountId, trackedRoutes, orderStatus, now, refreshPending, maskItemName } = params;
+  const { inventory, accountId, trackedRoutes, orderStatus, now, refreshPending, maskItemName, sanitizeError } = params;
   const displayItemName = (name: string) => (maskItemName ? maskItemName(name) : name);
   const scoped = trackedRoutes.filter((ref) => ref.accountId === accountId);
   return scoped.map((routeRef): RouteSubscriptionPublishCheck => {
@@ -270,11 +271,14 @@ export function evaluateTrackedRoutesInSubscription(params: {
       };
     }
     if (orderStatus.phase === "error") {
+      const errorText = orderStatus.error
+        ? (sanitizeError ? sanitizeError(orderStatus.error) : orderStatus.error)
+        : "请稍后重试";
       return {
         routeRef,
         routeStage,
         status: "error",
-        summary: `订阅清单读取失败（${orderStatus.error ?? "请稍后重试"}），尚未确认该线路是否已进入订阅。`,
+        summary: `订阅清单读取失败（${errorText}），尚未确认该线路是否已进入订阅。`,
         tone: "warning",
       };
     }

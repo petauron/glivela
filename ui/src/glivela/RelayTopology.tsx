@@ -392,7 +392,11 @@ export function RelayTopology({
   const [hovered, setHovered] = useState<TopologySelection>(null);
   const [flowPaused, setFlowPaused] = useState(false);
   const [dragState, setDragState] = useState<CandidateDragState | null>(null);
-  const [dragFeedback, setDragFeedback] = useState("");
+  const [dragFeedback, setDragFeedback] = useState<
+    | { kind: "pool-changed" }
+    | { kind: "duplicate"; nodeId: string; poolId: string; fallbackPoolName: string }
+    | null
+  >(null);
   const dragRef = useRef<CandidateDragState | null>(null);
   const captureElRef = useRef<SVGGElement | null>(null);
   const lastClientRef = useRef<{ x: number; y: number } | null>(null);
@@ -509,8 +513,8 @@ export function RelayTopology({
     [nodeName, nodeRegion],
   );
   const accountName = useCallback(
-    (id: string) => accountDisplayLabel(inventory.accounts, id),
-    [inventory.accounts],
+    (id: string) => privacy.accountName(id, accountDisplayLabel(inventory.accounts, id)),
+    [inventory.accounts, privacy],
   );
 
   const dualEntryByLanding = useMemo(
@@ -661,8 +665,6 @@ export function RelayTopology({
 
   // Preserved drag-node-to-pool draft interaction (only active when displayed bound pools exist & write-enabled)
   const allInventoryPools = liveInventory.relayPools ?? [];
-  const privacyRef = useRef(privacy);
-  privacyRef.current = privacy;
   const displayedPoolHubs = useMemo(
     () => corridors.map((c) => c.hub).filter((h): h is CorridorHubCard => Boolean(h && h.kind === "pool")),
     [corridors],
@@ -772,14 +774,14 @@ export function RelayTopology({
       if (!hitPool) return;
       const livePool = inventoryPoolsRef.current.find((pool) => pool.id === hitPool.id);
       if (!livePool) {
-        setDragFeedback("目标中转池已变动，已取消本次拖放。");
+        setDragFeedback({ kind: "pool-changed" });
         return;
       }
       if (livePool.members.some((member) => member.nodeId === current.nodeId)) {
-        setDragFeedback(`「${current.nodeName}」已在「${privacyRef.current.poolName(livePool.id, livePool.name)}」中，不可重复添加。`);
+        setDragFeedback({ kind: "duplicate", nodeId: current.nodeId, poolId: livePool.id, fallbackPoolName: livePool.name });
         return;
       }
-      setDragFeedback("");
+      setDragFeedback(null);
       onRequestAddRef.current(livePool.id, current.nodeId);
     };
 
@@ -1610,12 +1612,16 @@ export function RelayTopology({
 
         {dragFeedback ? (
           <div className="gl-topo-drag-feedback" role="status" aria-live="polite">
-            <span>{privacy.sanitizeMessage(dragFeedback)}</span>
+            <span>
+              {dragFeedback.kind === "pool-changed"
+                ? "目标中转池已变动，已取消本次拖放。"
+                : `「${nodeName(dragFeedback.nodeId)}」已在「${privacy.poolName(dragFeedback.poolId, dragFeedback.fallbackPoolName)}」中，不可重复添加。`}
+            </span>
             <button
               type="button"
               className="gl-icon-button"
               aria-label="关闭拖放提示"
-              onClick={() => setDragFeedback("")}
+              onClick={() => setDragFeedback(null)}
             >
               <X />
             </button>

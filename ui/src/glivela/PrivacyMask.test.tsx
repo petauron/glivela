@@ -166,9 +166,10 @@ function buildSyntheticFixture(): {
     { id: "site-jp", name: "日本" },
   ];
   const agents = [
-    { id: "agent-a", name: "Host Alpha", siteId: "site-hk" },
-    { id: "agent-b", name: "Host Beta", siteId: "site-sg" },
-    { id: "agent-c", name: "Host Gamma", siteId: "site-jp" },
+    { id: "agent-a", name: "Alpha Entry", siteId: "site-hk" },
+    { id: "agent-b", name: "Beta Relay", siteId: "site-sg" },
+    { id: "agent-b2", name: "Delta Backup Relay", siteId: "site-sg" },
+    { id: "agent-c", name: "Gamma Exit", siteId: "site-jp" },
   ];
   const inventory: Inventory = {
     state: "owned",
@@ -192,7 +193,7 @@ function buildSyntheticFixture(): {
     nodes: [
       { id: "entry-a", name: "Alpha Entry", centerAgentId: "agent-a" },
       { id: "relay-b", name: "Beta Relay", centerAgentId: "agent-b" },
-      { id: "relay-b2", name: "Delta Backup Relay", centerAgentId: "agent-b" },
+      { id: "relay-b2", name: "Delta Backup Relay", centerAgentId: "agent-b2" },
       { id: "landing-c", name: "Gamma Exit", centerAgentId: "agent-c" },
     ],
     runtimes: [
@@ -380,6 +381,7 @@ function stubControlFetch(
           available: true,
           items: [
             { id: "route:rt-pool-1", name: "Alpha Entry -> Gamma Exit", kind: "route", protocol: "vless" },
+            { id: "native:entry-a", name: "Alpha Entry Native", kind: "native", protocol: "vless" },
           ],
         });
       }
@@ -430,6 +432,7 @@ describe("privacy-mask utilities", () => {
             desiredRevision: "1",
             plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
           },
+          entryIds: ["entry-shared", "entry-unreported"],
           usage: [],
           schedule: { nextResetAt: "" },
           traffic: {},
@@ -440,17 +443,19 @@ describe("privacy-mask utilities", () => {
       ],
       nodes: [
         { id: "host-a", name: "Shared Node" },
-        { id: "host-b", name: "Second Node" },
+        { id: "host-b", name: "HK" },
+        { id: "host-c", name: "家宽" },
       ],
       runtimes: [
         { id: "entry-shared", hostId: "host-a", role: "entry", revision: "1", runtimeReady: true, reportedAt: "", peers: [] },
         { id: "host-a", hostId: "host-a", role: "landing", revision: "1", runtimeReady: true, reportedAt: "", peers: [] },
         { id: "host-b", role: "landing", revision: "1", runtimeReady: true, reportedAt: "", peers: [] },
+        { id: "host-c", role: "landing", revision: "1", runtimeReady: true, reportedAt: "", peers: [] },
       ],
       relayPools: [
         {
           id: "pool-1",
-          name: "East Relay Pool",
+          name: "主池",
           revision: "1",
           strategy: { expected: 1, maxRttMs: 500 },
           members: [],
@@ -483,10 +488,12 @@ describe("privacy-mask utilities", () => {
     });
     const mask = createPrivacyMask({ masked: true, toggle: () => {}, setMasked: () => {}, index });
 
-    // Dual-role physical host shares one zero-padded node alias
-    expect(mask.nodeName("entry-shared")).toBe("节点 01");
-    expect(mask.nodeName("host-a")).toBe("节点 01");
-    expect(mask.nodeName("host-b")).toBe("节点 02");
+    // Dual-role physical host shares one zero-padded node alias, and unreported account.entryIds are indexed too
+    expect(mask.nodeName("entry-unreported")).toBe("节点 01");
+    expect(mask.nodeName("entry-shared")).toBe("节点 02");
+    expect(mask.nodeName("host-a")).toBe("节点 02");
+    expect(mask.nodeName("host-b")).toBe("节点 03");
+    expect(mask.nodeName("host-c")).toBe("节点 04");
     expect(mask.poolName("pool-1")).toBe("中转池 1");
     expect(mask.landingGroupName("lg-1")).toBe("落地组 1");
     expect(mask.accountName("acct-1")).toBe("账户 1");
@@ -503,21 +510,29 @@ describe("privacy-mask utilities", () => {
     expect(mask.routeCustomName("Private Route Label")).toBe(PRIVACY_MASK_DOTS);
     expect(mask.subscriptionItemName("Shared Node -> Second Node", 0)).toBe(`代理 01 · ${PRIVACY_MASK_DOTS}`);
 
-    // Sanitize diagnostic text without corrupting protocol terms
+    // Sanitize diagnostic text: URLs, IPv4, compressed :: IPv6, domains, 2-char CJK & uppercase ASCII codes; preserves protocol terms and HH:MM:SS
     const sanitized = mask.sanitizeMessage(
-      "dial tcp 198.51.100.10:24000 https://sub.example.test/tok failed on Shared Node (sni.example.test)",
+      "12:30:45 dial tcp 198.51.100.10:24000 2001:db8::/64 fe80:: ::1 https://sub.example.test/tok failed on Shared Node HK 家宽 主池 (sni.example.test)",
     );
+    expect(sanitized).toContain("12:30:45");
     expect(sanitized).toContain("dial tcp");
     expect(sanitized).toContain(`${PRIVACY_MASK_IPV4}:24000`);
+    expect(sanitized).toContain(`${PRIVACY_MASK_IPV6}/64`);
     expect(sanitized).toContain(PRIVACY_MASK_URL);
     expect(sanitized).not.toContain("198.51.100.10");
+    expect(sanitized).not.toContain("2001:db8::");
+    expect(sanitized).not.toContain("fe80::");
+    expect(sanitized).not.toContain("::1");
     expect(sanitized).not.toContain("sub.example.test");
     expect(sanitized).not.toContain("sni.example.test");
     expect(sanitized).not.toContain("Shared Node");
+    expect(sanitized).not.toContain("HK");
+    expect(sanitized).not.toContain("家宽");
+    expect(sanitized).not.toContain("主池");
 
     // displayInventory projects masked display names without mutating live inventory or structural IDs
     const projected = mask.displayInventory(inventory);
-    expect(projected.nodes[0].name).toBe("节点 01");
+    expect(projected.nodes[0].name).toBe("节点 02");
     expect(projected.nodes[0].id).toBe("host-a");
     expect(projected.relayPools?.[0].name).toBe("中转池 1");
     expect(projected.relayPools?.[0].id).toBe("pool-1");
@@ -526,7 +541,7 @@ describe("privacy-mask utilities", () => {
     expect(projected.routes[0].name).toBe(PRIVACY_MASK_DOTS);
     // Original inventory remains untouched
     expect(inventory.nodes[0].name).toBe("Shared Node");
-    expect(inventory.relayPools?.[0].name).toBe("East Relay Pool");
+    expect(inventory.relayPools?.[0].name).toBe("主池");
     expect(inventory.accounts[0].account.displayName).toBe("Family Account");
   });
 });
@@ -584,7 +599,17 @@ describe("GlivelaControl global privacy eye toggle", () => {
     expect(maskedSvgText).toContain("🇸🇬");
     expect(maskedSvgText).toContain("🇯🇵");
 
-    // Turn privacy mode OFF -> real names return immediately
+    // Opening corridor quick-add while privacy is ON renders masked sheet heading and unmasks cleanly on toggle OFF
+    const addEntryTrigger = container.querySelector<SVGGElement>('[data-corridor-action="add-entry"]');
+    expect(addEntryTrigger).not.toBeNull();
+    await act(async () => {
+      addEntryTrigger?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await flush();
+    expect(document.body.textContent).toContain("添加到中转池走廊 · 中转池 1");
+    expect(document.body.textContent).not.toContain("Alpha Relay Pool");
+
+    // Turn privacy mode OFF -> real names return immediately across both SVG topology and open sheet
     await act(async () => {
       toggleBtn?.click();
     });
@@ -593,6 +618,7 @@ describe("GlivelaControl global privacy eye toggle", () => {
     expect(workspace?.getAttribute("data-privacy-masked")).toBeNull();
     expect(toggleBtn?.getAttribute("aria-pressed")).toBe("false");
     expect(window.localStorage.getItem(PRIVACY_STORAGE_KEY)).toBe("0");
+    expect(document.body.textContent).toContain("添加到中转池走廊 · Alpha Relay Pool");
     expect(container.querySelector("svg.gl-corridor-svg")?.textContent).toContain("Alpha Entry");
     expect(container.querySelector("svg.gl-corridor-svg")?.textContent).toContain("Alpha Relay Pool");
   });
@@ -636,6 +662,31 @@ describe("GlivelaControl global privacy eye toggle", () => {
     expect(accountsPanel.textContent).not.toContain("secret-token-xyz");
     expect(accountsPanel.textContent).not.toContain("Alpha Entry -> Gamma Exit");
     expect(accountsPanel.textContent).toContain(`代理 01 · ${PRIVACY_MASK_DOTS}`);
+
+    // Reordering in SubscriptionOrderEditor keeps sr-only announcement reactive across privacy toggles
+    const moveOrderDownBtn = accountsPanel.querySelector<HTMLButtonElement>(
+      `button[aria-label="下移 代理 01 · ${PRIVACY_MASK_DOTS}"]`,
+    );
+    expect(moveOrderDownBtn).not.toBeNull();
+    await act(async () => {
+      moveOrderDownBtn?.click();
+    });
+    await flush();
+    const orderAnnouncement = accountsPanel.querySelector<HTMLElement>(".gl-subscription-order p.sr-only");
+    expect(orderAnnouncement?.textContent).toContain(`代理 02 · ${PRIVACY_MASK_DOTS}`);
+    expect(orderAnnouncement?.textContent).not.toContain("Alpha Entry -> Gamma Exit");
+    const toggleBtn = container.querySelector<HTMLButtonElement>(".gl-page-actions .gl-privacy-toggle")!;
+    await act(async () => {
+      toggleBtn.click();
+    });
+    await flush();
+    expect(orderAnnouncement?.textContent).toContain("Alpha Entry -> Gamma Exit");
+    await act(async () => {
+      toggleBtn.click();
+    });
+    await flush();
+    expect(orderAnnouncement?.textContent).toContain(`代理 02 · ${PRIVACY_MASK_DOTS}`);
+    expect(orderAnnouncement?.textContent).not.toContain("Alpha Entry -> Gamma Exit");
 
     // 3. Routes page (overview -> list -> manage)
     await act(async () => {
@@ -734,9 +785,10 @@ describe("GlivelaControl global privacy eye toggle", () => {
 
     const poolWrite = writes.find((entry) => entry.op === "relay-pools");
     expect(poolWrite).toBeDefined();
-    expect(poolWrite?.body.id).toBe("pool-alpha");
-    expect(poolWrite?.body.name).toBe("Alpha Relay Pool");
-    const members = poolWrite?.body.members as Array<Record<string, unknown>>;
+    const pool = poolWrite?.body.pool as Record<string, unknown> | undefined;
+    expect(pool?.id).toBe("pool-alpha");
+    expect(pool?.name).toBe("Alpha Relay Pool");
+    const members = pool?.members as Array<Record<string, unknown>>;
     expect(members.map((m) => m.nodeId)).toEqual(["relay-b2", "relay-b"]);
     expect(members[1].ingressIpv4).toBe("198.51.100.21");
     expect(members[1].egressIpv4).toBe("198.51.100.21");

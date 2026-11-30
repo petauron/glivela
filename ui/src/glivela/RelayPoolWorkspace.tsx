@@ -107,7 +107,7 @@ export function RelayPoolWorkspace({
     refresh?: (force?: boolean) => Promise<void>;
   };
   loadSpeeds?: (body: SpeedBody, signal?: AbortSignal) => Promise<SpeedList>;
-  focusRouteRequest?: { seq: number; routeId: string; accountId?: string; label?: string } | null;
+  focusRouteRequest?: { seq: number; routeId: string; accountId?: string; entryId?: string; egressId?: string; label?: string } | null;
   onFocusRouteResolved?: (seq: number) => void;
   onRefreshInventory?: () => void;
   onOpenAccountSubscription?: (accountId: string, routeIds?: string[]) => void;
@@ -1109,7 +1109,7 @@ export function RelayPoolWorkspace({
                             <Button
                               type="button"
                               disabled={manageDisabled || !gate.allowed}
-                              title={gate.allowed ? "确认以上影响范围后开启受控切窗" : gate.reason}
+                              title={gate.allowed ? "确认以上影响范围后开启受控切窗" : privacy.sanitizeMessage(gate.reason)}
                               onClick={async () => {
                                 const ok = await save("socket-cutover", {
                                   action: "start",
@@ -1136,7 +1136,7 @@ export function RelayPoolWorkspace({
                             </Button>
                           </div>
                         </header>
-                        {!gate.allowed ? <p className="gl-context-copy">{gate.reason}</p> : null}
+                        {!gate.allowed ? <p className="gl-context-copy">{privacy.sanitizeMessage(gate.reason)}</p> : null}
                         {inspected && plan ? (
                           <div className="gl-cutover-inspect-box" role="region" aria-label={`端口 24000 切窗影响范围 ${nodeName(rt.id)} ${privacy.ip(address)}`}>
                             <p className="gl-context-copy">

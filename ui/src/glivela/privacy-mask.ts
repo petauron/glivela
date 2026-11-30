@@ -86,10 +86,15 @@ const SAFE_DIAGNOSTIC_WORDS = new Set([
   "err", "error", "timeout", "reset", "refused", "closed", "dial", "read",
   "write", "ipv4", "ipv6", "xray", "node", "pool", "route", "entry", "exit",
   "relay", "proxy", "host", "port", "fail", "failed", "ok",
+  "节点", "入口", "出口", "落地", "线路", "中转", "账户", "主机", "代理", "连接", "状态", "配置", "订阅",
 ]);
 
 function isAsciiWordChar(ch: string): boolean {
   return /[a-zA-Z0-9_-]/.test(ch);
+}
+
+function hasNonAscii(value: string): boolean {
+  return /[^\x00-\x7f]/.test(value);
 }
 
 function sanitizeDiagnosticString(value: string, sensitiveTokens: readonly string[]): string {
@@ -107,17 +112,21 @@ function sanitizeDiagnosticString(value: string, sensitiveTokens: readonly strin
     const colon = match.lastIndexOf(":");
     return colon >= 0 ? `${PRIVACY_MASK_IPV4}${match.slice(colon)}` : PRIVACY_MASK_IPV4;
   });
-  // Mask bare IPv6 literals (at least two colons with hex groups).
-  out = out.replace(/\b(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\b/g, (match) =>
-    match.includes(":") && /[0-9a-fA-F]/.test(match) ? PRIVACY_MASK_IPV6 : match,
+  // Mask bare IPv6 literals (compressed :: forms including trailing/leading ::, or 4+ full hex groups; skips HH:MM:SS timestamps).
+  out = out.replace(
+    /(?<![0-9a-fA-F:])(?:(?:[0-9a-fA-F]{1,4}:){1,7}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)?|::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)|(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4})(?![0-9a-fA-F:])/g,
+    PRIVACY_MASK_IPV6,
   );
   // Mask domain-like hostnames (2+ labels with a letter TLD).
   out = out.replace(/\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,24}\b/g, PRIVACY_MASK_DOMAIN);
   for (const token of sensitiveTokens) {
-    if (token.length < 3 || SAFE_DIAGNOSTIC_WORDS.has(token.toLocaleLowerCase())) continue;
+    if (token.length < 2 || SAFE_DIAGNOSTIC_WORDS.has(token.toLocaleLowerCase())) continue;
+    const asciiOnly = !hasNonAscii(token);
+    if (asciiOnly && token.length === 2 && !/^[A-Z0-9_-]{2}$/.test(token)) continue;
     const prefix = isAsciiWordChar(token[0]) ? "(?<![a-zA-Z0-9_-])" : "";
     const suffix = isAsciiWordChar(token[token.length - 1]) ? "(?![a-zA-Z0-9_-])" : "";
-    out = out.replace(new RegExp(`${prefix}${escapeRegExp(token)}${suffix}`, "gi"), PRIVACY_MASK_DOTS);
+    const flags = asciiOnly && token.length === 2 ? "g" : "gi";
+    out = out.replace(new RegExp(`${prefix}${escapeRegExp(token)}${suffix}`, flags), PRIVACY_MASK_DOTS);
   }
   return out;
 }
@@ -214,6 +223,9 @@ export function buildPrivacyIndex(params: {
     recordNodeId(ep.nodeId);
     recordNodeId(ep.entryId);
   }
+  for (const item of inventory?.accounts ?? []) {
+    for (const entryId of item.entryIds ?? []) recordNodeId(entryId);
+  }
   for (const route of inventory?.routes ?? []) {
     recordNodeId(route.entryId);
     recordNodeId(route.egressId);
@@ -261,7 +273,7 @@ export function buildPrivacyIndex(params: {
   const tokenSet = new Set<string>();
   const addToken = (value?: string) => {
     const trimmed = value?.trim() ?? "";
-    if (trimmed.length >= 3) tokenSet.add(trimmed);
+    if (trimmed.length >= 2) tokenSet.add(trimmed);
   };
   for (const value of realNames?.values() ?? []) addToken(value);
   for (const node of inventory?.nodes ?? []) {

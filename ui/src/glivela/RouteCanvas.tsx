@@ -214,20 +214,29 @@ export function RouteCanvas({
     (value: string): string => {
       if (!privacy.masked || !value) return value;
       let out = privacy.sanitizeMessage(value);
+      if (draft.relayMode !== "new-pool") return out;
       const customName = draft.newPool.name.trim();
       if (customName && customName !== "新建中转池") {
-        out = out.split(customName).join(privacy.text(customName));
+        const maskedName = privacy.text(customName);
+        out = out.split(`「${customName}」`).join(`「${maskedName}」`);
       }
-      const customId = draft.newPool.id.trim();
-      if (customId) {
-        out = out.split(customId).join(privacy.identifier(customId));
-      }
+      const maskPoolId = (poolId: string) => {
+        if (!poolId) return;
+        const maskedId = privacy.identifier(poolId);
+        out = out.split(`「${poolId}」`).join(`「${maskedId}」`);
+        out = out.split(`（${poolId}）`).join(`（${maskedId}）`);
+        if (poolId.length >= 3) {
+          const escaped = poolId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          out = out.replace(new RegExp(`(?<![a-zA-Z0-9_-])${escaped}(?![a-zA-Z0-9_-])`, "gi"), maskedId);
+        }
+      };
+      maskPoolId(draft.newPool.id.trim());
       if (draft.newPool.createdPoolId) {
-        out = out.split(draft.newPool.createdPoolId).join(privacy.identifier(draft.newPool.createdPoolId));
+        maskPoolId(draft.newPool.createdPoolId);
       }
       return out;
     },
-    [draft.newPool.createdPoolId, draft.newPool.id, draft.newPool.name, privacy],
+    [draft.newPool.createdPoolId, draft.newPool.id, draft.newPool.name, draft.relayMode, privacy],
   );
   const runtimesById = useMemo(() => new Map(inventory.runtimes.map((rt) => [rt.id, rt])), [inventory.runtimes]);
   const poolsById = useMemo(() => new Map((inventory.relayPools ?? []).map((p) => [p.id, p])), [inventory.relayPools]);

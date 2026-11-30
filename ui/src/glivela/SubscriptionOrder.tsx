@@ -40,7 +40,7 @@ export function SubscriptionOrderEditor({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [staleDueToDraft, setStaleDueToDraft] = useState(false);
-  const [announcement, setAnnouncement] = useState("");
+  const [announcement, setAnnouncement] = useState<{ item: SubscriptionOrderItem; position: number } | null>(null);
 
   const mounted = useRef(true);
   const lastLoadedKey = useRef("");
@@ -88,7 +88,7 @@ export function SubscriptionOrderEditor({
           setDraft(result.items);
           setStaleDueToDraft(false);
           lastLoadedKey.current = forceKey;
-          setAnnouncement("");
+          setAnnouncement(null);
           onDirtyChange(false);
         } catch (failure) {
           if (!controller.signal.aborted && mounted.current && loadSeq.current === seq) {
@@ -155,7 +155,7 @@ export function SubscriptionOrderEditor({
     [next[index], next[nextIndex]] = [next[nextIndex], next[index]];
     setDraft(next);
     onDirtyChange(!sameOrder(next, view.items));
-    setAnnouncement(`${itemDisplayName(draft[index], nextIndex)} 已移至第 ${nextIndex + 1} 项。`);
+    setAnnouncement({ item: draft[index], position: nextIndex });
   };
   const commit = async () => {
     if (blocked || !changed || !view) return;
@@ -227,7 +227,7 @@ export function SubscriptionOrderEditor({
         })}
       </ol>
       <p className="sr-only" role="status" aria-live="polite">
-        {privacy.sanitizeMessage(announcement)}
+        {announcement ? `${itemDisplayName(announcement.item, announcement.position)} 已移至第 ${announcement.position + 1} 项。` : ""}
       </p>
       <div className="gl-subscription-order-footer">
         <Button type="button" disabled={blocked || !changed} onClick={() => void commit()}>

@@ -555,7 +555,7 @@ export function RouteOverview({
 
   const nodeName = (id: string) => names.get(id) ?? id;
   const nodeLabelText = (id: string, fallbackName?: string) => formatNodeWithFlag(fallbackName ?? nodeName(id), regions?.get(id));
-  const accountName = (id: string) => accountDisplayLabel(inventory.accounts, id);
+  const accountName = (id: string) => privacy.accountName(id, accountDisplayLabel(inventory.accounts, id));
 
   const model = useMemo(
     () =>
