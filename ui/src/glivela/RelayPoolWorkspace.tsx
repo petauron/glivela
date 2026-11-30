@@ -565,7 +565,10 @@ export function RelayPoolWorkspace({
             onRefreshInventory={onRefreshInventory}
             onOpenAccountSubscription={onOpenAccountSubscription}
             onOpenNodes={onOpenNodes}
+            onOpenTopology={openTopology}
             onOpenManagePools={() => openManage("pools")}
+            onOpenManageLandings={() => openManage("landings")}
+            onOpenManageCutover={() => openManage("cutover")}
             onCreateRoute={onCreateRoute ? () => onCreateRoute() : undefined}
             onCreateAccount={onCreateAccount}
           />

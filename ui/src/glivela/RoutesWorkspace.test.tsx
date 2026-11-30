@@ -696,4 +696,285 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(findButtonByText(container, "新增中转池").disabled).toBe(true);
     expect(findButtonByText(container, "编辑池").disabled).toBe(true);
   });
+
+  it("renders full route paths in「线路列表」, opens existing LandingGroupRouteEditor directly via row「管理落地」, runs prepare/probe/activate flow, and closes on Escape", async () => {
+    const base = unifiedInventory();
+    const server: Inventory = {
+      ...base,
+      runtimes: base.runtimes.map((rt) =>
+        rt.id === "entry-a"
+          ? { ...rt, landingGroupCapable: true }
+          : rt.id === "entry-b"
+            ? { ...rt, landingGroupCapable: false }
+            : rt,
+      ),
+      landingGroups: [
+        {
+          id: "lg-ap",
+          name: "亚太落地组",
+          revision: "1",
+          members: [
+            { nodeId: "landing-jp", certificateId: makeCert("1") },
+            { nodeId: "landing-sg", certificateId: makeCert("2") },
+          ],
+          availableMemberIds: ["landing-jp", "landing-sg"],
+        },
+      ],
+    };
+    const landingWrites: Record<string, unknown>[] = [];
+
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value: vi.fn(),
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const op = String(url).split("/v1/admin/")[1];
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (op === "business") return jsonRes(structuredClone(server));
+        if (op === "landing-group-routes") {
+          landingWrites.push(body);
+          const target = server.routes.find((route) => route.id === String(body.grantId));
+          if (target) {
+            if (body.action === "prepare") {
+              target.landingGroup = {
+                revision: "1",
+                primaryGroupId: String(body.primaryGroupId || ""),
+                active: false,
+                applied: false,
+                primaryReadyIds: [],
+                ipv4ReadyIds: [],
+              };
+            } else if (body.action === "activate" && target.landingGroup) {
+              target.landingGroup = {
+                ...target.landingGroup,
+                revision: "2",
+                active: true,
+                applied: true,
+              };
+            }
+          }
+          return jsonRes({ ok: true });
+        }
+        if (op === "link-speeds") {
+          if (body.afterRevision) return waitForAbort(init?.signal);
+          return jsonRes({ revision: "1", channels: [], tests: [] });
+        }
+        if (op === "route-latencies") return jsonRes({ latencies: [] });
+        if (op === "network-optimization") return jsonRes({ nodes: [] });
+        if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const container = mount(<GlivelaControl standalone initialPage="routes" initialRoutesView="list" />);
+    await flush();
+
+    // Path clarity across pooled 3-hop, direct 2-hop, and legacy 3-hop rows
+    const poolRow = container.querySelector<HTMLElement>('tr[data-route-id="rt-pool-1"]')!;
+    expect(poolRow.querySelector(".gl-route-path-line")?.textContent).toContain("上海入口");
+    expect(poolRow.querySelector(".gl-route-path-line")?.textContent).toContain("中转池 · 香港共享池");
+    expect(poolRow.querySelector(".gl-route-path-line")?.textContent).toContain("东京出口");
+    const directRow = container.querySelector<HTMLElement>('tr[data-route-id="rt-direct-1"]')!;
+    expect(directRow.querySelector(".gl-route-path-line")?.textContent).toContain("广州入口");
+    expect(directRow.querySelector(".gl-route-path-line")?.textContent).toContain("新加坡出口");
+    const legacyRow = container.querySelector<HTMLElement>('tr[data-route-id="rt-legacy-pending"]')!;
+    expect(legacyRow.querySelector(".gl-route-path-line")?.textContent).toContain("香港中转");
+
+    // Existing-row「管理落地」opens inspector for that exact route and focuses the landing-group editor
+    const landingBtn = poolRow.querySelector<HTMLButtonElement>("button.gl-route-landing-trigger")!;
+    await act(async () => landingBtn.click());
+    const aside = container.querySelector<HTMLElement>('aside[aria-label="线路详情"]')!;
+    expect(aside.dataset.routeId).toBe("rt-pool-1");
+    const panel = aside.querySelector<HTMLElement>("section.gl-route-landing-panel")!;
+    expect(panel.dataset.focused).toBe("true");
+    expect(document.activeElement).toBe(panel.querySelector("h3"));
+
+    // Prepare landing group via existing save("landing-group-routes", ...) flow
+    await act(async () => setSelectValue(panel.querySelector<HTMLSelectElement>("select")!, "lg-ap"));
+    await act(async () => findButtonByText(panel, "准备落地组").click());
+    await flush();
+    expect(landingWrites[0]).toEqual({
+      action: "prepare",
+      grantId: "rt-pool-1",
+      expectedRevision: "0",
+      primaryGroupId: "lg-ap",
+      ipv4GroupId: "",
+    });
+    expect(aside.querySelector("section.gl-route-landing-panel")?.textContent).toContain("已准备落地组，等待入口回执");
+    expect(findButtonByText(aside, "切换到落地组").disabled).toBe(true);
+    expect(container.querySelector('tr[data-route-id="rt-pool-1"]')?.textContent).toContain("待切换 · 亚太落地组");
+
+    // Once entry applies receipt and probe passes, activation becomes enabled and switches the route
+    server.routes[0].landingGroup = {
+      ...server.routes[0].landingGroup!,
+      applied: true,
+      primaryReadyIds: ["landing-jp"],
+    };
+    await act(async () => container.querySelector<HTMLButtonElement>('.gl-page-actions button[aria-label="刷新状态"]')!.click());
+    await flush();
+    expect(aside.querySelector("section.gl-route-landing-panel")?.textContent).toContain("所选落地组的路径探测已通过");
+    const activateBtn = findButtonByText(aside, "切换到落地组");
+    expect(activateBtn.disabled).toBe(false);
+    await act(async () => activateBtn.click());
+    await flush();
+    expect(landingWrites[1]).toEqual({
+      action: "activate",
+      grantId: "rt-pool-1",
+      expectedRevision: "1",
+    });
+    expect(aside.querySelector("section.gl-route-landing-panel")?.textContent).toContain("落地组已应用");
+    expect(container.querySelector('tr[data-route-id="rt-pool-1"] .gl-route-path-line')?.textContent).toContain("落地组 · 亚太落地组");
+    expect(container.querySelector('tr[data-route-id="rt-pool-1"]')?.textContent).toContain("1/2 台路径可用");
+
+    // Search matches active landing group name and clear button resets the query
+    const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="搜索线路"]')!;
+    await act(async () => setInputValue(searchInput, "亚太落地组"));
+    expect(container.querySelectorAll('.gl-routes tbody tr:not(.gl-route-group)')).toHaveLength(1);
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="清除搜索"]')!.click());
+    expect(searchInput.value).toBe("");
+    expect(container.querySelectorAll('.gl-routes tbody tr:not(.gl-route-group)')).toHaveLength(3);
+
+    // Escape closes the route inspector and returns focus to the triggering row button
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('aside[aria-label="线路详情"]')).toBeNull();
+    expect(document.activeElement).toBe(container.querySelector('tr[data-route-id="rt-pool-1"] button.gl-route-landing-trigger'));
+  });
+
+  it("shows truthful landing-group restrictions, supports cancel & topology jump, and enforces readOnly on「管理落地」", async () => {
+    const base = unifiedInventory();
+    const server: Inventory = {
+      ...base,
+      runtimes: base.runtimes.map((rt) =>
+        rt.id === "entry-a"
+          ? { ...rt, landingGroupCapable: true }
+          : rt.id === "entry-b"
+            ? { ...rt, landingGroupCapable: false }
+            : rt,
+      ),
+      landingGroups: [
+        {
+          id: "lg-ap",
+          name: "亚太落地组",
+          revision: "1",
+          members: [{ nodeId: "landing-jp", certificateId: makeCert("1") }],
+          availableMemberIds: ["landing-jp"],
+        },
+      ],
+      routes: [
+        { ...base.routes[0], enabled: false },
+        base.routes[1],
+        base.routes[2],
+        {
+          id: "rt-prepared",
+          accountId: "acct-1",
+          entryId: "entry-a",
+          egressId: "landing-sg",
+          ipv4EgressId: "landing-jp",
+          port: 24002,
+          ipv4Port: 24003,
+          enabled: true,
+          hideNative: false,
+          state: "verified",
+          landingGroup: {
+            revision: "3",
+            primaryGroupId: "lg-ap",
+            active: false,
+            applied: true,
+            primaryReadyIds: [],
+            ipv4ReadyIds: [],
+          },
+        },
+      ],
+    };
+    const landingWrites: Record<string, unknown>[] = [];
+
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value: vi.fn(),
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const op = String(url).split("/v1/admin/")[1];
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (op === "business") return jsonRes(structuredClone(server));
+        if (op === "landing-group-routes") {
+          landingWrites.push(body);
+          if (body.action === "cancel") {
+            const target = server.routes.find((route) => route.id === String(body.grantId));
+            if (target) delete target.landingGroup;
+          }
+          return jsonRes({ ok: true });
+        }
+        if (op === "link-speeds") {
+          if (body.afterRevision) return waitForAbort(init?.signal);
+          return jsonRes({ revision: "1", channels: [], tests: [] });
+        }
+        if (op === "route-latencies") return jsonRes({ latencies: [] });
+        if (op === "network-optimization") return jsonRes({ nodes: [] });
+        if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const container = mount(<GlivelaControl standalone initialPage="routes" initialRoutesView="list" />);
+    await flush();
+
+    // 1. Unsupported pendingLegacyCutover route shows truthful restriction and cutover jump
+    await act(async () => container.querySelector<HTMLButtonElement>('tr[data-route-id="rt-legacy-pending"] button.gl-route-landing-trigger')!.click());
+    let panel = container.querySelector<HTMLElement>("section.gl-route-landing-panel")!;
+    expect(panel.textContent).toContain("旧三跳待切换阶段");
+    expect(findButtonByText(panel, "查看旧三跳切换")).toBeTruthy();
+
+    // 2. Entry without landingGroupCapable shows truthful version restriction
+    await act(async () => container.querySelector<HTMLButtonElement>('tr[data-route-id="rt-direct-1"] button.gl-route-landing-trigger')!.click());
+    panel = container.querySelector<HTMLElement>("section.gl-route-landing-panel")!;
+    expect(panel.textContent).toContain("入口需要支持落地组的运行版本。");
+
+    // 3. Disabled route on capable entry keeps「准备落地组」disabled with clear hint
+    await act(async () => container.querySelector<HTMLButtonElement>('tr[data-route-id="rt-pool-1"] button.gl-route-landing-trigger')!.click());
+    panel = container.querySelector<HTMLElement>("section.gl-route-landing-panel")!;
+    await act(async () => setSelectValue(panel.querySelector<HTMLSelectElement>("select")!, "lg-ap"));
+    expect(findButtonByText(panel, "准备落地组").disabled).toBe(true);
+    expect(panel.textContent).toContain("请先启用线路，再准备落地组。");
+
+    // 4. Prepared route waiting on probe keeps activate disabled, allows cancel, and supports topology jump
+    await act(async () => container.querySelector<HTMLButtonElement>('tr[data-route-id="rt-prepared"] button.gl-route-landing-trigger')!.click());
+    panel = container.querySelector<HTMLElement>("section.gl-route-landing-panel")!;
+    expect(panel.textContent).toContain("已准备落地组，等待路径探测");
+    expect(findButtonByText(panel, "切换到落地组").disabled).toBe(true);
+    await act(async () => findButtonByText(panel, "取消准备").click());
+    await flush();
+    expect(landingWrites[0]).toEqual({
+      action: "cancel",
+      grantId: "rt-prepared",
+      expectedRevision: "3",
+    });
+
+    const splitRows = container.querySelectorAll('tr[data-route-id="rt-prepared"]');
+    expect(splitRows).toHaveLength(2);
+    await act(async () => splitRows[1].querySelector<HTMLButtonElement>(".gl-route-landing-trigger")!.click());
+    await act(async () => findButtonByText(container.querySelector('aside[aria-label="线路详情"]')!, "在拓扑图中查看").click());
+    await flush();
+    expect(findButtonByText(container.querySelector('[aria-label="线路视图"]')!, "拓扑图").getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector('[aria-label="所选节点与路径详情"] h3')?.textContent).toContain("东京出口");
+
+    // 5. Read-only mode allows opening「管理落地」for inspection while keeping controls disabled
+    await act(async () => {
+      activeRoot?.render(<GlivelaControl key="readonly-list" standalone initialPage="routes" initialRoutesView="list" readOnly />);
+    });
+    await flush();
+    await act(async () => container.querySelector<HTMLButtonElement>('tr[data-route-id="rt-prepared"] button.gl-route-landing-trigger')!.click());
+    const roAside = container.querySelector<HTMLElement>('aside[aria-label="线路详情"]')!;
+    expect(roAside.dataset.routeId).toBe("rt-prepared");
+    const roPanel = roAside.querySelector<HTMLElement>("section.gl-route-landing-panel")!;
+    expect(roPanel.querySelector<HTMLSelectElement>("select")?.disabled).toBe(true);
+    expect(findButtonByText(roPanel, "准备落地组").disabled).toBe(true);
+  });
 });

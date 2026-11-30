@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Search, X, MoreHorizontal, RefreshCw, Link2 } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { ArrowRight, ChevronRight, Layers, Link2, Network, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LatencyCell, latencyKey, type RouteLatency } from "./RouteLatency";
 import { LinkSpeed, RouteSpeedSummary, speedKey, useLinkSpeed, type SpeedBody, type SpeedList } from "./LinkSpeed";
@@ -16,6 +16,7 @@ import {
   routeTopologyKind,
   summarizePooledRoute,
   type PooledRouteSummary,
+  type TopologySelection,
 } from "./relay-pool-model";
 import { usePrivacy } from "./PrivacyContext";
 
@@ -80,7 +81,10 @@ export function RouteWorkspace({
   onRefreshInventory,
   onOpenAccountSubscription,
   onOpenNodes,
+  onOpenTopology,
   onOpenManagePools,
+  onOpenManageLandings,
+  onOpenManageCutover,
   onCreateRoute,
   onCreateAccount,
 }: {
@@ -98,26 +102,78 @@ export function RouteWorkspace({
   onRefreshInventory?: () => void;
   onOpenAccountSubscription?: (accountId: string, routeIds?: string[]) => void;
   onOpenNodes?: () => void;
+  onOpenTopology?: (selection?: TopologySelection) => void;
   onOpenManagePools?: () => void;
+  onOpenManageLandings?: () => void;
+  onOpenManageCutover?: () => void;
   onCreateRoute?: () => void;
   onCreateAccount?: () => void;
 }) {
   const privacy = usePrivacy();
+  const unsupportedLandingId = useId();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [selected, setSelected] = useState("");
   const [deleteKey, setDeleteKey] = useState("");
   const [pendingFocus, setPendingFocus] = useState<{ seq: number; routeId: string; accountId?: string; entryId?: string; egressId?: string; label?: string } | null>(null);
+  const [landingFocusSeq, setLandingFocusSeq] = useState(0);
+  const [landingHighlighted, setLandingHighlighted] = useState(false);
   const lastHandledFocusSeq = useRef(0);
+  const lastHandledLandingFocusSeq = useRef(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const landingSectionRef = useRef<HTMLElement | null>(null);
+  const landingHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const returnFocusRef = useRef<HTMLButtonElement | null>(null);
   const probeSectionRef = useRef<HTMLElement | null>(null);
   const speedSectionRef = useRef<HTMLDivElement | null>(null);
   const speed = useLinkSpeed(loadSpeeds, active);
   const rows = inventory.routes;
   const poolsById = new Map((inventory.relayPools ?? []).map((p) => [p.id, p]));
+  const landingGroups = inventory.landingGroups ?? [];
+  const landingGroupsById = new Map(landingGroups.map((item) => [item.id, item]));
+  const runtimesById = new Map(inventory.runtimes.map((rt) => [rt.id, rt]));
   const nodeName = (id: string) => (privacy.masked ? privacy.nodeName(id, names.get(id)) : (names.get(id) ?? id));
   const nodeLabelText = (id: string) => formatNodeWithFlag(nodeName(id), regions?.get(id));
   const poolName = (id?: string) => (id ? privacy.poolName(id, poolsById.get(id)?.name ?? id) : "");
-  const groupName = (id: string) => privacy.landingGroupName(id, inventory.landingGroups?.find((item) => item.id === id)?.name ?? id);
+  const groupName = (id: string) => privacy.landingGroupName(id, landingGroupsById.get(id)?.name ?? id);
+  const groupSearchText = (id?: string) => {
+    if (!id) return "";
+    const group = landingGroupsById.get(id);
+    return [
+      groupName(id),
+      ...(group?.members.map((member) => `${nodeName(member.nodeId)} ${nodeRegionSearchText(regions?.get(member.nodeId))}`) ?? []),
+    ].join(" ");
+  };
+  const legLandingGroupInfo = (row: Route, landingId: string) => {
+    const binding = row.landingGroup;
+    const isIpv4Leg = Boolean(row.ipv4EgressId && landingId === row.ipv4EgressId);
+    const groupId = isIpv4Leg ? binding?.ipv4GroupId : binding?.primaryGroupId;
+    const readyIds = isIpv4Leg ? (binding?.ipv4ReadyIds ?? []) : (binding?.primaryReadyIds ?? []);
+    const group = groupId ? landingGroupsById.get(groupId) : undefined;
+    return {
+      isIpv4Leg,
+      isSplitRoute: Boolean(row.ipv4EgressId),
+      groupName: groupId ? groupName(groupId) : "",
+      active: Boolean(binding?.active && groupId),
+      prepared: Boolean(binding && !binding.active && groupId),
+      applied: Boolean(binding?.applied),
+      readyIds,
+      totalMembers: group?.members.length ?? 0,
+    };
+  };
+  const landingUnsupportedReason = (row: Route): string => {
+    if (row.clientChainId) return "客户端链式线路不支持绑定落地组。";
+    if (row.pendingLegacyCutover) return "该线路正处于旧三跳待切换阶段，请先完成中转池切换后再配置落地组。";
+    if (row.retiringLegacyTransport) return "旧三跳传输退场中，请等待入口回执清理完成后再配置落地组。";
+    return "";
+  };
+  const routeTopologySelection = (row: Route, landingId: string): TopologySelection => {
+    if (row.relayPoolId) return { kind: "pool", id: row.relayPoolId };
+    if (row.relayId) return { kind: "legacy-relay", id: `legacy-relay:${row.relayId}` };
+    const binding = row.landingGroup;
+    const groupId = landingId === row.ipv4EgressId ? binding?.ipv4GroupId : binding?.primaryGroupId;
+    return { kind: "landing", id: (binding?.active && groupId) || landingId };
+  };
   const groupedName = (row: Route, landingId: string) => {
     const binding = row.landingGroup;
     const groupId = landingId === row.ipv4EgressId ? binding?.ipv4GroupId : binding?.primaryGroupId;
@@ -177,25 +233,47 @@ export function RouteWorkspace({
     return { enabled: true, detail: "线路已启用；实际连通性以检测结果为准。" };
   };
 
-  const matchesSearch = (row: Route, q: string) =>
-    `${proxyTypeLabel(row)} ${label(row)} ${privacy.routeCustomName(row.name)} ${privacy.masked ? "" : row.id} ${nodeName(row.entryId)} ${nodeRegionSearchText(regions?.get(row.entryId))} ${row.relayId ? `${nodeName(row.relayId)} ${nodeRegionSearchText(regions?.get(row.relayId))}` : ""} ${poolName(row.relayPoolId)} ${poolName(row.pendingRelayPoolId)} ${landingIds(row).map((id) => `${groupedName(row, id)} ${nodeRegionSearchText(regions?.get(id))}`).join(" ")} ${accountName(row.accountId)}`
+  const matchesSearch = (row: Route, q: string) => {
+    const trimmed = q.trim().toLocaleLowerCase();
+    if (!trimmed) return true;
+    const binding = row.landingGroup;
+    const exitKindText = binding?.active ? "落地组" : binding ? "落地组 待切换 已准备 固定出口" : "固定出口";
+    return [
+      proxyTypeLabel(row),
+      row.relayId ? "固定中转" : "",
+      exitKindText,
+      label(row),
+      privacy.routeCustomName(row.name),
+      privacy.masked ? "" : row.id,
+      nodeRegionSearchText(regions?.get(row.entryId)),
+      row.relayId ? `${nodeName(row.relayId)} ${nodeRegionSearchText(regions?.get(row.relayId))}` : "",
+      poolName(row.relayPoolId),
+      poolName(row.pendingRelayPoolId),
+      ...landingIds(row).map((id) => `${nodeName(id)} ${groupedName(row, id)} ${nodeRegionSearchText(regions?.get(id))}`),
+      groupSearchText(binding?.primaryGroupId),
+      groupSearchText(binding?.ipv4GroupId),
+      accountName(row.accountId),
+    ].join(" ")
       .toLocaleLowerCase()
-      .includes(q.toLocaleLowerCase());
+      .includes(trimmed);
+  };
   const matchesFilter = (row: Route, f: string) =>
     f === "all" || (f === "enabled" ? listState(row).enabled : !listState(row).enabled);
 
   const shown = rows.filter((row) => matchesFilter(row, filter) && matchesSearch(row, query));
+  const activeLandingGroupRoutes = rows.filter((row) => row.landingGroup?.active).length;
+  const preparedLandingGroupRoutes = rows.filter((row) => row.landingGroup && !row.landingGroup.active).length;
   const groups = new Map<string, Route[]>();
   for (const row of shown) groups.set(row.entryId, [...(groups.get(row.entryId) ?? []), row]);
   const itemKey = (row: Route, landingId: string) => `server/${row.id}/${landingId}`;
   const current = shown.find((row) => landingIds(row).some((landingId) => itemKey(row, landingId) === selected));
+  const currentLandingId = current && landingIds(current).find((landingId) => itemKey(current, landingId) === selected);
   const currentProxyType = current ? proxyTypeLabel(current) : "";
   const currentPooled = current && !current.landingGroup?.active ? pooledSummary(current) : undefined;
   const currentDeliveryStage = current ? evaluateLiveRouteStage(inventory, current, latency.now) : undefined;
   const currentTroubleshootCauses = (() => {
     if (!current) return [] as string[];
     const causes: string[] = [];
-    const runtimesById = new Map(inventory.runtimes.map((rt) => [rt.id, rt]));
     if (!current.enabled) {
       causes.push("该线路开关已关闭。");
     } else {
@@ -282,11 +360,13 @@ export function RouteWorkspace({
       // Clear conflicting filter or search query so the targeted route by exact ID is always visible and selected
       if (!matchesFilter(target, filter)) setFilter("all");
       if (query && !matchesSearch(target, query)) setQuery("");
+      setLandingHighlighted(false);
       setSelected(itemKey(target, target.egressId));
       setPendingFocus(null);
       onFocusRouteResolved?.(focusRouteRequest.seq);
     } else {
       // Clear stale selection immediately so an old route inspector never covers the missing-route refresh notice
+      setLandingHighlighted(false);
       setSelected("");
       setPendingFocus(focusRouteRequest);
     }
@@ -303,13 +383,14 @@ export function RouteWorkspace({
     // Clear conflicting filter or search query so the targeted route by exact ID is always visible and selected
     if (!matchesFilter(target, filter)) setFilter("all");
     if (query && !matchesSearch(target, query)) setQuery("");
+    setLandingHighlighted(false);
     setSelected(itemKey(target, target.egressId));
     const resolvedSeq = pendingFocus.seq;
     setPendingFocus(null);
     onFocusRouteResolved?.(resolvedSeq);
   }, [filter, inventory.routes, onFocusRouteResolved, pendingFocus, query, visible]);
 
-  const selectRoute = (key: string) => {
+  const openRouteDetail = (key: string, focusTarget?: "landing", trigger?: HTMLButtonElement | null) => {
     if (pendingFocus) {
       const dismissedSeq = pendingFocus.seq;
       setPendingFocus(null);
@@ -317,7 +398,48 @@ export function RouteWorkspace({
     }
     setDeleteKey("");
     setSelected(key);
+    returnFocusRef.current = trigger ?? null;
+    if (focusTarget === "landing") {
+      setLandingHighlighted(true);
+      setLandingFocusSeq((seq) => seq + 1);
+    } else {
+      setLandingHighlighted(false);
+    }
   };
+
+  const closeInspector = () => {
+    setDeleteKey("");
+    setSelected("");
+    setLandingHighlighted(false);
+    const trigger = returnFocusRef.current;
+    returnFocusRef.current = null;
+    if (trigger?.isConnected) trigger.focus();
+  };
+
+  useEffect(() => {
+    if (!visible || !current || landingFocusSeq === 0 || landingFocusSeq === lastHandledLandingFocusSeq.current) return;
+    lastHandledLandingFocusSeq.current = landingFocusSeq;
+    landingSectionRef.current?.scrollIntoView?.({ block: "nearest", behavior: "auto" });
+    landingHeadingRef.current?.focus?.({ preventScroll: false });
+  }, [current, landingFocusSeq, visible]);
+
+  const isInspectorOpen = Boolean(visible && current);
+  useEffect(() => {
+    if (!isInspectorOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"], [role="listbox"]')) return;
+      event.preventDefault();
+      setDeleteKey("");
+      setSelected("");
+      setLandingHighlighted(false);
+      const trigger = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (trigger?.isConnected) trigger.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isInspectorOpen]);
 
   const reason = (row: Route, landingId: string) => {
     if (!row.enabled) return "该线路已停用。";
@@ -364,6 +486,8 @@ export function RouteWorkspace({
     if (ok) {
       setDeleteKey("");
       setSelected("");
+      setLandingHighlighted(false);
+      returnFocusRef.current = null;
     }
   };
 
@@ -371,17 +495,25 @@ export function RouteWorkspace({
     <div className="gl-split gl-route-split">
       <div className="gl-primary">
         <div className="gl-toolbar gl-route-toolbar">
-          <label className="gl-search">
-            <Search />
-            <input aria-label="搜索线路" placeholder="搜索入口、中转池、落地或账户…" value={query} onChange={(e) => setQuery(e.target.value)} />
-          </label>
+          <div className="gl-search">
+            <Search aria-hidden="true" />
+            <input ref={searchInputRef} aria-label="搜索线路" placeholder="搜索入口、中转、落地、落地组或账户…" value={query} onChange={(e) => setQuery(e.target.value)} />
+            {query ? (
+              <button type="button" className="gl-search-clear" aria-label="清除搜索" onClick={() => {
+                setQuery("");
+                searchInputRef.current?.focus();
+              }}>
+                <X aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
           <div className="gl-segment" role="group" aria-label="按线路状态筛选" title="启用表示线路开关和已知限制状态，实际连通性以检测结果为准。">
             {[
               ["all", "全部"],
               ["enabled", "启用"],
               ["disabled", "停用"],
             ].map(([id, text]) => (
-              <button key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>
+              <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}>
                 {text}
               </button>
             ))}
@@ -432,26 +564,36 @@ export function RouteWorkspace({
           <table className="gl-data-table gl-routes">
             <thead>
               <tr>
-                <th>线路</th>
+                <th>线路与路径</th>
                 <th>TCP 延迟 / 探活</th>
                 <th>线路测速</th>
-                <th>
-                  <span className="sr-only">详情</span>
-                </th>
+                <th>操作</th>
               </tr>
             </thead>
             {[...groups].map(([entryId, group]) => (
               <tbody key={entryId}>
                 <tr className="gl-route-group">
                   <th colSpan={4} scope="rowgroup">
-                    入口 · <NodeLabel name={nodeName(entryId)} regionCode={regions?.get(entryId)} /> <span className="gl-route-group-count">{group.length} 组</span>
+                    <div className="gl-route-group-bar">
+                      <span className="gl-route-group-entry">
+                        入口 · <NodeLabel name={nodeName(entryId)} regionCode={regions?.get(entryId)} />
+                        <span className="gl-route-group-count">{group.length} 组</span>
+                      </span>
+                      {landingGroups.length > 0 && !runtimesById.get(entryId)?.landingGroupCapable ? (
+                        <span className="gl-route-group-note">入口暂不支持落地组</span>
+                      ) : null}
+                    </div>
                   </th>
                 </tr>
                 {group.flatMap((row) =>
                   landingIds(row).map((landingId, index) => {
+                    const key = itemKey(row, landingId);
                     const status = listState(row);
                     const summary = pooledSummary(row);
+                    const leg = legLandingGroupInfo(row, landingId);
                     const name = groupedName(row, landingId);
+                    const unsupportedReason = landingUnsupportedReason(row);
+                    const rowLabel = `${label(row)}${index > 0 ? ` · IPv4 ${nodeName(landingId)}` : ""}`;
                     const meta = [
                       proxyTypeLabel(row),
                       row.relayPoolId
@@ -468,31 +610,108 @@ export function RouteWorkspace({
                       .filter(Boolean)
                       .join(" · ");
                     return (
-                      <tr key={itemKey(row, landingId)} data-route-id={row.id} data-selected={selected === itemKey(row, landingId)} onClick={() => selectRoute(itemKey(row, landingId))}>
+                      <tr key={key} data-route-id={row.id} data-selected={selected === key} onClick={() => openRouteDetail(key)}>
                         <td>
                           <div className="gl-route-heading">
-                            <span className="gl-status" data-tone={status.tone ?? (status.enabled ? "good" : "muted")} title={status.detail}>
-                              {status.label ?? (status.enabled ? "启用" : "停用")}
-                            </span>
-                            <div className="gl-route-label">
-                              <button className="gl-route-name" title={name} aria-label={name} onClick={() => selectRoute(itemKey(row, landingId))}>
-                                <NodeLabel name={name} regionCode={regions?.get(landingId)} />
+                            <div className="gl-route-title-row">
+                              <span className="gl-status" data-tone={status.tone ?? (status.enabled ? "good" : "muted")} title={status.detail}>
+                                {status.label ?? (status.enabled ? "启用" : "停用")}
+                              </span>
+                              <button
+                                type="button"
+                                className="gl-route-name"
+                                title={name}
+                                aria-label={name}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  openRouteDetail(key, undefined, event.currentTarget);
+                                }}
+                              >
+                                <NodeLabel name={name} regionCode={leg.active ? undefined : regions?.get(landingId)} />
                               </button>
-                              {meta ? (
-                                <small className="gl-route-meta" title={meta}>
-                                  {meta}
-                                </small>
+                              {leg.isSplitRoute ? (
+                                <span className="gl-route-pill" data-tone="muted">
+                                  {leg.isIpv4Leg ? "IPv4 分流" : "IPv6 主流"}
+                                </span>
+                              ) : null}
+                              {leg.active ? (
+                                <span className="gl-route-pill" data-tone="accent">
+                                  落地组
+                                </span>
+                              ) : leg.prepared ? (
+                                <span className="gl-route-pill" data-tone="warning">
+                                  待切换 · {leg.groupName}
+                                </span>
+                              ) : landingGroups.length > 0 && !unsupportedReason ? (
+                                <span className="gl-route-pill" data-tone="muted">
+                                  固定出口
+                                </span>
                               ) : null}
                             </div>
+                            <div className="gl-route-path-line">
+                              <span className="gl-route-hop">
+                                <NodeLabel name={nodeName(row.entryId)} regionCode={regions?.get(row.entryId)} />
+                              </span>
+                              {row.relayPoolId ? (
+                                <>
+                                  <ArrowRight className="gl-route-path-arrow" aria-hidden="true" />
+                                  <span className="gl-route-hop" data-hop="relay">
+                                    中转池 · {poolName(row.relayPoolId)}
+                                  </span>
+                                </>
+                              ) : row.relayId ? (
+                                <>
+                                  <ArrowRight className="gl-route-path-arrow" aria-hidden="true" />
+                                  <span className="gl-route-hop" data-hop="relay">
+                                    <NodeLabel name={nodeName(row.relayId)} regionCode={regions?.get(row.relayId)} />
+                                  </span>
+                                </>
+                              ) : null}
+                              <ArrowRight className="gl-route-path-arrow" aria-hidden="true" />
+                              <span className="gl-route-hop" data-hop={leg.active ? "landing-group" : "landing"}>
+                                {leg.active ? (
+                                  `落地组 · ${leg.groupName}`
+                                ) : (
+                                  <NodeLabel name={nodeName(landingId)} regionCode={regions?.get(landingId)} />
+                                )}
+                              </span>
+                            </div>
+                            {meta ? (
+                              <small className="gl-route-meta" title={meta}>
+                                {meta}
+                              </small>
+                            ) : null}
                           </div>
                         </td>
                         <td>
-                          {row.landingGroup?.active ? (
-                            <span className="gl-secondary">落地组探活</span>
-                          ) : summary ? (
-                            <PooledLatencyCell summary={summary} />
+                          {leg.active ? (
+                            !leg.applied ? (
+                              <span className="gl-status" data-tone="warning">待入口应用回执</span>
+                            ) : (
+                              <div className="gl-pooled-telemetry-cell">
+                                <span className="gl-status" data-tone={leg.readyIds.length > 0 ? "good" : "bad"}>
+                                  {leg.totalMembers > 0 ? `${leg.readyIds.length}/${leg.totalMembers}` : leg.readyIds.length} 台路径可用
+                                </span>
+                                <small className="gl-secondary">落地组探活</small>
+                              </div>
+                            )
                           ) : (
-                            <LatencyCell hideEmpty value={routeLatency(row, landingId)} now={latency.now} failed={!!latency.error} />
+                            <div className="gl-route-telemetry-stack">
+                              {summary ? (
+                                <PooledLatencyCell summary={summary} />
+                              ) : (
+                                <LatencyCell hideEmpty value={routeLatency(row, landingId)} now={latency.now} failed={!!latency.error} />
+                              )}
+                              {leg.prepared ? (
+                                <small className="gl-route-prep-telemetry">
+                                  {!leg.applied
+                                    ? "待切换 · 等待入口回执"
+                                    : leg.readyIds.length > 0
+                                      ? `待切换 · ${leg.readyIds.length}${leg.totalMembers > 0 ? `/${leg.totalMembers}` : ""} 台路径可用`
+                                      : "待切换 · 等待路径探测"}
+                                </small>
+                              ) : null}
+                            </div>
                           )}
                         </td>
                         <td>
@@ -505,13 +724,34 @@ export function RouteWorkspace({
                           )}
                         </td>
                         <td>
-                          <button
-                            className="gl-icon-button"
-                            aria-label={`查看 ${label(row)}${index > 0 ? ` · IPv4 ${nodeName(landingId)}` : ""} 线路详情`}
-                            onClick={() => selectRoute(itemKey(row, landingId))}
-                          >
-                            <MoreHorizontal />
-                          </button>
+                          <div className="gl-route-row-actions">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={leg.prepared ? "default" : unsupportedReason ? "ghost" : "outline"}
+                              className="gl-route-landing-trigger"
+                              title={unsupportedReason || (leg.prepared ? "查看待切换落地组并完成切换" : "打开该线路的最终落地与落地组管理")}
+                              aria-label={`管理 ${rowLabel} 的落地`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                openRouteDetail(key, "landing", event.currentTarget);
+                              }}
+                            >
+                              <Layers aria-hidden="true" />
+                              <span>管理落地</span>
+                            </Button>
+                            <button
+                              type="button"
+                              className="gl-icon-button"
+                              aria-label={`查看 ${rowLabel} 线路详情`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                openRouteDetail(key, undefined, event.currentTarget);
+                              }}
+                            >
+                              <ChevronRight aria-hidden="true" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -558,14 +798,51 @@ export function RouteWorkspace({
             </div>
           ) : null}
         </div>
+        {rows.length > 0 ? (
+          <footer className="gl-list-footer">
+            共 {rows.length} 条转发线路 · 当前显示 {shown.length} 条
+            {activeLandingGroupRoutes > 0 ? ` · ${activeLandingGroupRoutes} 条已使用落地组` : ""}
+            {preparedLandingGroupRoutes > 0 ? ` · ${preparedLandingGroupRoutes} 条落地组待切换` : ""}
+          </footer>
+        ) : null}
       </div>
 
       {visible && current ? (
         <aside className="gl-inspector" data-mobile-open="true" data-route-id={current.id} aria-label="线路详情">
-          <header>
-            <h2>线路详情</h2>
-            <button className="gl-icon-button" aria-label="关闭线路详情" onClick={() => setSelected("")}>
-              <X />
+          <header className="gl-route-inspector-head">
+            <div className="gl-route-inspector-title">
+              <div className="gl-route-inspector-title-row">
+                <h2>线路详情</h2>
+                {currentProxyType ? <span className="gl-route-pill" data-tone="muted">{currentProxyType}</span> : null}
+              </div>
+              <p className="gl-route-inspector-path">
+                <NodeLabel name={nodeName(current.entryId)} regionCode={regions?.get(current.entryId)} />
+                {current.relayPoolId ? (
+                  <>
+                    <ArrowRight className="gl-route-path-arrow" aria-hidden="true" />
+                    <span>中转池 · {poolName(current.relayPoolId)}</span>
+                  </>
+                ) : current.relayId ? (
+                  <>
+                    <ArrowRight className="gl-route-path-arrow" aria-hidden="true" />
+                    <NodeLabel name={nodeName(current.relayId)} regionCode={regions?.get(current.relayId)} />
+                  </>
+                ) : null}
+                <ArrowRight className="gl-route-path-arrow" aria-hidden="true" />
+                <span>
+                  {current.landingGroup?.active && current.landingGroup.primaryGroupId ? (
+                    `落地组 · ${groupName(current.landingGroup.primaryGroupId)}`
+                  ) : (
+                    <NodeLabel name={nodeName(current.egressId)} regionCode={regions?.get(current.egressId)} />
+                  )}
+                  {current.ipv4EgressId
+                    ? ` + IPv4 ${current.landingGroup?.active && current.landingGroup.ipv4GroupId ? `落地组 · ${groupName(current.landingGroup.ipv4GroupId)}` : nodeLabelText(current.ipv4EgressId)}`
+                    : ""}
+                </span>
+              </p>
+            </div>
+            <button type="button" className="gl-icon-button" aria-label="关闭线路详情" onClick={closeInspector}>
+              <X aria-hidden="true" />
             </button>
           </header>
           {currentDeliveryStage ? (
@@ -574,16 +851,31 @@ export function RouteWorkspace({
                 {currentDeliveryStage.label}
               </span>
               <p className="gl-context-copy">{currentDeliveryStage.detail}</p>
-              {onOpenAccountSubscription ? (
-                <Button
-                  type="button"
-                  className="gl-wide"
-                  variant="outline"
-                  onClick={() => onOpenAccountSubscription(current.accountId, [current.id])}
-                >
-                  <Link2 />
-                  {currentDeliveryStage.kind === "verified" ? "查看该账户订阅" : "前往该账户页（核对订阅状态）"}
-                </Button>
+              {onOpenAccountSubscription || onOpenTopology ? (
+                <div className="gl-route-stage-actions">
+                  {onOpenAccountSubscription ? (
+                    <Button
+                      type="button"
+                      className="gl-wide"
+                      variant="outline"
+                      onClick={() => onOpenAccountSubscription(current.accountId, [current.id])}
+                    >
+                      <Link2 aria-hidden="true" />
+                      {currentDeliveryStage.kind === "verified" ? "查看该账户订阅" : "前往该账户页（核对订阅状态）"}
+                    </Button>
+                  ) : null}
+                  {onOpenTopology ? (
+                    <Button
+                      type="button"
+                      className="gl-wide"
+                      variant="outline"
+                      onClick={() => onOpenTopology(routeTopologySelection(current, currentLandingId ?? current.egressId))}
+                    >
+                      <Network aria-hidden="true" />
+                      在拓扑图中查看
+                    </Button>
+                  ) : null}
+                </div>
               ) : null}
             </div>
           ) : null}
@@ -649,6 +941,58 @@ export function RouteWorkspace({
               ) : null}
             </div>
           </div>
+          {landingUnsupportedReason(current) ? (
+            <section
+              ref={landingSectionRef}
+              className="gl-landing-group-binding gl-route-landing-panel"
+              data-focused={landingHighlighted || undefined}
+              aria-labelledby={unsupportedLandingId}
+            >
+              <h3 id={unsupportedLandingId} ref={landingHeadingRef} tabIndex={-1}>最终落地</h3>
+              <p className="gl-context-copy">{landingUnsupportedReason(current)}</p>
+              {current.pendingLegacyCutover && onOpenManageCutover ? (
+                <div className="gl-pool-card-actions">
+                  <Button type="button" variant="outline" onClick={onOpenManageCutover}>
+                    <SlidersHorizontal aria-hidden="true" />
+                    查看旧三跳切换
+                  </Button>
+                </div>
+              ) : null}
+            </section>
+          ) : !current.landingGroup && landingGroups.length === 0 ? (
+            <section
+              ref={landingSectionRef}
+              className="gl-landing-group-binding gl-route-landing-panel"
+              data-focused={landingHighlighted || undefined}
+              aria-labelledby={unsupportedLandingId}
+            >
+              <h3 id={unsupportedLandingId} ref={landingHeadingRef} tabIndex={-1}>最终落地</h3>
+              <p className="gl-context-copy">
+                当前使用固定出口（{nodeName(current.egressId)}{current.ipv4EgressId ? ` / IPv4 ${nodeName(current.ipv4EgressId)}` : ""}）。尚未创建落地组，可先在「高级管理 → 落地组」创建后再返回此线路准备与切换。
+              </p>
+              {onOpenManageLandings ? (
+                <div className="gl-pool-card-actions">
+                  <Button type="button" variant="outline" onClick={onOpenManageLandings}>
+                    <SlidersHorizontal aria-hidden="true" />
+                    前往落地组管理
+                  </Button>
+                </div>
+              ) : null}
+            </section>
+          ) : (
+            <LandingGroupRouteEditor
+              key={current.id}
+              route={current}
+              groups={landingGroups}
+              entryCapable={Boolean(runtimesById.get(current.entryId)?.landingGroupCapable)}
+              names={names}
+              disabled={disabled}
+              save={save}
+              sectionRef={landingSectionRef}
+              headingRef={landingHeadingRef}
+              highlighted={landingHighlighted}
+            />
+          )}
           <div className="gl-route-definitions">
             {(
               [
@@ -689,17 +1033,6 @@ export function RouteWorkspace({
               </div>
             ))}
           </div>
-          {!current.pendingLegacyCutover && !current.retiringLegacyTransport && !current.clientChainId ? (
-            <LandingGroupRouteEditor
-              key={current.id}
-              route={current}
-              groups={inventory.landingGroups ?? []}
-              entryCapable={inventory.runtimes.some((runtime) => runtime.id === current.entryId && runtime.landingGroupCapable)}
-              names={names}
-              disabled={disabled}
-              save={save}
-            />
-          ) : null}
           <p className="gl-context-copy">{listState(current).detail}</p>
           <p className="gl-context-copy">{current.udp ? "UDP 已配置，节点应用后写入订阅；请刷新订阅。" : "UDP 未启用。"} UDP 443 保持阻断。</p>
           <p className="gl-context-copy">
