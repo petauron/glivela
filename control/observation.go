@@ -21,6 +21,14 @@ func nodeSampleInFuture(sampledAt, now time.Time) bool {
 	return sampledAt.After(now.Add(nodeClockSkewTolerance))
 }
 
+func advanceEntryHealthBarrier(barrier *time.Time, candidates ...time.Time) {
+	for _, ts := range candidates {
+		if ts.After(*barrier) {
+			*barrier = ts
+		}
+	}
+}
+
 // Observation is Glivela's direct node report. The base runtime receipt alone
 // never proves that one of an entry's landing gates is currently usable.
 type Observation struct {

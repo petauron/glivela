@@ -334,9 +334,7 @@ func RestoreControllerBackup(source, keyPath, destination string) error {
 	for i := range nodes {
 		nodes[i].Receipt = nil
 		nodes[i].ReportedAt = time.Time{}
-		if now.After(nodes[i].EntryHealthBarrierAt) {
-			nodes[i].EntryHealthBarrierAt = now
-		}
+		advanceEntryHealthBarrier(&nodes[i].EntryHealthBarrierAt, now)
 		// Checks are issued runtime challenges, not configuration or history.
 		// An unissued zero timestamp is invalid persisted state; discard the
 		// cached challenges so reconciliation issues fresh ones after recovery.

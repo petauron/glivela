@@ -118,7 +118,9 @@ func TestExchangeToleratesBoundedForwardClockSkewAndPreservesReplayBarrier(t *te
 	}
 
 	// Replay barrier must remain strictly monotonic while timestamps are skewed ahead of controller time.
-	t3 := t2.Add(500 * time.Millisecond)
+	// Re-anchor t3 and the replayed observation near now + 3.5s so both remain ahead of controller time
+	// across the backup/restore and nil-clear commits below without risking wall-clock flake.
+	t3 := time.Now().UTC().Add(3500 * time.Millisecond)
 	blocked := healthyEntryObservation(d, t3)
 	peer := blocked.EntryHealth.Peers["landing-example"]
 	peer.Status.State, peer.Status.AllowedUntil = "blocked", time.Time{}
@@ -131,9 +133,8 @@ func TestExchangeToleratesBoundedForwardClockSkewAndPreservesReplayBarrier(t *te
 		t.Fatal("blocked observation did not update receipt and barrier")
 	}
 
-	replayHealthy := obs1.clone()
-	replayHealthy.Traffic = nil
-	if _, err := s.Exchange(context.Background(), entryCert, &replayHealthy); err != nil {
+	replayNearT3 := healthyEntryObservation(d, t3.Add(-200*time.Millisecond))
+	if _, err := s.Exchange(context.Background(), entryCert, &replayNearT3); err != nil {
 		t.Fatal(err)
 	}
 	if s.nodes[entryCert].Receipt.EntryHealth.Peers["landing-example"].Status.State != "blocked" || !s.nodes[entryCert].ReportedAt.Equal(reportedAfterBlocked) {
@@ -169,7 +170,7 @@ func TestExchangeToleratesBoundedForwardClockSkewAndPreservesReplayBarrier(t *te
 	if !restored.nodes[entryCert].EntryHealthBarrierAt.Equal(t3) {
 		t.Fatalf("restore rewound EntryHealthBarrierAt: got %v want %v", restored.nodes[entryCert].EntryHealthBarrierAt, t3)
 	}
-	if _, err := restored.Exchange(context.Background(), entryCert, &replayHealthy); err != nil {
+	if _, err := restored.Exchange(context.Background(), entryCert, &replayNearT3); err != nil {
 		t.Fatal(err)
 	}
 	if restored.nodes[entryCert].Receipt != nil {
@@ -183,11 +184,31 @@ func TestExchangeToleratesBoundedForwardClockSkewAndPreservesReplayBarrier(t *te
 	if s.nodes[entryCert].Receipt != nil || !s.nodes[entryCert].EntryHealthBarrierAt.Equal(t3) {
 		t.Fatalf("nil clear rewound EntryHealthBarrierAt: receipt=%#v barrier=%v want=%v", s.nodes[entryCert].Receipt, s.nodes[entryCert].EntryHealthBarrierAt, t3)
 	}
-	if _, err := s.Exchange(context.Background(), entryCert, &replayHealthy); err != nil {
+	if _, err := s.Exchange(context.Background(), entryCert, &replayNearT3); err != nil {
 		t.Fatal(err)
 	}
 	if s.nodes[entryCert].Receipt != nil {
 		t.Fatal("replayed skewed observation restored cleared receipt")
+	}
+
+	// A nil-health report carrying verified forward-skewed traffic must advance EntryHealthBarrierAt past traffic SampledAt.
+	t4 := t3.Add(200 * time.Millisecond)
+	nilHealthWithTraffic := Observation{
+		AppliedReceipt: glivela.AppliedReceipt{Revision: d.Revision, ConfigSHA256: d.ConfigSHA256, RuntimeReady: true},
+		Traffic:        makeTraffic(t4, 180, 420),
+	}
+	if _, err := s.Exchange(context.Background(), entryCert, &nilHealthWithTraffic); err != nil {
+		t.Fatalf("nil-health skewed traffic exchange failed: %v", err)
+	}
+	if s.nodes[entryCert].Receipt == nil || s.nodes[entryCert].Receipt.EntryHealth != nil || !s.nodes[entryCert].EntryHealthBarrierAt.Equal(t4) {
+		t.Fatalf("expected nil-health exchange to advance barrier to %v, got receipt=%#v barrier=%v", t4, s.nodes[entryCert].Receipt, s.nodes[entryCert].EntryHealthBarrierAt)
+	}
+	replayBeforeT4 := healthyEntryObservation(d, t3.Add(100*time.Millisecond))
+	if _, err := s.Exchange(context.Background(), entryCert, &replayBeforeT4); err != nil {
+		t.Fatal(err)
+	}
+	if s.nodes[entryCert].Receipt.EntryHealth != nil {
+		t.Fatal("replayed healthy observation older than traffic SampledAt restored EntryHealth")
 	}
 }
 
@@ -272,6 +293,30 @@ func TestEntryQuotaClockSkewTolerance(t *testing.T) {
 	if _, _, err := advanceEntryQuota(q, d, quotaReceipt(d, cutover, now.Add(nodeClockSkewTolerance+time.Nanosecond), 15), now); err == nil {
 		t.Fatal("quota sample beyond clock skew tolerance accepted")
 	}
+
+	// Unlimited transport-origin quotas derive CutoverAt from node StartedAt; seeded quotas remain strict.
+	origin := d.clone()
+	unlimited := &EntryQuota{
+		CutoverAt:       now.Add(nodeClockSkewTolerance),
+		Base:            d.clone(),
+		TransportOrigin: &origin,
+		Forwarded:       quotaReceipt(d, now.Add(nodeClockSkewTolerance), now.Add(nodeClockSkewTolerance), 0).Traffic,
+	}
+	if _, _, err := advanceEntryQuota(unlimited, d, nil, now); err != nil {
+		t.Fatalf("unlimited transport-origin CutoverAt at exact skew tolerance rejected: %v", err)
+	}
+	unlimitedBeyond := unlimited.clone()
+	unlimitedBeyond.CutoverAt = now.Add(nodeClockSkewTolerance + time.Nanosecond)
+	unlimitedBeyond.Forwarded = quotaReceipt(d, unlimitedBeyond.CutoverAt, unlimitedBeyond.CutoverAt, 0).Traffic
+	if _, _, err := advanceEntryQuota(unlimitedBeyond, d, nil, now); err == nil {
+		t.Fatal("unlimited transport-origin CutoverAt beyond skew tolerance accepted")
+	}
+	seededAhead := q.clone()
+	seededAhead.CutoverAt = now.Add(time.Nanosecond)
+	seededAhead.Forwarded = quotaReceipt(d, seededAhead.CutoverAt, seededAhead.CutoverAt, 0).Traffic
+	if _, _, err := advanceEntryQuota(seededAhead, d, nil, now); err == nil {
+		t.Fatal("seeded quota CutoverAt ahead of controller clock accepted")
+	}
 }
 
 func TestTransportTailResumeSwitchAndProbeUpdateClockSkewTolerance(t *testing.T) {
@@ -311,11 +356,12 @@ func TestTransportTailResumeSwitchAndProbeUpdateClockSkewTolerance(t *testing.T)
 		if err := s.RecordTransportTail(context.Background(), cert, tail); err != nil {
 			t.Fatalf("RecordTransportTail rejected bounded forward-skewed sample: %v", err)
 		}
-		if s.nodes[cert].EntryQuota.UsedBytes != q.UsedBytes+30 || !s.nodes[cert].EntryHealthBarrierAt.Equal(t1) {
-			t.Fatalf("unexpected tail state: used=%d barrier=%v", s.nodes[cert].EntryQuota.UsedBytes, s.nodes[cert].EntryHealthBarrierAt)
+		if s.nodes[cert].EntryQuota.UsedBytes != q.UsedBytes+30 || !s.nodes[cert].EntryHealthBarrierAt.Equal(t2) {
+			t.Fatalf("unexpected tail state: used=%d barrier=%v want=%v", s.nodes[cert].EntryQuota.UsedBytes, s.nodes[cert].EntryHealthBarrierAt, t2)
 		}
 
 		t3 := t2.Add(200 * time.Millisecond)
+		t3Health := t3.Add(50 * time.Millisecond)
 		badTrafficResume := healthyEntryObservation(d, t3)
 		badTrafficResume.Traffic = quotaReceipt(d, started, beyond, 35).Traffic
 		if s.ResumeTransportPreparation(context.Background(), cert, badTrafficResume) == nil {
@@ -328,13 +374,55 @@ func TestTransportTailResumeSwitchAndProbeUpdateClockSkewTolerance(t *testing.T)
 			t.Fatal("ResumeTransportPreparation accepted entry health beyond clock skew tolerance")
 		}
 
-		goodResume := healthyEntryObservation(d, t3)
+		goodResume := healthyEntryObservation(d, t3Health)
 		goodResume.Traffic = quotaReceipt(d, started, t3, 35).Traffic
 		if err := s.ResumeTransportPreparation(context.Background(), cert, goodResume); err != nil {
 			t.Fatalf("ResumeTransportPreparation rejected bounded forward-skewed observation: %v", err)
 		}
-		if s.nodes[cert].TransportTail != nil || s.nodes[cert].EntryQuota.UsedBytes != q.UsedBytes+35 || !s.nodes[cert].EntryHealthBarrierAt.Equal(t1) {
-			t.Fatalf("unexpected resumed state: tail=%v used=%d barrier=%v", s.nodes[cert].TransportTail, s.nodes[cert].EntryQuota.UsedBytes, s.nodes[cert].EntryHealthBarrierAt)
+		if s.nodes[cert].TransportTail != nil || s.nodes[cert].EntryQuota.UsedBytes != q.UsedBytes+35 || !s.nodes[cert].EntryHealthBarrierAt.Equal(t3Health) {
+			t.Fatalf("unexpected resumed state: tail=%v used=%d barrier=%v want=%v", s.nodes[cert].TransportTail, s.nodes[cert].EntryQuota.UsedBytes, s.nodes[cert].EntryHealthBarrierAt, t3Health)
+		}
+
+		// Pre-drain skewed health sampled between t1 and t2 must remain fenced after resume.
+		preDrain := healthyEntryObservation(d, t1.Add(100*time.Millisecond))
+		if _, err := s.Exchange(context.Background(), cert, &preDrain); err != nil {
+			t.Fatal(err)
+		}
+		if s.nodes[cert].Receipt != nil || !s.nodes[cert].PublicationSuspended {
+			t.Fatalf("pre-drain skewed observation restored health or publication after resume: receipt=%#v suspended=%v", s.nodes[cert].Receipt, s.nodes[cert].PublicationSuspended)
+		}
+	})
+
+	t.Run("unlimited-recent-start", func(t *testing.T) {
+		s := store(t)
+		d := routedEntryArtifact(t)
+		cert := strings.Repeat("c", 64)
+		if err := s.Put(Node{ID: "entry-example", CertificateID: cert, Desired: d}); err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now().UTC().Add(1500 * time.Millisecond)
+		t1 := started.Add(200 * time.Millisecond)
+		obs := healthyEntryObservation(d, t1)
+		obs.Traffic = quotaReceipt(d, started, t1, 25).Traffic
+		if _, err := s.Exchange(context.Background(), cert, &obs); err != nil {
+			t.Fatal(err)
+		}
+		t2 := t1.Add(200 * time.Millisecond)
+		tail := TransportTail{Revision: d.Revision, ConfigSHA256: d.ConfigSHA256, Traffic: quotaReceipt(d, started, t2, 30).Traffic}
+		if err := s.RecordTransportTail(context.Background(), cert, tail); err != nil {
+			t.Fatalf("RecordTransportTail failed for recently started skewed unlimited entry: %v", err)
+		}
+		if s.nodes[cert].EntryQuota == nil || s.nodes[cert].EntryQuota.UsedBytes != 5 || !s.nodes[cert].EntryHealthBarrierAt.Equal(t2) {
+			t.Fatalf("unexpected unlimited tail state: quota=%#v barrier=%v want=%v", s.nodes[cert].EntryQuota, s.nodes[cert].EntryHealthBarrierAt, t2)
+		}
+		t3 := t2.Add(200 * time.Millisecond)
+		resume := healthyEntryObservation(d, t3)
+		resume.Traffic = quotaReceipt(d, started, t3, 35).Traffic
+		if err := s.ResumeTransportPreparation(context.Background(), cert, resume); err != nil {
+			t.Fatalf("ResumeTransportPreparation failed for recently started skewed unlimited entry: %v", err)
+		}
+		if s.nodes[cert].TransportTail != nil || s.nodes[cert].EntryQuota.UsedBytes != 10 || !s.nodes[cert].EntryHealthBarrierAt.Equal(t3) {
+			t.Fatalf("unexpected unlimited resumed state: tail=%v used=%d barrier=%v want=%v", s.nodes[cert].TransportTail, s.nodes[cert].EntryQuota.UsedBytes, s.nodes[cert].EntryHealthBarrierAt, t3)
 		}
 	})
 
@@ -369,6 +457,7 @@ func TestTransportTailResumeSwitchAndProbeUpdateClockSkewTolerance(t *testing.T)
 		futureNode.TransportTail.Traffic.SampledAt = beyond
 		futureNode.EntryQuota = saved.EntryQuota.clone()
 		futureNode.EntryQuota.Raw = futureNode.TransportTail.Traffic.clone()
+		futureNode.EntryQuota.Forwarded.SampledAt = beyond
 		s.nodes[entryCert] = futureNode
 		badReq := request
 		badReq.Expected = map[string]TransportCheckpoint{
@@ -409,6 +498,7 @@ func TestTransportTailResumeSwitchAndProbeUpdateClockSkewTolerance(t *testing.T)
 		futureNode.TransportTail.Traffic.SampledAt = beyond
 		futureNode.EntryQuota = saved.EntryQuota.clone()
 		futureNode.EntryQuota.Raw = futureNode.TransportTail.Traffic.clone()
+		futureNode.EntryQuota.Forwarded.SampledAt = beyond
 		s.nodes[cert] = futureNode
 		badReq := request
 		badReq.Expected.Traffic = futureNode.TransportTail.Traffic.clone()

@@ -424,9 +424,12 @@ func (s *Store) Exchange(ctx context.Context, certificate string, receipt *Obser
 	}
 	if node.Desired.Entry != nil {
 		if node.Receipt != nil && node.Receipt.EntryHealth != nil {
-			node.EntryHealthBarrierAt = node.Receipt.EntryHealth.SampledAt
-		} else if now.After(node.EntryHealthBarrierAt) {
-			node.EntryHealthBarrierAt = now
+			advanceEntryHealthBarrier(&node.EntryHealthBarrierAt, node.Receipt.EntryHealth.SampledAt)
+		} else {
+			advanceEntryHealthBarrier(&node.EntryHealthBarrierAt, now)
+			if node.Receipt != nil && node.Receipt.Traffic != nil {
+				advanceEntryHealthBarrier(&node.EntryHealthBarrierAt, node.Receipt.Traffic.SampledAt)
+			}
 		}
 	}
 	node.ReportedAt = now

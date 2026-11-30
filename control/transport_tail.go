@@ -135,9 +135,7 @@ func (s *Store) RecordTransportTail(ctx context.Context, certificate string, tai
 	n.EntryQuota, n.TransportTail = q, &tail
 	n.Receipt = nil
 	n.ReportedAt = now
-	if now.After(n.EntryHealthBarrierAt) {
-		n.EntryHealthBarrierAt = now
-	}
+	advanceEntryHealthBarrier(&n.EntryHealthBarrierAt, now, tail.Traffic.SampledAt)
 	n.PublicationSuspended = true
 	next := s.copy()
 	next[certificate] = n
@@ -175,8 +173,9 @@ func (s *Store) ResumeTransportPreparation(ctx context.Context, certificate stri
 	// A restore response is not a double-hop acceptance result.
 	n.Receipt = nil
 	n.ReportedAt = now
-	if now.After(n.EntryHealthBarrierAt) {
-		n.EntryHealthBarrierAt = now
+	advanceEntryHealthBarrier(&n.EntryHealthBarrierAt, now, actual.Traffic.SampledAt)
+	if actual.EntryHealth != nil {
+		advanceEntryHealthBarrier(&n.EntryHealthBarrierAt, actual.EntryHealth.SampledAt)
 	}
 	n.PublicationSuspended = true
 	next := s.copy()
