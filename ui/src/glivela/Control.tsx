@@ -20,6 +20,8 @@ import { PanelShell, type PanelPage } from "./PanelShell";
 import { NodeWorkspace } from "./NodeWorkspace";
 import { AccountWorkspace } from "./AccountWorkspace";
 import { RouteCanvas } from "./RouteCanvas";
+import { CorridorQuickAdd } from "./CorridorQuickAdd";
+import { canUseCorridorQuickAdd } from "./corridor-quick-add-model";
 import type { RouteCanvasPreset } from "./route-canvas-model";
 import { RelayPoolWorkspace, type RouteWorkspaceView } from "./RelayPoolWorkspace";
 import { relayHostAddressesByNode, type RelayAddressAgent } from "./relay-pool-model";
@@ -438,19 +440,23 @@ export function GlivelaControl({
     [inventory, agents, sites, quality.records, siteOnlyRegions],
   );
   const [dialog, setDialog] = useState<"account" | "route" | "availability" | null>(null);
-  const [routeDialogMode, setRouteDialogMode] = useState<"canvas" | "classic">("canvas");
+  const [routeDialogMode, setRouteDialogMode] = useState<"quick-add" | "canvas" | "classic">("canvas");
   const [routeCanvasPreset, setRouteCanvasPreset] = useState<RouteCanvasPreset | null>(null);
   const [routeDialogSeq, setRouteDialogSeq] = useState(0);
   const [routeCanvasLocked, setRouteCanvasLocked] = useState(false);
   const [pauseNode, setPauseNode] = useState("");
   const [createdAccountId, setCreatedAccountId] = useState("");
 
-  const openRouteCanvas = useCallback((preset?: RouteCanvasPreset) => {
-    setRouteCanvasPreset(preset ?? null);
-    setRouteDialogMode("canvas");
-    setRouteDialogSeq((seq) => seq + 1);
-    setDialog("route");
-  }, []);
+  const openRouteCanvas = useCallback(
+    (preset?: RouteCanvasPreset) => {
+      setRouteCanvasPreset(preset ?? null);
+      const useQuickAdd = Boolean(inventory && canUseCorridorQuickAdd(preset, inventory));
+      setRouteDialogMode(useQuickAdd ? "quick-add" : "canvas");
+      setRouteDialogSeq((seq) => seq + 1);
+      setDialog("route");
+    },
+    [inventory],
+  );
 
   const closeDialog = useCallback(() => {
     setDialog(null);
@@ -886,7 +892,13 @@ export function GlivelaControl({
               }}
             >
               <SheetContent
-                className={`gl-panel-sheet overflow-y-auto${dialog === "route" && routeDialogMode === "canvas" ? " gl-route-canvas-sheet" : ""}`}
+                className={`gl-panel-sheet overflow-y-auto${
+                  dialog === "route" && routeDialogMode === "canvas"
+                    ? " gl-route-canvas-sheet"
+                    : dialog === "route" && routeDialogMode === "quick-add"
+                      ? " gl-corridor-quick-add-sheet"
+                      : ""
+                }`}
                 data-standalone={standalone || undefined}
               >
                 <SheetHeader>
@@ -894,18 +906,24 @@ export function GlivelaControl({
                     {dialog === "account"
                       ? "新增账户"
                       : dialog === "route"
-                        ? routeDialogMode === "canvas"
-                          ? "新建线路画布"
-                          : "新增线路（经典表单）"
+                        ? routeDialogMode === "quick-add" && routeCanvasPreset
+                          ? routeCanvasPreset.contextTitle
+                          : routeDialogMode === "canvas"
+                            ? "新建线路画布"
+                            : "新增线路（经典表单）"
                         : "临时停用与恢复验证"}
                   </SheetTitle>
                   <SheetDescription>
                     {dialog === "account"
                       ? "选择此账户可使用的入口。"
                       : dialog === "route"
-                        ? routeDialogMode === "canvas"
-                          ? "请核对入口组、转发方式与固定出口，确认后顺序保存。"
-                          : "只选择已登记并授权的传输关系。"
+                        ? routeDialogMode === "quick-add" && routeCanvasPreset
+                          ? routeCanvasPreset.corridorKind === "pool"
+                            ? "选择要加入的入口节点，复用当前中转池一键补齐目标出口线路。"
+                            : "选择要加入的入口节点，确认后建立直连线路。"
+                          : routeDialogMode === "canvas"
+                            ? "请核对入口组、转发方式与固定出口，确认后顺序保存。"
+                            : "只选择已登记并授权的传输关系。"
                         : "保留配置、身份、授权和账本。"}
                   </SheetDescription>
                 </SheetHeader>
@@ -913,7 +931,45 @@ export function GlivelaControl({
                   {dialog === "account" ? (
                     <CreateAccount inventory={inventory} names={names} regions={regions} disabled={disabled} save={saveDialog} />
                   ) : dialog === "route" ? (
-                    routeDialogMode === "canvas" ? (
+                    routeDialogMode === "quick-add" && routeCanvasPreset ? (
+                      <CorridorQuickAdd
+                        key={`qa-${routeDialogSeq}`}
+                        inventory={inventory}
+                        names={names}
+                        regions={regions}
+                        now={latency.now}
+                        busy={busy}
+                        preset={routeCanvasPreset}
+                        onLockChange={setRouteCanvasLocked}
+                        executeBatch={runManagedBatch}
+                        onRefreshInventory={() => refresh()}
+                        onDeliveryRecorded={(delivery) => {
+                          recordDelivery(delivery);
+                        }}
+                        onViewSavedRoute={(routeId, delivery) => {
+                          const saved = recordDelivery(delivery);
+                          const item = saved.routes.find((r) => r.routeId === routeId);
+                          closeDialog();
+                          focusSavedRoute(routeId, item ? deliveredRouteDisplayLabel(item, names, regions) : undefined, saved.accountId);
+                        }}
+                        onViewAccountSubscription={(accountId, delivery) => {
+                          const saved = recordDelivery(delivery);
+                          closeDialog();
+                          focusAccountSubscription(
+                            accountId,
+                            saved.routes.map((r) => r.routeId),
+                          );
+                        }}
+                        onSwitchToFullCanvas={() => {
+                          setRouteDialogMode("canvas");
+                          setRouteDialogSeq((seq) => seq + 1);
+                        }}
+                        onClose={() => {
+                          closeDialog();
+                          setPage("routes");
+                        }}
+                      />
+                    ) : routeDialogMode === "canvas" ? (
                       <RouteCanvas
                         key={routeDialogSeq}
                         inventory={inventory}
