@@ -335,7 +335,7 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(container.textContent).toContain("新增中转池");
   });
 
-  it("guides novice empty states with a single primary next step (no accounts -> accounts; accounts without routes -> create route) without pushing ops actions", async () => {
+  it("guides first use and opens the two-hop form directly from the empty overview", async () => {
     let server = unifiedInventory({ accounts: [], routes: [], relayPools: [] });
     vi.stubGlobal(
       "fetch",
@@ -358,21 +358,58 @@ describe("Unified Routes Workspace (#250)", () => {
     await flush();
 
     // Zero accounts: single primary button「前往账户与订阅」, no ops buttons in empty state
-    const emptyActions = container.querySelector(".gl-overview-empty-actions")!;
+    const emptyActions = container.querySelector(".gl-overview-first-setup .gl-overview-card-actions")!;
     const emptyButtons = [...emptyActions.querySelectorAll("button")].map((b) => b.textContent?.trim());
     expect(emptyButtons).toEqual(["前往账户与订阅"]);
 
-    // Accounts present, zero routes & zero pools: single primary button「新增线路」
+    // Accounts and authorized peers are present, without any existing forwarding routes.
     server = unifiedInventory({ routes: [], relayPools: [] });
     await act(async () => {
       activeRoot?.render(<GlivelaControl key="with-accounts" standalone initialPage="routes" />);
     });
     await flush();
 
-    const withAccButtons = [
-      ...container.querySelector(".gl-overview-empty-actions")!.querySelectorAll("button"),
-    ].map((b) => b.textContent?.trim());
-    expect(withAccButtons).toEqual(["新增线路"]);
+    const actions = container.querySelector(".gl-overview-first-setup .gl-overview-card-actions")!;
+    await act(async () => findButtonByText(actions, "新增双跳线路").click());
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain("新增线路（经典表单）");
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain("双跳代理");
+  });
+
+  it("takes the first account from a ready entry to subscription access without reading the link", async () => {
+    const configured = unifiedInventory({ routes: [], relayPools: [] });
+    let server = { ...configured, accounts: [] as Inventory["accounts"] };
+    let linkReads = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const op = String(url).split("/v1/admin/")[1];
+      if (op === "business") return jsonRes(structuredClone(server));
+      if (op === "accounts") {
+        const { id, name } = JSON.parse(String(init?.body));
+        const fixture = configured.accounts[0];
+        server = { ...server, accounts: [{ ...fixture, account: { ...fixture.account, id, displayName: name } }] };
+        return jsonRes({ subscriptionToken: "synthetic-first-account-token" });
+      }
+      if (op === "account-subscription") linkReads++;
+      if (op === "subscription-order") return jsonRes({ revision: "0", inventory: "empty", available: false, items: [] });
+      if (op === "route-latencies") return jsonRes({ latencies: [] });
+      if (op === "network-optimization") return jsonRes({ nodes: [] });
+      if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+      return jsonRes({ ok: true });
+    }));
+
+    const container = mount(<GlivelaControl standalone initialPage="nodes" />);
+    await flush();
+    await act(async () => findButtonByText(container, "创建首个账户").click());
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => setInputValue(dialog.querySelector('input[placeholder="例如：家庭主账户"]')!, "首次体验"));
+    await act(async () => dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await act(async () => findButtonByText(dialog, "创建账户").click());
+    await flush();
+
+    const subscription = container.querySelector<HTMLElement>('[aria-label="订阅访问"]')!;
+    expect(document.activeElement).toBe(subscription.querySelector("h3"));
+    expect(findButtonByText(subscription, "查看订阅链接")).toBeTruthy();
+    expect(container.textContent).not.toContain("synthetic-first-account-token");
+    expect(linkReads).toBe(0);
   });
 
   it("preserves list search, filter, and selected detail across view switches, aborts link-speeds when leaving list, and suppresses hidden inspector overlay", async () => {

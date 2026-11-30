@@ -82,7 +82,9 @@ export function RelayPoolWorkspace({
   onFocusRouteResolved,
   onRefreshInventory,
   onOpenAccountSubscription,
+  onOpenNodes,
   onCreateRoute,
+  onCreateTwoHop,
   onCreateAccount,
 }: {
   inventory: Inventory;
@@ -108,7 +110,9 @@ export function RelayPoolWorkspace({
   onFocusRouteResolved?: (seq: number) => void;
   onRefreshInventory?: () => void;
   onOpenAccountSubscription?: (accountId: string, routeIds?: string[]) => void;
+  onOpenNodes?: () => void;
   onCreateRoute?: (preset?: RouteCanvasPreset) => void;
+  onCreateTwoHop?: () => void;
   onCreateAccount?: () => void;
 }) {
   const manage = useControlRequest();
@@ -530,7 +534,10 @@ export function RelayPoolWorkspace({
           onOpenList={openList}
           onOpenTopology={openTopology}
           onOpenManage={openManage}
+          onOpenNodes={onOpenNodes}
+          onOpenAccountSubscription={onOpenAccountSubscription}
           onCreateRoute={onCreateRoute ? () => onCreateRoute() : undefined}
+          onCreateTwoHop={onCreateTwoHop}
           onCreateAccount={onCreateAccount}
         />
       ) : null}
@@ -551,6 +558,8 @@ export function RelayPoolWorkspace({
             onFocusRouteResolved={onFocusRouteResolved}
             onRefreshInventory={onRefreshInventory}
             onOpenAccountSubscription={onOpenAccountSubscription}
+            onOpenNodes={onOpenNodes}
+            onOpenManagePools={() => openManage("pools")}
             onCreateRoute={onCreateRoute ? () => onCreateRoute() : undefined}
             onCreateAccount={onCreateAccount}
           />

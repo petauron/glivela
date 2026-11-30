@@ -177,7 +177,7 @@ export function SubscriptionOrderEditor({
       ) : null}
       {staleDueToDraft ? (
         <p role="status" className="gl-inline-error">
-          账户配置或线路已更新，已保留你正在编辑的排序草稿；请先保存顺序，或点击「重新读取并放弃更改」查看最新可发布节点。
+          已保留排序草稿；可发布清单尚未重新读取，请先保存顺序，或点击「重新读取并放弃更改」查看最新结果。
         </p>
       ) : null}
       {loading ? (

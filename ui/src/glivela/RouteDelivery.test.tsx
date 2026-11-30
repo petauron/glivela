@@ -6,9 +6,12 @@ import type { Inventory, Route } from "./control-types";
 import { GlivelaControl } from "./Control";
 import { RouteCanvas } from "./RouteCanvas";
 import { RouteWorkspace } from "./RouteWorkspace";
+import { SubscriptionAccess } from "./SubscriptionAccess";
 import { SubscriptionOrderEditor } from "./SubscriptionOrder";
 import {
   accountDisplayLabel,
+  accountOptionLabel,
+  diagnoseEmptySubscription,
   evaluateLiveRouteStage,
   evaluateTrackedRoutesInSubscription,
   findPublishedRouteItem,
@@ -891,5 +894,318 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
     });
     await flushMicrotasks();
     expect(container.textContent).not.toContain("stale-after-write");
+  });
+});
+
+describe("SubscriptionAccess client-first selector and Shadowrocket two-button copy", () => {
+  it("keeps issued URL intact by default and maps Shadowrocket node subscription and native config copy actions strictly with distinct feedback", async () => {
+    const clipboardSpy = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: clipboardSpy },
+    });
+    const issued = "https://sub.example.invalid/sub/synthetic-token-1";
+    const container = mount(<SubscriptionAccess token={issued} />);
+
+    // Default auto mode preserves original URL and negotiation
+    await act(async () => findButtonByText(container, "复制链接").click());
+    await flushMicrotasks();
+    expect(clipboardSpy).toHaveBeenLastCalledWith(issued);
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("订阅链接");
+
+    // Switch to Shadowrocket full config -> exposes two distinct copy buttons for nodes vs native config
+    const presetSelect = container.querySelector<HTMLSelectElement>('select[aria-label="客户端与导入方式"]')!;
+    expect(presetSelect).not.toBeNull();
+    await act(async () => {
+      changeSelect(presetSelect, "shadowrocket-aethersailor");
+    });
+
+    const nodesInput = container.querySelector<HTMLInputElement>('input[aria-label="配套节点订阅"]')!;
+    const configInput = container.querySelector<HTMLInputElement>('input[aria-label="原生配置链接"]')!;
+    expect(nodesInput.value).toBe(`${issued}?format=shadowrocket&profile=nodes`);
+    expect(configInput.value).toBe(`${issued}?format=shadowrocket&profile=aethersailor`);
+
+    await act(async () => findButtonByText(container, "复制节点订阅链接").click());
+    await flushMicrotasks();
+    expect(clipboardSpy).toHaveBeenLastCalledWith(`${issued}?format=shadowrocket&profile=nodes`);
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("节点订阅链接");
+
+    await act(async () => findButtonByText(container, "复制原生配置链接").click());
+    await flushMicrotasks();
+    expect(clipboardSpy).toHaveBeenLastCalledWith(`${issued}?format=shadowrocket&profile=aethersailor`);
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("原生配置链接");
+
+    // Compatibility details (ML-KEM / rules) are folded AFTER the two copy steps for mobile first-use
+    const compatDetails = container.querySelector<HTMLDetailsElement>("details.gl-context-details");
+    expect(compatDetails).not.toBeNull();
+    expect(compatDetails?.open).toBe(false);
+    expect(Boolean(configInput && compatDetails && configInput.compareDocumentPosition(compatDetails) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    // Same-name same-revision accounts stay distinct via accountOptionLabel
+    const sameRev = buildDeliveryInventory({
+      accounts: buildDeliveryInventory().accounts.map((item) => ({
+        ...item,
+        account: { ...item.account, desiredRevision: "10" },
+      })),
+    });
+    expect(accountOptionLabel(sameRev.accounts, sameRev.accounts[0])).toBe("研发账户（acct-1）");
+    expect(accountOptionLabel(sameRev.accounts, sameRev.accounts[1])).toBe("研发账户（acct-2）");
+  });
+});
+
+describe("first-use sync, empty-subscription diagnosis, no-account gate, and disconnect troubleshooting", () => {
+  it("diagnoses factual empty-subscription causes and reports indeterminable honestly without guessing", () => {
+    const now = Date.parse("2026-11-30T10:00:00Z");
+    const base = buildDeliveryInventory();
+    const names = new Map(base.nodes.map((n) => [n.id, n.name]));
+
+    // 1. Disabled + expired + quota exhausted
+    const constrainedAcct = {
+      ...base.accounts[0],
+      account: {
+        ...base.accounts[0].account,
+        plan: {
+          totalBytes: "1073741824",
+          expiryTime: String(now - 60_000),
+          resetDays: 0,
+          enabled: false,
+        },
+      },
+      usage: [{ entryId: "entry-a", observed: "2147483648", baseline: "0" }],
+    };
+    const diag1 = diagnoseEmptySubscription({ inventory: base, account: constrainedAcct, now, names });
+    expect(diag1.determined).toBe(true);
+    expect(diag1.items.map((i) => i.cause).join(" ")).toContain("停用");
+    expect(diag1.items.map((i) => i.cause).join(" ")).toContain("到期时间");
+    expect(diag1.items.map((i) => i.cause).join(" ")).toContain("上限");
+
+    // 2. An unverified route with HideNative is a hint, since publication does not require runtime verification.
+    const hiddenInv = buildDeliveryInventory({
+      accounts: [{ ...base.accounts[1], entryIds: ["entry-a"] }],
+      routes: [
+        {
+          id: "rt-hide-pending",
+          accountId: "acct-2",
+          entryId: "entry-a",
+          egressId: "landing-a",
+          port: 24000,
+          enabled: true,
+          hideNative: true,
+          state: "reconciling",
+        },
+      ],
+    });
+    const diag2 = diagnoseEmptySubscription({ inventory: hiddenInv, account: hiddenInv.accounts[0], now, names });
+    expect(diag2.determined).toBe(false);
+    expect(diag2.items.some((item) => item.cause.includes("隐藏单跳 VLESS"))).toBe(true);
+
+    // 3. Partial entry not-ready -> cannot explain why entire subscription is empty; determined stays false with non-conclusive hint
+    const partialEntryInv = buildDeliveryInventory({
+      runtimes: base.runtimes.map((rt) => (rt.id === "entry-b" ? { ...rt, runtimeReady: false } : rt)),
+    });
+    const diagPartial = diagnoseEmptySubscription({ inventory: partialEntryInv, account: partialEntryInv.accounts[0], now, names });
+    expect(diagPartial.determined).toBe(false);
+    expect(diagPartial.items[0]?.cause).toContain("无法直接判断");
+    expect(diagPartial.items.some((i) => i.cause.includes("入口状态待查") && i.cause.includes("不足以说明整个订阅为何为空"))).toBe(true);
+
+    const noReceipts = buildDeliveryInventory({
+      runtimes: base.runtimes.map((rt) => ({ ...rt, runtimeReady: false })),
+    });
+    const diagNoReceipts = diagnoseEmptySubscription({ inventory: noReceipts, account: base.accounts[0], now, names });
+    expect(diagNoReceipts.determined).toBe(false);
+    expect(diagNoReceipts.items.some((item) => item.cause.includes("未就绪"))).toBe(true);
+
+    // 4. All known fields healthy -> honestly reports indeterminable instead of guessing
+    const diagUnknown = diagnoseEmptySubscription({ inventory: base, account: base.accounts[0], now, names });
+    expect(diagUnknown.determined).toBe(false);
+    expect(diagUnknown.items[0]?.cause).toContain("无法直接判断");
+  });
+
+  it("syncs both business routes and subscription-order in one click and preserves dirty manual sort drafts on header refresh", async () => {
+    const server = buildDeliveryInventory({
+      accounts: [buildDeliveryInventory().accounts[0]],
+      routes: [
+        {
+          id: "route-waiting-sync",
+          accountId: "acct-1",
+          entryId: "entry-a",
+          egressId: "landing-a",
+          port: 24000,
+          enabled: true,
+          hideNative: false,
+          state: "reconciling",
+        },
+      ],
+    });
+    let businessReads = 0;
+    let subOrderCalls = 0;
+    let verifiedOnServer = false;
+    let synced = false;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const op = String(url).split("/v1/admin/")[1];
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (op === "business") {
+          businessReads += 1;
+          const snap = structuredClone(server);
+          if (verifiedOnServer) {
+            snap.routes[0].state = "verified";
+            snap.accounts[0].account.desiredRevision = "11";
+            synced = true;
+          }
+          return jsonRes(snap);
+        }
+        if (op === "subscription-order") {
+          subOrderCalls += 1;
+          const items = synced
+            ? [
+                { id: "native/vless/entry-a", name: "入口 A 直连", kind: "native", protocol: "vless" },
+                { id: "route/route-waiting-sync", name: "入口 A → 出口东京", kind: "route", protocol: "vless" },
+              ]
+            : [];
+          return jsonRes({
+            revision: server.accounts[0].account.desiredRevision,
+            inventory: items.map((i) => i.id).join(","),
+            available: items.length > 0,
+            items,
+          });
+        }
+        if (op === "route-latencies") return jsonRes({ latencies: [] });
+        if (op === "link-speeds") {
+          if (typeof body.afterRevision === "string" && body.afterRevision.length > 0) return waitForAbort(init?.signal);
+          return jsonRes({ revision: "1", channels: [], tests: [] });
+        }
+        if (op === "network-optimization") return jsonRes({ nodes: [] });
+        if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const container = mount(<GlivelaControl standalone initialPage="accounts" />);
+    await flushMicrotasks();
+
+    // Empty subscription triggers sync button; one click refreshes BOTH business and subscription-order
+    verifiedOnServer = true;
+    const bizBefore = businessReads;
+    const orderBefore = subOrderCalls;
+    await act(async () => findButtonByText(container, "同步线路状态并重新读取订阅清单").click());
+    await flushMicrotasks();
+    expect(businessReads).toBe(bizBefore + 1);
+    expect(subOrderCalls).toBe(orderBefore + 1);
+    expect(container.textContent).toContain("本账户订阅当前有 2 个可发布节点");
+
+    // Edit manual sort order -> dirty draft -> clicking top-right 刷新状态 refreshes business WITHOUT overwriting sort draft
+    const moveDown = container.querySelector<HTMLButtonElement>('button[aria-label="下移 入口 A 直连"]')!;
+    await act(async () => moveDown.click());
+    const bizBeforeHeader = businessReads;
+    const orderBeforeHeader = subOrderCalls;
+    const headerRefresh = container.querySelector<HTMLButtonElement>('.gl-page-header button[aria-label="刷新状态"]')!;
+    await act(async () => headerRefresh.click());
+    await flushMicrotasks();
+    expect(businessReads).toBe(bizBeforeHeader + 1);
+    expect(subOrderCalls).toBe(orderBeforeHeader);
+    expect(container.textContent).toContain("已保留排序草稿");
+    expect(container.textContent).not.toContain("账户配置或线路已更新");
+    expect(container.textContent).not.toContain("配置已变化");
+  });
+
+  it("guides zero-account Routes header to account creation, guards dirty classic form switches, and links Diagnostics directly to RouteWorkspace probes and scoped impact hints", async () => {
+    const emptyAcctServer = buildDeliveryInventory({ accounts: [], routes: [], relayPools: [] });
+    let activeServer: Inventory = emptyAcctServer;
+    let forceProbeCalls = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const op = String(url).split("/v1/admin/")[1];
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (op === "business") return jsonRes(structuredClone(activeServer));
+        if (op === "route-latencies") {
+          if (body.force === true) forceProbeCalls += 1;
+          return jsonRes({
+            latencies: [
+              {
+                entryId: "entry-a",
+                landingId: "landing-a",
+                port: 24000,
+                state: "unreachable",
+                samples: 0,
+                checkedAt: new Date().toISOString(),
+              },
+            ],
+          });
+        }
+        if (op === "link-speeds") {
+          if (typeof body.afterRevision === "string" && body.afterRevision.length > 0) return waitForAbort(init?.signal);
+          return jsonRes({ revision: "1", channels: [], tests: [] });
+        }
+        if (op === "network-optimization") return jsonRes({ nodes: [] });
+        if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const unmountCurrent = () => {
+      if (activeRoot) {
+        act(() => activeRoot?.unmount());
+        activeRoot = null;
+      }
+      document.body.replaceChildren();
+    };
+
+    // 1. Zero accounts -> Routes primary header action directs straight to account creation instead of dead-end canvas
+    const container1 = mount(<GlivelaControl standalone initialPage="routes" />);
+    await flushMicrotasks(6);
+    const headerAction = container1.querySelector<HTMLButtonElement>(".gl-page-actions button")!;
+    expect(headerAction.textContent).toContain("先新增账户");
+    await act(async () => headerAction.click());
+    await flushMicrotasks(6);
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain("新增账户");
+    unmountCurrent();
+
+    // 2. Classic form dirty draft guard
+    activeServer = buildDeliveryInventory({ accounts: [buildDeliveryInventory().accounts[0]], routes: [buildDeliveryInventory().routes[0]] });
+    const container2 = mount(<GlivelaControl key="diag" standalone initialPage="routes" />);
+    await flushMicrotasks(6);
+    await act(async () => findButtonByText(container2.querySelector(".gl-page-actions")!, "新增线路").click());
+    await act(async () => findButtonByText(document.body, "单条常规转发（简单表单）").click());
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => {
+      changeSelect(dialog.querySelector<HTMLSelectElement>('select[aria-label="入口"]')!, "entry-a");
+    });
+    await flushMicrotasks();
+    await act(async () => findButtonByText(dialog, "返回引导式画布").click());
+    expect(dialog.textContent).toContain("返回画布将放弃当前经典表单草稿");
+    await act(async () => findButtonByText(dialog, "放弃草稿并返回画布").click());
+    expect(dialog.textContent).toContain("新建入口组");
+    unmountCurrent();
+
+    // 3. Diagnostics -> locates unreachable route into RouteWorkspace inspector with known cause, probe button & scoped impact hints
+    const container3 = mount(<GlivelaControl key="diag-page" standalone initialPage="diagnostics" />);
+    await flushMicrotasks(8);
+    const diagSection = container3.querySelector<HTMLElement>('section[aria-label="断线排查与线路定位"]')!;
+    expect(diagSection).not.toBeNull();
+    expect(diagSection.textContent).toContain("TCP 探活连续不可达");
+    await act(async () => findButtonByText(diagSection, "定位线路详情").click());
+    await flushMicrotasks(6);
+
+    const inspector = container3.querySelector<HTMLElement>('aside[aria-label="线路详情"]')!;
+    expect(inspector?.dataset.routeId).toBe("route-existing-1");
+    expect(inspector.textContent).toContain("当前已知原因");
+    expect(inspector.textContent).toContain("最近 3 次 TCP 探活均不可达");
+    expect(inspector.textContent).toContain("仅影响账户「研发账户」订阅中入口「入口 A」");
+    expect(inspector.textContent).toContain("仅停用账户「研发账户」的这条转发线路");
+
+    // Top diagnostic card locates probe section without forcing a global probe; explicit global TCP probe lives once in TCP section
+    const beforeForce = forceProbeCalls;
+    await act(async () => findButtonByText(inspector, "查看探活记录").click());
+    await flushMicrotasks();
+    expect(forceProbeCalls).toBe(beforeForce);
+
+    await act(async () => findButtonByText(inspector, "触发全量 TCP 探活").click());
+    await flushMicrotasks(6);
+    expect(forceProbeCalls).toBe(beforeForce + 1);
   });
 });

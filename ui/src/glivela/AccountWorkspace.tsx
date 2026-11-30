@@ -10,6 +10,7 @@ import type { Inventory } from "./control-types";
 import {
   accountDisplayLabel,
   deliveredRouteDisplayLabel,
+  diagnoseEmptySubscription,
   evaluateTrackedRoutesInSubscription,
   type DeliveredRouteRef,
   type RecentRouteDelivery,
@@ -31,7 +32,10 @@ export function AccountWorkspace({
   names,
   regions,
   now,
+  syncSeq = 0,
   onRefreshInventory,
+  onOpenNodes,
+  onOpenRoutes,
   onViewRoute,
   onCreate,
 }: {
@@ -52,7 +56,10 @@ export function AccountWorkspace({
   names?: Map<string, string>;
   regions?: Map<string, string>;
   now?: number;
-  onRefreshInventory?: () => void;
+  syncSeq?: number;
+  onRefreshInventory?: () => void | Promise<boolean>;
+  onOpenNodes?: () => void;
+  onOpenRoutes?: () => void;
   onViewRoute?: (routeId: string, accountId?: string) => void;
   onCreate: () => void;
 }) {
@@ -66,6 +73,7 @@ export function AccountWorkspace({
   const [pendingSubscriptionFocusSeq, setPendingSubscriptionFocusSeq] = useState(0);
   const [orderDirty, setOrderDirty] = useState(false);
   const [orderStatus, setOrderStatus] = useState<SubscriptionOrderStatus>();
+  const [syncingAll, setSyncingAll] = useState(false);
   const lastHandledFocusSeq = useRef(0);
   const subscriptionSectionRef = useRef<HTMLElement | null>(null);
   const subscriptionHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -260,9 +268,42 @@ export function AccountWorkspace({
     Boolean(currentOrderMatchesAccount.staleDueToDraft) ||
     accountPublishableCount === 0 ||
     anyTrackedUnpublished;
+  const activeEndpoints = useMemo(
+    () => inventory.endpoints.filter((endpoint) => !endpoint.retired),
+    [inventory.endpoints],
+  );
+  const emptySubDiagnosis = useMemo(
+    () =>
+      current &&
+      currentOrderMatchesAccount?.phase === "loaded" &&
+      !currentOrderMatchesAccount.staleDueToDraft &&
+      accountPublishableCount === 0
+        ? diagnoseEmptySubscription({
+            inventory,
+            account: current,
+            now: now ?? Date.now(),
+            names: resolvedNames,
+          })
+        : null,
+    [accountPublishableCount, current, currentOrderMatchesAccount, inventory, now, resolvedNames],
+  );
   const orderRefreshToken = current
-    ? `${current.account.desiredRevision}|${recentDelivery?.accountId === current.account.id ? recentDelivery.seq : 0}|${focusAccountRequest?.accountId === current.account.id ? focusAccountRequest.seq : 0}`
+    ? `${current.account.desiredRevision}|${recentDelivery?.accountId === current.account.id ? recentDelivery.seq : 0}|${focusAccountRequest?.accountId === current.account.id ? focusAccountRequest.seq : 0}|${syncSeq}`
     : "";
+
+  const syncRoutesAndSubscription = async () => {
+    if (syncingAll) return;
+    setSyncingAll(true);
+    try {
+      if (onRefreshInventory) {
+        await onRefreshInventory();
+      } else if (!orderDirty) {
+        currentOrderMatchesAccount?.reload?.();
+      }
+    } finally {
+      setSyncingAll(false);
+    }
+  };
 
   return (
     <div className="gl-split">
@@ -272,7 +313,7 @@ export function AccountWorkspace({
             <span>目标账户（{missingFocusAccountId}）暂未出现在当前本地清单中，请点击刷新状态后查看。</span>
             <div className="gl-delivery-missing-actions">
               {onRefreshInventory ? (
-                <Button type="button" variant="outline" disabled={disabled} onClick={onRefreshInventory}>
+                <Button type="button" variant="outline" disabled={disabled} onClick={() => void onRefreshInventory()}>
                   <RefreshCw />
                   刷新状态
                 </Button>
@@ -331,7 +372,7 @@ export function AccountWorkspace({
                         <div
                           className="gl-usage-track"
                           role="progressbar"
-                          aria-label={`${item.account.displayName} 周期用量`}
+                          aria-label={`${displayLabel} 周期用量`}
                           aria-valuenow={percentage}
                           aria-valuemin={0}
                           aria-valuemax={100}
@@ -364,10 +405,28 @@ export function AccountWorkspace({
             <div className="gl-empty">
               <UserRound />
               <h3>还没有账户</h3>
-              <p>创建账户后，即可分配入口并查看订阅。</p>
-              <Button onClick={onCreate} disabled={disabled}>
-                新增账户
-              </Button>
+              {activeEndpoints.length === 0 ? (
+                <>
+                  <p>创建账户时必须勾选至少 1 个活跃入口节点（当前暂无可用活跃入口）。请先在「节点」页确认入口已登记、启用并上报，再回来新增账户。</p>
+                  <div className="gl-overview-empty-actions">
+                    {onOpenNodes ? (
+                      <Button type="button" onClick={onOpenNodes}>
+                        前往节点页检查
+                      </Button>
+                    ) : null}
+                    <Button variant="outline" onClick={onCreate} disabled={disabled}>
+                      新增账户
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p>创建账户时需先勾选至少 1 个活跃入口（会授权单跳代理），创建后即可配置转发线路并查看订阅。</p>
+                  <Button onClick={onCreate} disabled={disabled}>
+                    新增账户
+                  </Button>
+                </>
+              )}
             </div>
           ) : null}
         </div>
@@ -467,7 +526,7 @@ export function AccountWorkspace({
                 </p>
               ) : currentOrderMatchesAccount.staleDueToDraft ? (
                 <p className="gl-context-copy">
-                  当前保留你的排序草稿，下方「订阅排序」仅显示上次读取结果；保存顺序或点击「重新读取并放弃更改」后可确认最新可发布状态。
+                  已保留排序草稿；清单尚未重新读取，下方「订阅排序」仍显示上次读取结果，保存顺序或点击「重新读取并放弃更改」后可确认最新可发布状态。
                 </p>
               ) : accountPublishableCount > 0 ? (
                 <p className="gl-context-copy">
@@ -475,9 +534,36 @@ export function AccountWorkspace({
                   {anyTrackedUnpublished ? "（请在下方逐条核对本次线路）" : ""}。
                 </p>
               ) : (
-                <p className="gl-context-copy">
-                  本账户当前<strong>无可发布订阅节点</strong>（可能账户停用、配额受限或节点尚未就绪）。
-                </p>
+                <div className="gl-sub-empty-diagnosis">
+                  <p className="gl-context-copy">
+                    本账户当前<strong>无可发布订阅节点</strong>
+                    {emptySubDiagnosis?.determined ? "（根据当前已知状态）：" : "："}
+                  </p>
+                  {emptySubDiagnosis ? (
+                    <ul className="gl-sub-diagnosis-list">
+                      {emptySubDiagnosis.items.map((item) => (
+                        <li key={item.cause}>
+                          <span>{item.cause}</span>{" "}
+                          <span className="gl-secondary">{item.nextStep}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {emptySubDiagnosis ? (
+                    <div className="gl-overview-actions">
+                      {emptySubDiagnosis.items.some((item) => item.target === "nodes") && onOpenNodes ? (
+                        <Button type="button" variant="outline" onClick={onOpenNodes}>
+                          前往节点页检查
+                        </Button>
+                      ) : null}
+                      {emptySubDiagnosis.items.some((item) => item.target === "routes") && onOpenRoutes ? (
+                        <Button type="button" variant="outline" onClick={onOpenRoutes}>
+                          前往线路页核对
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
               )}
 
               {trackedPublishChecks.length > 0 ? (
@@ -526,7 +612,7 @@ export function AccountWorkspace({
                 orderDirty ? (
                   !currentOrderMatchesAccount.staleDueToDraft ? (
                     <p className="gl-context-copy">
-                      当前有未保存的排序草稿；如需重新读取最新可发布清单，请先在下方「订阅排序」保存顺序，或显式点击「重新读取并放弃更改」。
+                      当前有未保存的排序草稿；如需同步最新线路状态并重新读取可发布清单，请先在下方「订阅排序」保存顺序，或显式点击「重新读取并放弃更改」。
                     </p>
                   ) : null
                 ) : (
@@ -534,11 +620,11 @@ export function AccountWorkspace({
                     <Button
                       type="button"
                       variant="outline"
-                      disabled={disabled || currentOrderMatchesAccount.phase === "loading"}
-                      onClick={() => currentOrderMatchesAccount.reload?.()}
+                      disabled={disabled || syncingAll || currentOrderMatchesAccount.phase === "loading"}
+                      onClick={() => void syncRoutesAndSubscription()}
                     >
-                      <RefreshCw />
-                      重新读取订阅清单
+                      <RefreshCw className={syncingAll ? "gl-spinning" : ""} />
+                      同步线路状态并重新读取订阅清单
                     </Button>
                   </div>
                 )
@@ -574,8 +660,11 @@ export function AccountWorkspace({
           <section className="gl-account-editor">
             <label className="gl-readonly-field">
               账户名称
-              <Input readOnly value={current.account.displayName} title="当前接口不提供账户改名" />
+              <Input readOnly value={current.account.displayName} title="当前接口不支持在线修改账户名称" />
             </label>
+            <p className="gl-context-copy gl-account-rename-note">
+              当前暂不支持在线修改账户名称（标识：<code>{current.account.id}</code>）。新建账户属于独立身份，会生成新的订阅链接与独立用量账本，不会迁移原账户链接、额度计数或历史记录。
+            </p>
             <PlanEditor
               key={`${current.account.id}/${current.account.desiredRevision}`}
               initial={current.account.plan}

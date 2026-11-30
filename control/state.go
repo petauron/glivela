@@ -227,6 +227,10 @@ func (s *Store) Put(node Node) error {
 func (s *Store) put(node Node, previousVerifierCertificate string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.putLocked(node, previousVerifierCertificate)
+}
+
+func (s *Store) putLocked(node Node, previousVerifierCertificate string) error {
 	if s.business != nil {
 		for _, entry := range s.business.material.PrunedEntries {
 			if entry.CertificateID == node.CertificateID {

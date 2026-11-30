@@ -61,7 +61,13 @@ it("mounts the managed panel, accepts host updates and opens no host business st
     await act(async () => { (element.querySelector(".gl-route-name") as HTMLButtonElement).click(); });
     expect(element.querySelector('[aria-label="Landing Example线路测速"]')?.textContent).toContain("Landing Example");
     expect(element.querySelector(".gl-routes")?.textContent).not.toContain("Glivela");
-    expect(element.querySelector("a")).toBeNull();
+    expect(element.querySelector('a:not([data-non-owned-state] a)')).toBeNull();
+    const setupDocs = [...element.querySelectorAll<HTMLAnchorElement>("[data-non-owned-state] a")];
+    expect(setupDocs.map((link) => link.href)).toEqual([
+      "https://github.com/petauron/glivela/blob/main/docs/fresh-install.md",
+      "https://github.com/petauron/glivela/blob/main/tools/legacy-export/README.md",
+    ]);
+    expect(setupDocs.every((link) => link.target === "_blank" && link.rel === "noreferrer")).toBe(true);
     expect(request).toHaveBeenCalledWith("/api/v1/applications/controller-example/panel/v1/admin/business", expect.objectContaining({ method: "POST", credentials: "same-origin" }));
 
   } finally { if (handle) await act(async () => handle!.unmount()); }

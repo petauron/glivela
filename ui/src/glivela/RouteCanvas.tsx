@@ -28,8 +28,13 @@ import { SelectControl } from "@/components/SelectControl";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import type { Inventory, RelayPoolMember } from "./control-types";
 import { NodeLabel } from "./NodeLabel";
-import { formatNodeWithFlag, nodeRegionSearchText } from "./control-format";
-import type { DeliveredRouteRef, RecentRouteDelivery } from "./route-delivery";
+import { describeNonOwnedState, formatNodeWithFlag, nodeRegionSearchText } from "./control-format";
+import {
+  accountDisplayLabel,
+  accountOptionLabel,
+  type DeliveredRouteRef,
+  type RecentRouteDelivery,
+} from "./route-delivery";
 import { buildDefaultRelayPoolMember, DEFAULT_POOL_STRATEGY, type RelayHostAddresses } from "./relay-pool-model";
 import { RelayMemberAddressEditor } from "./RelayMemberAddressEditor";
 import {
@@ -106,6 +111,7 @@ export function RouteCanvas({
   onDeliveryRecorded,
   onViewSavedRoute,
   onViewAccountSubscription,
+  onCreateAccount,
   onClose,
   onSwitchToClassicForm,
 }: {
@@ -127,6 +133,7 @@ export function RouteCanvas({
   onDeliveryRecorded?: (delivery: Omit<RecentRouteDelivery, "seq">) => void;
   onViewSavedRoute?: (routeId: string, delivery: Omit<RecentRouteDelivery, "seq">) => void;
   onViewAccountSubscription?: (accountId: string, delivery: Omit<RecentRouteDelivery, "seq">) => void;
+  onCreateAccount?: () => void;
   onClose: () => void;
   onSwitchToClassicForm?: () => void;
 }) {
@@ -139,6 +146,7 @@ export function RouteCanvas({
   const [corridorPreset, setCorridorPreset] = useState(initialPreset);
   const [search, setSearch] = useState("");
   const [dragState, setDragState] = useState<SidebarDragState | null>(null);
+  const [confirmClassicSwitch, setConfirmClassicSwitch] = useState(false);
 
   const inventoryRef = useRef(inventory);
   inventoryRef.current = inventory;
@@ -662,6 +670,29 @@ export function RouteCanvas({
 
   const selectedAccount = inventory.accounts.find((a) => a.account.id === draft.accountId);
   const needsExternalAck = Boolean(session.externalRevisionConflict);
+  const hasUnsavedDraft =
+    (inventory.accounts.length > 1 && Boolean(draft.accountId)) ||
+    draft.rows.length > 0 ||
+    Boolean(draft.egressId) ||
+    draft.relayMode !== "direct" ||
+    Boolean(draft.existingPoolId) ||
+    draft.newPool.members.length > 0 ||
+    draft.advanced.udp ||
+    draft.advanced.hideNative ||
+    Boolean(draft.advanced.routeName.trim()) ||
+    Boolean(draft.advanced.landingAddress.trim()) ||
+    Boolean(draft.advanced.expectedExit.trim()) ||
+    Boolean(draft.advanced.egressIp.trim()) ||
+    draft.advanced.ingressFamily !== "auto";
+
+  const requestSwitchToClassic = () => {
+    if (!onSwitchToClassicForm) return;
+    if (hasUnsavedDraft) {
+      setConfirmClassicSwitch(true);
+      return;
+    }
+    onSwitchToClassicForm();
+  };
 
   return (
     <div className="gl-rc-root" data-submitting={isSubmitting || undefined}>
@@ -669,13 +700,20 @@ export function RouteCanvas({
       <div className="gl-rc-topbar">
         <div className="gl-rc-account-bar">
           {inventory.accounts.length === 0 ? (
-            <span className="gl-status" data-tone="warning">
-              当前暂无可用账户，请先在「账户」页新增账户。
-            </span>
+            <div className="gl-rc-account-empty">
+              <span className="gl-status" data-tone="warning">
+                当前暂无可用账户，请先在「账户与订阅」页新增账户。
+              </span>
+              {onCreateAccount ? (
+                <Button type="button" variant="outline" onClick={onCreateAccount}>
+                  前往新增账户
+                </Button>
+              ) : null}
+            </div>
           ) : inventory.accounts.length === 1 ? (
             <span className="gl-rc-account-pill" data-account-id={inventory.accounts[0].account.id}>
-              所属账户：<strong>{inventory.accounts[0].account.displayName}</strong>
-              <small>（单一账户已自动预选 · R{inventory.accounts[0].account.desiredRevision}）</small>
+              所属账户：<strong>{accountDisplayLabel(inventory.accounts, inventory.accounts[0].account.id)}</strong>
+              <small>（单一账户已自动预选{inventory.accounts[0].account.plan.enabled ? "" : " · 已停用"}）</small>
             </span>
           ) : (
             <div className="gl-rc-account-select-wrap">
@@ -692,7 +730,7 @@ export function RouteCanvas({
                 placeholder="请选择此批线路所属账户…"
                 options={inventory.accounts.map((item) => ({
                   value: item.account.id,
-                  label: `${item.account.displayName}（R${item.account.desiredRevision}${item.account.plan.enabled ? "" : " · 已停用"}）`,
+                  label: accountOptionLabel(inventory.accounts, item),
                 }))}
               />
             </div>
@@ -700,16 +738,39 @@ export function RouteCanvas({
         </div>
         <div className="gl-rc-topbar-actions">
           {onSwitchToClassicForm && !partialProgress && !hasUncertainWrite && session.phase !== "done" ? (
-            <Button type="button" variant="ghost" disabled={isSubmitting} onClick={onSwitchToClassicForm}>
+            <Button type="button" variant="ghost" disabled={isSubmitting} onClick={requestSwitchToClassic}>
               切换到经典表单
             </Button>
           ) : null}
         </div>
       </div>
 
+      {confirmClassicSwitch && onSwitchToClassicForm ? (
+        <div className="gl-unsaved" role="alert">
+          <h3>切换将放弃当前画布草稿</h3>
+          <p>
+            当前画布已有未保存的线路草稿（已选 {draft.rows.length} 台入口{draft.egressId ? "、已选固定出口" : ""}）。切换到经典表单会清空此草稿，不会发起任何写入。
+          </p>
+          <div>
+            <Button type="button" variant="outline" onClick={() => setConfirmClassicSwitch(false)}>
+              继续编辑画布
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                setConfirmClassicSwitch(false);
+                onSwitchToClassicForm();
+              }}
+            >
+              放弃草稿并切换
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       {!isOwned ? (
         <p role="alert" className="gl-inline-error">
-          当前控制端状态为「{inventory.state}」，未完成数据接管前仅可浏览草稿，无法保存。
+          {describeNonOwnedState(inventory.state).shortReason}
         </p>
       ) : null}
 
@@ -732,21 +793,43 @@ export function RouteCanvas({
             <div className="gl-rc-blank" data-canvas-empty="true">
               <div className="gl-rc-blank-card">
                 <Layers className="gl-rc-blank-icon" aria-hidden="true" />
-                <h3>从空白画布开始新建线路</h3>
+                <h3>{inventory.routes.length === 0 ? "新增首条转发线路" : "选择新建线路方式"}</h3>
                 <p className="gl-context-copy">
-                  双跳代理从入口组连到出口。添加中转池可创建三跳代理。保存前可核对将新增的线路条数。
+                  {inventory.accounts.length === 0
+                    ? "线路需要归属到账户后才能生成订阅。请先前往「账户与订阅」创建账户，再回来新建线路。"
+                    : "双跳代理从入口组连到出口，添加中转池可创建三跳代理。若只需新建单条线路可直接用简单表单；如需批量建线或配置中转池，点击「新建入口组」进入三步画布，保存前不会发起任何写入。"}
                 </p>
-                <Button
-                  type="button"
-                  disabled={!isOwned || busy || inventory.accounts.length === 0}
-                  onClick={() => {
-                    setDraft((prev) => ({ ...prev, started: true }));
-                    setActiveStep("entry-group");
-                  }}
-                >
-                  <Plus />
-                  新建入口组
-                </Button>
+                <div className="gl-rc-blank-actions">
+                  {inventory.accounts.length === 0 && onCreateAccount ? (
+                    <Button type="button" onClick={onCreateAccount}>
+                      先前往新增账户
+                    </Button>
+                  ) : (
+                    <>
+                      <Button
+                        type="button"
+                        disabled={!isOwned || busy || inventory.accounts.length === 0}
+                        onClick={() => {
+                          setDraft((prev) => ({ ...prev, started: true }));
+                          setActiveStep("entry-group");
+                        }}
+                      >
+                        <Plus />
+                        新建入口组
+                      </Button>
+                      {onSwitchToClassicForm ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={!isOwned || busy || inventory.accounts.length === 0}
+                          onClick={requestSwitchToClassic}
+                        >
+                          单条常规转发（简单表单）
+                        </Button>
+                      ) : null}
+                    </>
+                  )}
+                </div>
               </div>
             </div>
           ) : (
@@ -877,7 +960,7 @@ export function RouteCanvas({
                     />
                   </svg>
                   <span className="gl-rc-conn-label">
-                    {draft.relayMode === "direct" ? "直达" : relayIncomplete ? "待完成中转" : "经中转"}
+                    {draft.relayMode === "direct" ? "双跳代理" : relayIncomplete ? "待完成中转" : "经中转"}
                   </span>
                 </div>
 
@@ -1270,7 +1353,7 @@ export function RouteCanvas({
                           }
                         />
                       </FieldLabel>
-                      <FieldDescription>在订阅中隐藏该入口的单跳 VLESS 节点，保留原身份与历史流量。</FieldDescription>
+                      <FieldDescription>仅对当前所选账户与入口生效：在订阅中隐藏该入口的单跳 VLESS 节点，保留转发线路、其他账户与其他入口，不影响原身份与历史流量。</FieldDescription>
                     </Field>
                   </div>
 
@@ -1566,7 +1649,7 @@ export function RouteCanvas({
                           }
                         />
                         <span>
-                          我已核对账户「{selectedAccount?.account.displayName ?? draft.accountId}」当前修订 R
+                          我已核对账户「{selectedAccount ? accountDisplayLabel(inventory.accounts, selectedAccount.account.id) : draft.accountId}」当前修订 R
                           {session.externalRevisionConflict.actualRevision}，确认仅继续提交待保存项（不覆盖他人更改）。
                         </span>
                       </label>
@@ -1755,6 +1838,32 @@ export function RouteCanvas({
                   />
                 </label>
               </header>
+
+              {activeStep === "landing" && draft.rows.length === 0 ? (
+                <div className="gl-rc-sidebar-next">
+                  <Button type="button" variant="outline" onClick={() => setActiveStep("entry-group")}>
+                    先回到第 1 步选入口
+                  </Button>
+                </div>
+              ) : activeStep === "landing" && draft.relayMode === "direct" && draft.rows.length > 0 && landingCandidates.length > 0 && landingCandidates.every((c) => !c.eligible) ? (
+                <div className="gl-rc-sidebar-next">
+                  <p className="gl-context-copy">所选入口暂未共同获得任意固定落地的授权，可移出部分入口或添加中转池改建三跳代理。</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={draftLocked}
+                    onClick={() => setRelayMode((inventory.relayPools?.length ?? 0) > 0 ? "existing-pool" : "new-pool")}
+                  >
+                    添加中转改走三跳
+                  </Button>
+                </div>
+              ) : activeStep === "entry-group" && inventory.accounts.length === 0 && onCreateAccount ? (
+                <div className="gl-rc-sidebar-next">
+                  <Button type="button" variant="outline" onClick={onCreateAccount}>
+                    前往「账户与订阅」新增账户
+                  </Button>
+                </div>
+              ) : null}
 
               {filteredCandidates.length === 0 ? (
                 <p className="gl-context-copy gl-rc-sidebar-empty">当前筛选下没有候选节点或中转池。</p>

@@ -1,4 +1,5 @@
-import { isSuspensionActive } from "./control-format";
+import { describeNonOwnedState, isSuspensionActive } from "./control-format";
+import { accountDisplayLabel } from "./route-delivery";
 import type {
   Account,
   AccountChangeResult,
@@ -626,9 +627,9 @@ export function evaluateEntryCandidates(
       const notes: string[] = [];
 
       if (!draft.accountId || !account) {
-        reasons.push("请先选择线路所属账户");
+        reasons.push(inventory.accounts.length === 0 ? "当前暂无账户，请先前往「账户与订阅」新增账户" : "请先在顶部「所属账户」中选择账户");
       } else if (!entryAuthorizedForAccount(account, rt.id)) {
-        reasons.push("所选账户未授权此入口的基础凭证，无法新建该入口线路");
+        reasons.push("所选账户未授权此入口的基础凭证，无法新建该入口线路（可切换已授权该入口的账户，或另建包含此入口的账户）");
       }
       if (retiredIds.has(rt.id)) {
         reasons.push("该入口已退役");
@@ -636,12 +637,12 @@ export function evaluateEntryCandidates(
         reasons.push("该入口缺少有效非退役端点登记");
       }
       if (draft.relayMode !== "direct" && !rt.relayPoolCapable) {
-        reasons.push("该入口尚未上报中转池能力，暂不可用于中转线路");
+        reasons.push("该入口尚未上报中转池能力，暂不可用于三跳代理（可改为双跳代理，或升级该入口版本）");
       }
       if (draft.egressId && rt.id === draft.egressId) {
         reasons.push("与已选固定出口同节点，不能同时作为入口与出口");
       } else if (draft.egressId && draft.relayMode === "direct" && !rt.peers.includes(draft.egressId)) {
-        reasons.push(`尚未授权使用落地「${names.get(draft.egressId) ?? draft.egressId}」`);
+        reasons.push(`尚未授权使用落地「${names.get(draft.egressId) ?? draft.egressId}」（可在控制端登记对等授权，或添加中转池改建三跳代理）`);
       }
       if (alreadyAdded) {
         reasons.push("已在当前入口组中");
@@ -834,7 +835,7 @@ export function evaluateLandingCandidates(
       const notes: string[] = [];
 
       if (selectedEntryIds.length === 0) {
-        reasons.push("请先在入口组中添加至少 1 个入口");
+        reasons.push("请先回到第 1 步「入口组」添加至少 1 个入口");
       }
       if (selectedEntrySet.has(rt.id)) {
         reasons.push("固定出口不能与所选入口同节点");
@@ -849,7 +850,7 @@ export function evaluateLandingCandidates(
             .filter((entry) => !entry.peers.includes(rt.id))
             .map((entry) => names.get(entry.id) ?? entry.id);
           if (missingEntries.length > 0) {
-            reasons.push(`以下入口尚未获得落地授权（${missingEntries.join("、")}）`);
+            reasons.push(`以下入口尚未获得落地授权（${missingEntries.join("、")}；可移出未授权入口，或点击中间「添加中转」改建三跳代理）`);
           }
         } else if (poolMembers.length > 0) {
           const preflight = evaluatePooledPreflightForEntries({
@@ -908,17 +909,18 @@ export function validateRouteCanvasDraft(
   const { retiredIds, activeIds, hasEndpoints } = activeEndpointSet(inventory);
 
   if (inventory.state !== "owned") {
-    blockingErrors.push(`当前控制端状态为「${inventory.state}」，未完成接管前不可保存配置。`);
+    blockingErrors.push(describeNonOwnedState(inventory.state).shortReason);
   }
   if (busy) {
     blockingErrors.push("控制端正在执行同步或保存操作，请等待当前操作完成。");
   }
 
   const account = inventory.accounts.find((item) => item.account.id === draft.accountId);
+  const accountLabel = account ? accountDisplayLabel(inventory.accounts, account.account.id) : "";
   if (!draft.accountId || !account) {
     blockingErrors.push("请选择新线路所属的账户。");
   } else if (!account.account.plan.enabled) {
-    runtimeNotices.push(`账户「${account.account.displayName}」当前处于停用状态：控制端可保存线路，但策略生效前不会放行流量。`);
+    runtimeNotices.push(`账户「${accountLabel}」当前处于停用状态：控制端可保存线路，但策略生效前不会放行流量。`);
   }
 
   const partialProgress = hasSavedProgress(draft);
@@ -957,7 +959,7 @@ export function validateRouteCanvasDraft(
       blockingErrors.push(`入口「${nodeName(entryId)}」已退役或缺少活跃端点登记。`);
     }
     if (account && !entryAuthorizedForAccount(account, entryId)) {
-      blockingErrors.push(`账户「${account.account.displayName}」未开通入口「${nodeName(entryId)}」的基础凭证。`);
+      blockingErrors.push(`账户「${accountLabel}」未开通入口「${nodeName(entryId)}」的基础凭证。`);
     }
     if (draft.relayMode !== "direct" && !rt.relayPoolCapable) {
       blockingErrors.push(`入口「${nodeName(entryId)}」尚未上报中转池能力。请移除此入口或改为双跳代理。`);
@@ -1132,7 +1134,7 @@ export function validateRouteCanvasDraft(
     runtimeNotices,
     pooledPreflight,
     summary: {
-      accountName: account?.account.displayName ?? "未选择账户",
+      accountName: account ? accountLabel : "未选择账户",
       entryNames: entryIds.map(nodeName),
       relayLabel,
       landingName: landing ? nodeName(landing.id) : "未选择固定出口",

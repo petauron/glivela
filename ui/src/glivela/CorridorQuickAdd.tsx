@@ -5,9 +5,14 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { SelectControl } from "@/components/SelectControl";
 import type { Inventory } from "./control-types";
-import { formatNodeWithFlag, nodeRegionSearchText } from "./control-format";
+import { describeNonOwnedState, formatNodeWithFlag, nodeRegionSearchText } from "./control-format";
 import { NodeLabel } from "./NodeLabel";
-import type { DeliveredRouteRef, RecentRouteDelivery } from "./route-delivery";
+import {
+  accountDisplayLabel,
+  accountOptionLabel,
+  type DeliveredRouteRef,
+  type RecentRouteDelivery,
+} from "./route-delivery";
 import type { RelayHostAddresses } from "./relay-pool-model";
 import {
   createIdleSaveSession,
@@ -71,6 +76,7 @@ export function CorridorQuickAdd({
   const [draft, setDraft] = useState<CorridorQuickAddDraft>(() => createInitialQuickAddDraft(inventory, preset));
   const [session, setSession] = useState<SaveSessionState>(() => createIdleSaveSession());
   const [search, setSearch] = useState("");
+  const [confirmFullCanvasSwitch, setConfirmFullCanvasSwitch] = useState(false);
   const addingExit = draft.exitAddresses !== undefined;
 
   const inventoryRef = useRef(inventory);
@@ -317,6 +323,24 @@ export function CorridorQuickAdd({
   const canSwitchToFullCanvasInPartial = Boolean(
     onSwitchToFullCanvas && !partialProgress && !hasUncertainWrite && !hasRowConflict,
   );
+  const hasUnsavedQuickAddDraft =
+    !addingExit &&
+    session.phase === "idle" &&
+    ((accountOptions.length > 1 && draft.accountId !== preset.corridorAccountId && Boolean(draft.accountId)) ||
+      draft.selectedEntryIds.length > 0 ||
+      draft.advanced.udp ||
+      draft.advanced.hideNative ||
+      draft.advanced.ingressFamily !== "auto" ||
+      (draft.availableExitIds.length > 1 && draft.selectedExitIds.length !== draft.availableExitIds.length));
+
+  const requestSwitchToFullCanvas = () => {
+    if (!onSwitchToFullCanvas) return;
+    if (hasUnsavedQuickAddDraft) {
+      setConfirmFullCanvasSwitch(true);
+      return;
+    }
+    onSwitchToFullCanvas();
+  };
   const canRetry =
     session.phase === "partial" &&
     !isSubmitting &&
@@ -346,7 +370,7 @@ export function CorridorQuickAdd({
     >
       {!isOwned ? (
         <p role="alert" className="gl-inline-error">
-          当前控制端状态为「{inventory.state}」，未完成数据接管前仅可浏览，无法保存。
+          {describeNonOwnedState(inventory.state).shortReason}
         </p>
       ) : null}
 
@@ -433,7 +457,7 @@ export function CorridorQuickAdd({
 
         {singleMatchingAccount ? (
           <div className="gl-qa-account-inline" data-account-id={accountOptions[0].account.id}>
-            所属账户：{accountOptions[0].account.displayName}
+            所属账户：{accountOptionLabel(inventory.accounts, accountOptions[0])}
           </div>
         ) : null}
       </section>
@@ -464,7 +488,7 @@ export function CorridorQuickAdd({
               placeholder="请选择所属账户…"
               options={accountOptions.map((item) => ({
                 value: item.account.id,
-                label: `${item.account.displayName}（R${item.account.desiredRevision}${item.account.plan.enabled ? "" : " · 已停用"}）`,
+                label: accountOptionLabel(inventory.accounts, item),
               }))}
             />
             {draft.accountId && !selectedAccount ? (
@@ -736,7 +760,7 @@ export function CorridorQuickAdd({
                   }
                 />
               </FieldLabel>
-              <FieldDescription>在订阅中隐藏该入口的单跳 VLESS 节点，保留原身份与历史流量。</FieldDescription>
+              <FieldDescription>仅对当前所选账户与入口生效：在订阅中隐藏该入口的单跳 VLESS 节点，保留转发线路、其他账户与其他入口，不影响原身份与历史流量。</FieldDescription>
             </Field>
           </div>
           {isPoolCorridor ? (
@@ -822,7 +846,7 @@ export function CorridorQuickAdd({
                 }
               />
               <span>
-                我已核对账户「{selectedAccount?.account.displayName ?? draft.accountId}」当前修订 R
+                我已核对账户「{selectedAccount ? accountDisplayLabel(inventory.accounts, selectedAccount.account.id) : draft.accountId}」当前修订 R
                 {session.externalRevisionConflict.actualRevision}，确认仅继续提交待保存项（不覆盖他人更改）。
               </span>
             </label>
@@ -881,6 +905,27 @@ export function CorridorQuickAdd({
               ))}
             </ul>
           ) : null}
+        </div>
+      ) : null}
+
+      {confirmFullCanvasSwitch && onSwitchToFullCanvas ? (
+        <div className="gl-unsaved" role="alert">
+          <h3>切换将放弃当前快捷选择草稿</h3>
+          <p>当前已勾选 {draft.selectedEntryIds.length} 台入口或修改了选项，改用完整线路画布会重置这些选择，不会发起任何写入。</p>
+          <div>
+            <Button type="button" variant="outline" onClick={() => setConfirmFullCanvasSwitch(false)}>
+              继续当前选择
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                setConfirmFullCanvasSwitch(false);
+                onSwitchToFullCanvas();
+              }}
+            >
+              放弃草稿并切换
+            </Button>
+          </div>
         </div>
       ) : null}
 
@@ -944,7 +989,7 @@ export function CorridorQuickAdd({
           <>
             <div className="gl-qa-footer-left">
               {onSwitchToFullCanvas ? (
-                <Button type="button" variant="ghost" disabled={isSubmitting} onClick={onSwitchToFullCanvas}>
+                <Button type="button" variant="ghost" disabled={isSubmitting} onClick={requestSwitchToFullCanvas}>
                   改用完整线路画布
                 </Button>
               ) : null}

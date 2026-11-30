@@ -2,6 +2,7 @@ import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Inventory, LandingGroup, LandingGroupMember, Route } from "./control-types";
+import { accountOptionLabel } from "./route-delivery";
 
 type Save = (operation: string, body: unknown) => Promise<boolean>;
 type GroupForm = { id: string; revision: string; name: string; members: LandingGroupMember[] };
@@ -161,7 +162,7 @@ function CreateLandingGroupRoute({ inventory, names, disabled, save, onSaved }: 
       <h3>新增组线路</h3>
       <label>账户<select required value={accountId} onChange={(event) => { setAccountId(event.target.value); setEntryId(""); }} disabled={disabled}>
         <option value="">选择账户</option>
-        {inventory.accounts.map(({ account: item }) => <option key={item.id} value={item.id}>{item.displayName}</option>)}
+        {inventory.accounts.map((item) => <option key={item.account.id} value={item.account.id}>{accountOptionLabel(inventory.accounts, item)}</option>)}
       </select></label>
       <label>入口<select required value={entryId} onChange={(event) => setEntryId(event.target.value)} disabled={disabled || entries.length === 0}>
         <option value="">选择支持落地组的入口</option>

@@ -1,4 +1,5 @@
-import { isSuspensionActive } from "./control-format";
+import { describeNonOwnedState, isSuspensionActive } from "./control-format";
+import { accountDisplayLabel } from "./route-delivery";
 import type {
   Account,
   AccountChangeResult,
@@ -482,17 +483,18 @@ export function validateCorridorQuickAddDraft(
   const { retiredIds, activeIds, hasEndpoints } = activeEndpointSet(inventory);
 
   if (inventory.state !== "owned") {
-    blockingSet.add(`当前控制端状态为「${inventory.state}」，未完成接管前不可保存配置。`);
+    blockingSet.add(describeNonOwnedState(inventory.state).shortReason);
   }
   if (busy) {
     blockingSet.add("控制端正在执行同步或保存操作，请等待当前操作完成。");
   }
 
   const account = inventory.accounts.find((item) => item.account.id === draft.accountId);
+  const accountLabel = account ? accountDisplayLabel(inventory.accounts, account.account.id) : "";
   if (!draft.accountId || !account) {
     blockingSet.add("请选择新线路所属的账户。");
   } else if (!account.account.plan.enabled) {
-    noticeSet.add(`账户「${account.account.displayName}」当前处于停用状态：控制端可保存线路，但策略生效前不会放行流量。`);
+    noticeSet.add(`账户「${accountLabel}」当前处于停用状态：控制端可保存线路，但策略生效前不会放行流量。`);
   }
   if (draft.exitAddresses && account) {
     const entryIds = new Set(poolExitEntryIds(inventory, draft.existingPoolId, account));
@@ -580,7 +582,7 @@ export function validateCorridorQuickAddDraft(
       blockingSet.add(`入口「${nodeName(entryId)}」已退役或缺少活跃端点登记。`);
     }
     if (account && !entryAuthorizedForAccount(account, entryId)) {
-      blockingSet.add(`账户「${account.account.displayName}」未开通入口「${nodeName(entryId)}」的基础凭证。`);
+      blockingSet.add(`账户「${accountLabel}」未开通入口「${nodeName(entryId)}」的基础凭证。`);
     }
     if (draft.relayMode === "existing-pool" && !rt.relayPoolCapable) {
       blockingSet.add(`入口「${nodeName(entryId)}」尚未上报中转池能力，不可用于中转线路。`);

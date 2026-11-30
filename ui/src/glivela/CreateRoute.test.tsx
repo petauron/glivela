@@ -3,7 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Inventory } from "./control-types";
-import { CreateRoute } from "./ControlForms";
+import { CreateAccount, CreateRoute } from "./ControlForms";
 
 vi.mock("@/components/SelectControl", () => ({
   SelectControl: ({
@@ -152,6 +152,199 @@ it("keeps landingAddress empty for dual-stack backend default, allows explicit a
     await act(async () => submitBtn().click());
     const [, payload2] = save.mock.calls[1] as unknown as [string, Record<string, unknown>];
     expect(payload2.landingAddress).toBe("198.51.100.30");
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
+it("disambiguates duplicate-name accounts even when they share the exact same desiredRevision", async () => {
+  const dupInventory: Inventory = {
+    ...inventory,
+    accounts: [
+      {
+        account: { id: "acct-same-a", displayName: "家庭主账户", desiredRevision: "12", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } },
+        usage: [],
+        schedule: { nextResetAt: "" },
+        traffic: {},
+      },
+      {
+        account: { id: "acct-same-b", displayName: "家庭主账户", desiredRevision: "12", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: false } },
+        usage: [],
+        schedule: { nextResetAt: "" },
+        traffic: {},
+      },
+    ],
+  };
+  const names = new Map(dupInventory.nodes.map((n) => [n.id, n.name]));
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    await act(async () => {
+      root.render(
+        <CreateRoute
+          inventory={dupInventory}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latencies={new Map()}
+          now={Date.now()}
+          latencyFailed={false}
+        />,
+      );
+    });
+    const options = [...div.querySelectorAll('select[aria-label="账户"] option')].map((opt) => ({
+      value: (opt as HTMLOptionElement).value,
+      label: opt.textContent ?? "",
+    }));
+    expect(options.find((o) => o.value === "acct-same-a")?.label).toBe("家庭主账户（acct-same-a）");
+    expect(options.find((o) => o.value === "acct-same-b")?.label).toBe("家庭主账户（acct-same-b） · 已停用");
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
+it("handles CreateAccount zero-endpoint escape, direct-entry notice, and pre-creation plan validation & submission", async () => {
+  const inputSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  const setInput = async (input: HTMLInputElement, value: string) => {
+    await act(async () => {
+      inputSetter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const onOpenNodes = vi.fn();
+  const save = vi.fn(async () => true);
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    // 1. Zero active endpoints (only retired) -> shows actionable escape button to Nodes page
+    const noActiveEndpointsInv: Inventory = {
+      ...inventory,
+      endpoints: [{ id: "ep-ret", entryId: "entry-old", nodeId: "entry-old", name: "Retired", retired: true }],
+    };
+    await act(async () => {
+      root.render(
+        <CreateAccount
+          inventory={noActiveEndpointsInv}
+          names={new Map(inventory.nodes.map((n) => [n.id, n.name]))}
+          disabled={false}
+          save={save}
+          onOpenNodes={onOpenNodes}
+        />,
+      );
+    });
+    expect(div.textContent).toContain("当前没有可用的活跃入口节点");
+    expect((div.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(true);
+    const goNodesBtn = [...div.querySelectorAll("button")].find((b) => b.textContent?.includes("前往「节点」页检查")) as HTMLButtonElement;
+    expect(goNodesBtn).toBeDefined();
+    await act(async () => goNodesBtn.click());
+    expect(onOpenNodes).toHaveBeenCalledTimes(1);
+
+    // 2. Active endpoint present -> validates custom quota before creation and submits name + plan
+    const activeInv: Inventory = {
+      ...inventory,
+      endpoints: [{ id: "ep-1", entryId: "entry-capable", nodeId: "entry-capable", name: "Entry Capable", retired: false }],
+    };
+    await act(async () => {
+      root.render(
+        <CreateAccount
+          inventory={activeInv}
+          names={new Map(inventory.nodes.map((n) => [n.id, n.name]))}
+          disabled={false}
+          save={save}
+          onOpenNodes={onOpenNodes}
+        />,
+      );
+    });
+    expect(div.textContent).toContain("单跳代理");
+    expect(div.textContent).toContain("当前不支持在线修改");
+
+    const nameInput = div.querySelector<HTMLInputElement>('input[placeholder*="家庭主账户"]')!;
+    await setInput(nameInput, "新主账户");
+    const entryCheckbox = div.querySelector<HTMLInputElement>('.gl-create-account-entries input[type="checkbox"]')!;
+    await act(async () => entryCheckbox.click());
+
+    // Invalid quota blocks submit with shared PlanFields error
+    const quotaInput = div.querySelector<HTMLInputElement>('input[inputmode="decimal"]')!;
+    await setInput(quotaInput, "abc");
+    expect(div.textContent).toContain("请输入有效的额度");
+    expect((div.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(true);
+
+    // Valid quota + disabled switch submits exact custom plan
+    await setInput(quotaInput, "100");
+    const enabledSwitch = div.querySelector<HTMLInputElement>('input[role="switch"]')!;
+    await act(async () => enabledSwitch.click());
+
+    const submitBtn = div.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(submitBtn.disabled).toBe(false);
+    await act(async () => submitBtn.click());
+    expect(save).toHaveBeenCalledTimes(1);
+    const [op, payload] = save.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(op).toBe("accounts");
+    expect(payload.name).toBe("新主账户");
+    expect(payload.entryIds).toEqual(["entry-capable"]);
+    expect(payload.plan).toEqual({
+      totalBytes: String(100n * 1073741824n),
+      expiryTime: "0",
+      resetDays: 0,
+      enabled: false,
+    });
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
+it("auto-preselects single account, tracks dirty state, and explains unauthorized entries or empty direct peers in CreateRoute", async () => {
+  const scopedInv: Inventory = {
+    ...inventory,
+    accounts: [{ ...inventory.accounts[0], entryIds: ["entry-capable"] }],
+    runtimes: inventory.runtimes.map((rt) =>
+      rt.id === "entry-capable" ? { ...rt, peers: [] } : rt,
+    ),
+  };
+  const onDirtyChange = vi.fn();
+  const selectSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    await act(async () => {
+      root.render(
+        <CreateRoute
+          inventory={scopedInv}
+          names={new Map(scopedInv.nodes.map((n) => [n.id, n.name]))}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latencies={new Map()}
+          now={Date.now()}
+          latencyFailed={false}
+          onDirtyChange={onDirtyChange}
+        />,
+      );
+    });
+    const accountSelect = div.querySelector<HTMLSelectElement>('select[aria-label="账户"]')!;
+    expect(accountSelect.value).toBe("acct-1");
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+
+    const entrySelect = div.querySelector<HTMLSelectElement>('select[aria-label="入口"]')!;
+    await act(async () => {
+      selectSetter?.call(entrySelect, "entry-old");
+      entrySelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    expect(div.textContent).toContain("所选账户未授权此入口的基础凭证");
+    expect((div.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      selectSetter?.call(entrySelect, "entry-capable");
+      entrySelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(div.textContent).toContain("该入口暂未获得任何固定落地的授权");
+    expect((div.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(true);
   } finally {
     await act(async () => root.unmount());
     div.remove();
