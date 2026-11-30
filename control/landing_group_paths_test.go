@@ -37,6 +37,12 @@ func TestGroupedPathPlansRespectFamilyPinsAndMemberOrder(t *testing.T) {
 	if len(paths6) != 1 || paths6[0].landingID != ipv6.ID {
 		t.Fatal("IPv6 branch admitted a mismatched exit family")
 	}
+	single := grant
+	single.IPv4EgressID = ""
+	exit := landingGroupExits(single, glivela.LandingGroupBinding{PrimaryGroupID: group.ID, PrimaryFamily: glivela.EgressIPv6Only})[0]
+	if got := groupedPathPlans(byID, material, single, exit, now, suspended, nil); len(got) != 1 || got[0].landingID != ipv6.ID {
+		t.Fatal("migration of a fixed IPv6-only grant lost the explicit family policy")
+	}
 	pinned := groupedPathPlans(byID, material, grant, groupExit{group.ID, "1.1.1.1", glivela.EgressIPv4Only}, now, suspended, nil)
 	if len(pinned) != 1 || pinned[0].landingID != backup.ID {
 		t.Fatal("explicit public exit was not preserved")

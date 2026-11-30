@@ -1484,12 +1484,27 @@ func (s *Store) poolRevocationStatusLocked(poolID string, now time.Time) RelayPo
 	}
 	entries := map[string]bool{}
 	landings := map[string]bool{}
-	for _, pr := range s.business.material.PooledRoutes {
-		if pr.RelayPoolID != poolID || s.business.material.DeletedRoutes[pr.GrantID] {
+	m := s.business.material
+	for _, pr := range m.PooledRoutes {
+		if pr.RelayPoolID != poolID || m.DeletedRoutes[pr.GrantID] {
 			continue
 		}
 		entries[pr.EntryID] = true
-		landings[pr.EgressID] = true
+		if !entryRetired(m, pr.EgressID) {
+			landings[pr.EgressID] = true
+		}
+	}
+	for _, account := range m.Plan.Accounts {
+		for _, grant := range account.Grants {
+			binding := m.LandingGroupBindings[grant.ID]
+			if grant.RelayPoolID != poolID || m.DeletedRoutes[grant.ID] || binding.Revision == 0 {
+				continue
+			}
+			entries[grant.EntryID] = true
+			for _, member := range m.LandingGroups[binding.PrimaryGroupID].Members {
+				landings[member.NodeID] = true
+			}
+		}
 	}
 	byID := map[string]Node{}
 	for _, n := range s.nodes {

@@ -29,7 +29,7 @@ func TestOfficialCoreLandingGroupDispatch(t *testing.T) {
 		key       = "MDEyMzQ1Njc4OWFiY2RlZg==:YWJjZGVmZ2hpamtsbW5vcA=="
 	)
 	setupRelayPoolLoopback(t, ctx, []string{primaryIP + "/32", backupIP + "/32", relayPoolDocTargetCIDR}, nil)
-	_ = startSourceEchoTCPServer(t, witness)
+	witnessTraffic := startSourceEchoTCPServer(t, witness)
 
 	native := glivela.Credential{ID: "base", AccountID: "account", Kind: glivela.NativeCredential, User: "native-user", Identity: glivela.Identity(nativeID), EntryID: inbound, Enabled: true}
 	route := glivela.Credential{ID: "routed", AccountID: "account", Kind: glivela.RouteCredential, User: glivela.RouteUser(grantID), Identity: glivela.Identity(routeID), EntryID: inbound, EgressID: "landing-example", Enabled: true}
@@ -103,7 +103,8 @@ func TestOfficialCoreLandingGroupDispatch(t *testing.T) {
 	})
 	assertBlocked := func() {
 		t.Helper()
-		if assertSOCKS5TCPEcho(socks, witness, "", 64) == nil {
+		before := witnessTraffic.total()
+		if err := assertSOCKS5TCPEcho(socks, witness, primaryIP, 64); err == nil || witnessTraffic.total() != before {
 			t.Fatal("unselected group reached the witness")
 		}
 	}

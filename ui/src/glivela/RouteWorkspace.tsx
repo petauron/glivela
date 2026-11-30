@@ -161,7 +161,7 @@ export function RouteWorkspace({
   };
 
   const matchesSearch = (row: Route, q: string) =>
-    `${label(row)} ${row.name ?? ""} ${row.id} ${nodeName(row.entryId)} ${nodeRegionSearchText(regions?.get(row.entryId))} ${row.relayId ? `${nodeName(row.relayId)} ${nodeRegionSearchText(regions?.get(row.relayId))}` : ""} ${poolName(row.relayPoolId)} ${poolName(row.pendingRelayPoolId)} ${landingIds(row).map((id) => `${nodeName(id)} ${nodeRegionSearchText(regions?.get(id))}`).join(" ")} ${accountName(row.accountId)}`
+    `${label(row)} ${row.name ?? ""} ${row.id} ${nodeName(row.entryId)} ${nodeRegionSearchText(regions?.get(row.entryId))} ${row.relayId ? `${nodeName(row.relayId)} ${nodeRegionSearchText(regions?.get(row.relayId))}` : ""} ${poolName(row.relayPoolId)} ${poolName(row.pendingRelayPoolId)} ${landingIds(row).map((id) => `${groupedName(row, id)} ${nodeRegionSearchText(regions?.get(id))}`).join(" ")} ${accountName(row.accountId)}`
       .toLocaleLowerCase()
       .includes(q.toLocaleLowerCase());
   const matchesFilter = (row: Route, f: string) =>

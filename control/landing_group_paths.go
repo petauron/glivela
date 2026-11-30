@@ -142,7 +142,7 @@ func ensureLandingGroupCredentials(nodes map[string]Node, m *glivela.ImportMater
 	for _, account := range m.Plan.Accounts {
 		for _, grant := range account.Grants {
 			binding, ok := m.LandingGroupBindings[grant.ID]
-			if !ok {
+			if !ok || m.DeletedRoutes[grant.ID] {
 				continue
 			}
 			for _, exit := range landingGroupExits(grant, binding) {
