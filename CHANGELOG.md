@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.9.0](https://github.com/petauron/glivela/compare/v0.8.0...v0.9.0) (2026-11-30)
+
+
+### Features
+
+* **routes:** support reusable landing groups ([#286](https://github.com/petauron/glivela/issues/286)) ([e83e4a0](https://github.com/petauron/glivela/commit/e83e4a0689a2910d431f67f54c0c7d97ccef0132)), closes [#284](https://github.com/petauron/glivela/issues/284)
+* **ui:** add fixed exits to relay pools ([#287](https://github.com/petauron/glivela/issues/287)) ([8b5df5a](https://github.com/petauron/glivela/commit/8b5df5a00b52a0bb995c959b8865484beda74500)), closes [#285](https://github.com/petauron/glivela/issues/285)
+
+
+### Bug Fixes
+
+* **control:** automatically retry failed or expired route checks with backoff ([#289](https://github.com/petauron/glivela/issues/289)) ([0c6d9cd](https://github.com/petauron/glivela/commit/0c6d9cd963fa6244a5985ae7516f5ecd5b54a75e))
+* **ui:** distinguish single-hop, two-hop, and three-hop routes ([6382a45](https://github.com/petauron/glivela/commit/6382a4574447e9dc957028b5b1478b268c9eef07))
+* **ui:** stream route and cutover state through gRPC ([#282](https://github.com/petauron/glivela/issues/282)) ([f640988](https://github.com/petauron/glivela/commit/f64098806894b012f267c0d0370f0b669f8095cd))
+
 ## [0.8.0](https://github.com/petauron/glivela/compare/v0.7.2...v0.8.0) (2026-11-30)
 
 
