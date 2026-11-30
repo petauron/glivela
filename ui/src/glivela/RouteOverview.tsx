@@ -214,43 +214,43 @@ function configuredPoolNextStep(pool: RouteOverviewConfiguredPool): string | nul
   // Priority 1a: Bound routes are actually blocked (no admitted relay candidate)
   if (hasBlockedBoundRoutes) {
     if (pool.totalMemberCount === 0) {
-      return "下一步：当前池尚未添加中转节点，请管理员在「高级管理」中为该池添加可用成员。";
+      return "在「高级管理」中为该池添加可用中转成员。";
     }
     if (allMembersDrainedOnly) {
-      return "下一步：成员已暂停接新连接，请先确认是否处于计划维护；维护结束后由管理员在「高级管理」中恢复节点接入。";
+      return "确认是否计划维护。维护结束后在「高级管理」恢复节点接入。";
     }
-    return "下一步：先核对下方受阻断的线路与节点状态，再请管理员在「高级管理」中检查中转成员与对应线路配置。";
+    return "核对受阻断的线路与节点状态，并在「高级管理」检查中转成员与线路配置。";
   }
 
   // Priority 1b: Waiting-cutover pool has no available members (original legacy routes are NOT blocked by this pool)
   if (pool.switchedRouteCount === 0 && pool.pendingCutoverCount > 0 && pool.statusKind === "unavailable") {
     if (allMembersDrainedOnly) {
-      return "下一步：成员已暂停接新连接，先确认是否计划维护；请管理员核对或恢复池内成员后，再点击「查看切换准备」检查切换前提。";
+      return "确认是否计划维护。恢复池内成员后再检查切换前提。";
     }
-    return "下一步：请管理员先在「高级管理」中核对或恢复池内成员，再点击「查看切换准备」检查切换前提。";
+    return "在「高级管理」核对或恢复池内成员后再检查切换前提。";
   }
 
   // Priority 2: Probe-only failures (no blocked routes)
   if (group && group.unhealthyRouteCount > 0) {
-    return "下一步：先查看下方哪些线路测速异常；如实际使用确受影响，再交由管理员检查对应入口与中转节点。";
+    return "先核对测速异常的线路。如果实际连接受影响，检查入口和中转节点。";
   }
 
   // Priority 3: Pending cutover (0 switched, waiting for cutover, pool has available members)
   if (pool.statusKind === "pending-cutover") {
-    return "下一步：先核对下方待切换的入口与固定出口是否正确；确认后再由管理员点击下方「查看切换准备」进入现有切换页检查前提（不会自动执行切换）。";
+    return "核对待切换的入口和固定出口。";
   }
 
   // Priority 4: Bound routes disabled / paused / policy-disabled / unverified (no blocked/unhealthy)
   if (group) {
     if (group.disabledRouteCount === group.routes.length) {
-      return "下一步：当前绑定到该池的线路均已停用；如需启用，请管理员在「线路列表」中开启对应线路。";
+      return "如需恢复使用，在「线路列表」中启用对应线路。";
     }
     if (
       group.policyDisabledRouteCount > 0 ||
       group.suspendedRouteCount > 0 ||
       group.unverifiedRouteCount > 0
     ) {
-      return "下一步：先查看下方受影响线路的具体状态，按需请管理员核查对应账户策略或节点同步状态。";
+      return "核查受影响线路的账户策略或节点同步状态。";
     }
     // Normal active pool (healthy / stale / no-sample only): no redundant action hint
     return null;
@@ -259,12 +259,12 @@ function configuredPoolNextStep(pool: RouteOverviewConfiguredPool): string | nul
   // Priority 5: Unbound pool
   if (pool.statusKind === "unbound") {
     if (pool.availableMemberCount > 0) {
-      return "下一步：点击上方「新增线路」时选择这个中转池。";
+      return "新建线路时可选择此中转池。";
     }
     if (allMembersDrainedOnly) {
-      return "下一步：成员已暂停接新连接，先确认是否计划维护；维护恢复后即可在「新增线路」时选择这个池。";
+      return "确认是否计划维护。恢复接入后，新建线路时可选择此池。";
     }
-    return "下一步：请管理员先在「高级管理」中确认或补充可用中转成员，之后即可在「新增线路」时选择这个池。";
+    return "在「高级管理」补充或恢复可用中转成员后，即可用于新增线路。";
   }
 
   return null;

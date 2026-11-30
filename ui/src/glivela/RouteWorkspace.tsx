@@ -420,13 +420,9 @@ export function RouteWorkspace({
                     : "还没有配置线路"
                   : "没有匹配的线路"}
               </h3>
-              <p>
-                {rows.length === 0
-                  ? inventory.accounts.length === 0
-                    ? "请先在「账户与订阅」创建账户，再新增线路。"
-                    : "点击上方「新增线路」为已有账户创建第一条线路。"
-                  : "切换搜索或状态筛选条件后查看。"}
-              </p>
+              {rows.length === 0 && inventory.accounts.length === 0 ? (
+                <p>请先在「账户与订阅」创建账户，再新增线路。</p>
+              ) : null}
               {rows.length === 0 ? (
                 inventory.accounts.length === 0 && onCreateAccount ? (
                   <Button type="button" variant="outline" onClick={onCreateAccount}>

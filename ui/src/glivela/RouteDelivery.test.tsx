@@ -841,11 +841,11 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
     await flushMicrotasks();
     expect(subTokenCalls).toBe(1);
     expect(businessReads).toBe(businessBeforeToken);
-    expect(container.textContent).toContain("客户端验证");
+    expect(container.textContent).toContain("刷新订阅后，试连新线路");
     await act(async () => findButtonByText(container, "复制链接").click());
     await flushMicrotasks();
     expect(clipboardSpy).toHaveBeenCalledWith("https://sub.example.invalid/sub/synthetic-demo-acct-1");
-    expect(container.textContent).toContain("确认新线路名称已出现并实测连接验证");
+    expect(container.textContent).toContain("已复制");
 
     // In-flight account-subscription + tab switch: refresh button must NOT stay permanently disabled, late token discarded
     deferNextToken = true;

@@ -595,13 +595,12 @@ export function AccountWorkspace({
           </section>
           <section>
             <h3>重置当前周期用量</h3>
-            <p>仅重置当前周期，保留原始计数、身份与历史。</p>
             <Button
               className="gl-wide"
               variant="outline"
               disabled={disabled}
               onClick={() => {
-                if (window.confirm("只重置此账户当前周期用量？原始计数、身份和历史保留。"))
+                if (window.confirm("只重置这个账户的本周期用量，保留原始计数、身份和历史。继续？"))
                   void save("account-reset", {
                     accountId: current.account.id,
                     expectedRevision: current.account.desiredRevision,

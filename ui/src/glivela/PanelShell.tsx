@@ -7,7 +7,7 @@ const navigation = [
  {id:"routes",label:"线路",icon:Layers}, {id:"quality",label:"质量与解锁",icon:ShieldCheck}, {id:"diagnostics",label:"诊断",icon:Activity},
  {id:"settings",label:"连接设置",icon:Settings2},
 ] as const;
-export function PanelShell({page,onNavigate,subtitle,busy,onRefresh,standalone,children,actions}: {page:PanelPage;onNavigate:(page:PanelPage)=>void;subtitle:string;busy:boolean;onRefresh:()=>void;standalone:boolean;children:ReactNode;actions?:ReactNode}) {
+export function PanelShell({page,onNavigate,subtitle,busy,onRefresh,standalone,children,actions}: {page:PanelPage;onNavigate:(page:PanelPage)=>void;subtitle?:string;busy:boolean;onRefresh:()=>void;standalone:boolean;children:ReactNode;actions?:ReactNode}) {
  const [menu,setMenu]=useState(false);
  return <div className="gl-panel-host"><section data-app-workspace="vastora-official/meridian" data-standalone={standalone||undefined} data-page={page} className="glivela-control gl-workspace">
   <div className="gl-mobile-bar"><button className="gl-icon-button" aria-label={menu?"关闭导航":"打开导航"} aria-expanded={menu} aria-controls="glivela-navigation" onClick={()=>setMenu(!menu)}>{menu?<X/>:<Menu/>}</button><span>Glivela</span><button className="gl-icon-button" disabled={busy} aria-label="刷新状态" onClick={onRefresh}><RefreshCw className={busy?"gl-spinning":""}/></button></div>
@@ -18,7 +18,7 @@ export function PanelShell({page,onNavigate,subtitle,busy,onRefresh,standalone,c
    <div className="gl-sidebar-foot">{standalone?"独立控制端":"由 Vastora 管理"}</div>
   </aside>
   <div className="gl-page">
-   <header className="gl-page-header"><div><h1>{navigation.find(item=>item.id===page)?.label}</h1><p>{subtitle}</p></div><div className="gl-page-actions">{actions}<Button className={`gl-refresh ${page==="accounts"||page==="routes"?"gl-refresh-compact":""}`} aria-label="刷新状态" variant="outline" disabled={busy} onClick={onRefresh}><RefreshCw className={busy?"gl-spinning":""}/>{page==="accounts"||page==="routes"?null:"刷新状态"}</Button></div></header>
+   <header className="gl-page-header"><div><h1>{navigation.find(item=>item.id===page)?.label}</h1>{subtitle?<p>{subtitle}</p>:null}</div><div className="gl-page-actions">{actions}<Button className={`gl-refresh ${page==="accounts"||page==="routes"?"gl-refresh-compact":""}`} aria-label="刷新状态" variant="outline" disabled={busy} onClick={onRefresh}><RefreshCw className={busy?"gl-spinning":""}/>{page==="accounts"||page==="routes"?null:"刷新状态"}</Button></div></header>
    {children}
   </div>
  </section></div>;
