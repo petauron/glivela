@@ -157,22 +157,36 @@ func TestFailedRouteCheckAutoRetriesWithBackoffAndRecovers(t *testing.T) {
 		sim[landingCert] = landingNode
 	}
 
-	// End-to-end recovery through Store.Exchange: verify immediate commit,
-	// nodeSignalRoute wakeup, retry execution, verification, and post-pass stability.
+	// End-to-end recovery through Store.Exchange: verify steady-state heartbeat
+	// coalescing stays active before backoff, while auto-retry bypasses coalescing
+	// via sameRouteChecks to commit immediately and wake the entry via nodeSignalRoute.
 	s.nodesFlushInterval = time.Hour
 	s.nodesCommittedAt = time.Now().UTC()
 	session := &nodeEventSession{wake: make(chan struct{}, 1), cancel: func() {}}
 	s.nodeEvents.replace(entryCert, session)
 	defer s.nodeEvents.remove(entryCert, session)
 
+	steadyBefore := good.clone()
+	steadyBefore.EntryHealth.SampledAt = nextObservationTime(s.nodes[entryCert].EntryHealthBarrierAt)
+	if _, err := s.Exchange(context.Background(), entryCert, &steadyBefore); err != nil {
+		t.Fatal(err)
+	}
+	if !s.nodesDirty {
+		t.Fatal("steady-state heartbeat unexpectedly bypassed coalescing before backoff")
+	}
+
 	aged := s.nodes[landingCert].Checks["entry-example"]
 	aged.IssuedAt = time.Now().UTC().Add(-20 * time.Second)
 	aged.ReceivedAt = time.Now().UTC().Add(-16 * time.Second)
 	s.nodes[landingCert].Checks["entry-example"] = aged
 
-	obs := healthyEntryObservation(d, nextObservationTime(s.nodes[entryCert].EntryHealthBarrierAt))
+	obs := good.clone()
+	obs.EntryHealth.SampledAt = nextObservationTime(s.nodes[entryCert].EntryHealthBarrierAt)
 	if _, err := s.Exchange(context.Background(), entryCert, &obs); err != nil {
 		t.Fatal(err)
+	}
+	if s.nodesDirty {
+		t.Fatal("auto-retry failed to bypass steady-state heartbeat coalescing")
 	}
 	retried := s.nodes[landingCert].Checks["entry-example"]
 	if retried.Request.AttemptID == first.AttemptID || retried.Result != nil || retried.Retries != 1 {
@@ -518,5 +532,138 @@ func TestRouteCheckRetryValidationAndResets(t *testing.T) {
 				t.Fatalf("invalid retries=%d accepted", tc.retries)
 			}
 		})
+	}
+}
+
+func TestLandingMaintenanceSuppressesRetryAndRespectsRecoveryBarrier(t *testing.T) {
+	s, d, entryCert, landingCert := subscriptionFixture(t, true)
+	now := time.Now().UTC()
+	good := healthyEntryObservation(d, now)
+	if _, err := s.Exchange(context.Background(), entryCert, &good); err != nil {
+		t.Fatal(err)
+	}
+	reportRuntime(t, s, landingCert, s.nodes[landingCert].Desired)
+
+	pending, err := s.RouteExchange(context.Background(), entryCert, nil)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("expected initial route check, got pending=%d err=%v", len(pending), err)
+	}
+	first := pending[0]
+	failedReport := RouteProbeResult{
+		AttemptID:    first.AttemptID,
+		SnapshotID:   first.SnapshotID,
+		EntryID:      first.EntryID,
+		LandingID:    first.LandingID,
+		Revision:     first.Revision,
+		ConfigSHA256: first.ConfigSHA256,
+		CheckedAt:    time.Now().UTC(),
+		Failure:      "connect-or-tls",
+	}
+	if _, err := s.RouteExchange(context.Background(), entryCert, &failedReport); err != nil {
+		t.Fatal(err)
+	}
+
+	// Put the landing into maintenance. Neither failed nor expired checks may
+	// retry or wake the entry while the landing is suspended.
+	if err := s.SetAvailability("landing-example", "maintenance", time.Time{}, s.availability.Revision); err != nil {
+		t.Fatal(err)
+	}
+	session := &nodeEventSession{wake: make(chan struct{}, 1), cancel: func() {}}
+	s.nodeEvents.replace(entryCert, session)
+	defer s.nodeEvents.remove(entryCert, session)
+
+	aged := s.nodes[landingCert].Checks["entry-example"]
+	aged.IssuedAt = time.Now().UTC().Add(-10 * time.Minute)
+	aged.ReceivedAt = time.Now().UTC().Add(-5 * time.Minute)
+	s.nodes[landingCert].Checks["entry-example"] = aged
+
+	obsMaint := good.clone()
+	obsMaint.EntryHealth.SampledAt = nextObservationTime(s.nodes[entryCert].EntryHealthBarrierAt)
+	if _, err := s.Exchange(context.Background(), entryCert, &obsMaint); err != nil {
+		t.Fatal(err)
+	}
+	reportRuntime(t, s, landingCert, s.nodes[landingCert].Desired)
+
+	duringMaint := s.nodes[landingCert].Checks["entry-example"]
+	if duringMaint.Request.AttemptID != first.AttemptID || duringMaint.Result == nil || duringMaint.Retries != 0 {
+		t.Fatalf("check retried while landing was suspended: %+v", duringMaint)
+	}
+	if mask, ok := s.nodeEvents.take(entryCert, session); !ok || mask&nodeSignalRoute != 0 {
+		t.Fatalf("unexpected nodeSignalRoute wakeup during landing maintenance: ok=%v mask=%d", ok, mask)
+	}
+
+	// An expired pending check on the suspended landing must not reissue either.
+	maintPendingAt := time.Now().UTC()
+	simMaint := refreshNodesForReconcile(s.nodes, maintPendingAt)
+	simLanding := simMaint[landingCert]
+	pendingAged := simLanding.Checks["entry-example"]
+	pendingAged.IssuedAt = maintPendingAt.Add(-routeCheckAttemptTTL - time.Minute)
+	pendingAged.Result = nil
+	pendingAged.ReceivedAt = time.Time{}
+	simLanding.Checks["entry-example"] = pendingAged
+	simMaint[landingCert] = simLanding
+	if err := reconcileOwnedRouteChecks(simMaint, s.business, maintPendingAt, s.effectiveAvailabilities()); err != nil {
+		t.Fatal(err)
+	}
+	if got := simMaint[landingCert].Checks["entry-example"]; got.Request.AttemptID != first.AttemptID || got.Retries != 0 {
+		t.Fatalf("expired pending check reissued while landing was suspended: %+v", got)
+	}
+
+	// Resume the landing: checks must wait until the landing sends a fresh
+	// post-resume heartbeat, then reissue with IssuedAt > recoveryBarrier and Retries = 0.
+	if err := s.SetAvailability("landing-example", "resume", time.Time{}, s.availability.Revision); err != nil {
+		t.Fatal(err)
+	}
+	landingBarrier := s.recoveryBarrier("landing-example")
+	landingNode := s.nodes[landingCert]
+	if !landingNode.ReportedAt.Before(landingBarrier) {
+		landingNode.ReportedAt = landingBarrier.Add(-time.Second)
+		s.nodes[landingCert] = landingNode
+	}
+
+	obsPreLanding := good.clone()
+	obsPreLanding.EntryHealth.SampledAt = nextObservationTime(s.nodes[entryCert].EntryHealthBarrierAt)
+	if _, err := s.Exchange(context.Background(), entryCert, &obsPreLanding); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.nodes[landingCert].Checks["entry-example"]; got.Request.AttemptID != first.AttemptID || got.Retries != 0 {
+		t.Fatalf("check reissued before post-resume landing heartbeat: %+v", got)
+	}
+
+	reportRuntime(t, s, landingCert, s.nodes[landingCert].Desired)
+	postResume := s.nodes[landingCert].Checks["entry-example"]
+	if postResume.Request.AttemptID == first.AttemptID || postResume.Result != nil || postResume.Retries != 0 || !postResume.IssuedAt.After(landingBarrier) {
+		t.Fatalf("post-resume check did not reset cleanly past landing barrier %v: %+v", landingBarrier, postResume)
+	}
+	if mask, ok := s.nodeEvents.take(entryCert, session); !ok || mask&nodeSignalRoute == 0 {
+		t.Fatalf("expected nodeSignalRoute wakeup after landing resume: ok=%v mask=%d", ok, mask)
+	}
+
+	pending, err = s.RouteExchange(context.Background(), entryCert, nil)
+	if err != nil || len(pending) != 1 || pending[0].AttemptID != postResume.Request.AttemptID {
+		t.Fatalf("expected post-resume check from RouteExchange, got %+v err=%v", pending, err)
+	}
+	passReport := RouteProbeResult{
+		AttemptID:    postResume.Request.AttemptID,
+		SnapshotID:   postResume.Request.SnapshotID,
+		EntryID:      postResume.Request.EntryID,
+		LandingID:    postResume.Request.LandingID,
+		Revision:     postResume.Request.Revision,
+		ConfigSHA256: postResume.Request.ConfigSHA256,
+		CheckedAt:    time.Now().UTC(),
+		TLSVerified:  true,
+		HTTPStatus:   200,
+		ObservedExit: postResume.Request.ExpectedExit,
+		Passed:       true,
+	}
+	if _, err := s.RouteExchange(context.Background(), entryCert, &passReport); err != nil {
+		t.Fatal(err)
+	}
+	if inv := s.Business(); len(inv.Routes) != 1 || inv.Routes[0].State != "verified" {
+		t.Fatalf("route did not become verified after landing resume: %+v", inv.Routes)
+	}
+	gate, err := s.AcceptLandingRoutes(first.LandingID, first.SnapshotID, first.Revision, first.ConfigSHA256)
+	if err != nil || !gate.RoutesPassed || gate.Reason != "verified" {
+		t.Fatalf("landing acceptance rejected post-resume check: %+v err=%v", gate, err)
 	}
 }
