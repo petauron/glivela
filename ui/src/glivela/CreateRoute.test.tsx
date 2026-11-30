@@ -109,7 +109,7 @@ it("keeps landingAddress empty for dual-stack backend default, allows explicit a
       );
     });
 
-    const pooledModeBtn = [...div.querySelectorAll("button")].find((b) => b.textContent === "三跳中转池") as HTMLButtonElement;
+    const pooledModeBtn = [...div.querySelectorAll("button")].find((b) => b.textContent === "三跳代理") as HTMLButtonElement;
     await act(async () => pooledModeBtn.click());
 
     const selectSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;

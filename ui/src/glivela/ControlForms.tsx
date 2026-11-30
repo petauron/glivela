@@ -136,9 +136,10 @@ export function CreateRoute({ inventory, names, regions, disabled, save, latenci
     void save("routes", payload);
   }}><FieldGroup>
     <div className="gl-segment" role="group" aria-label="线路类型">
-      <button type="button" aria-pressed={mode === "two-hop"} onClick={() => { setMode("two-hop"); setEgressID(""); }}>两跳固定落地</button>
-      <button type="button" aria-pressed={mode === "pooled"} onClick={() => { setMode("pooled"); setEgressID(""); }}>三跳中转池</button>
+      <button type="button" aria-pressed={mode === "two-hop"} onClick={() => { setMode("two-hop"); setEgressID(""); }}>双跳代理</button>
+      <button type="button" aria-pressed={mode === "pooled"} onClick={() => { setMode("pooled"); setEgressID(""); }}>三跳代理</button>
     </div>
+    <FieldDescription>{mode === "pooled" ? "入口 → 中继 → 出口" : "入口 → 出口"}</FieldDescription>
     <Field><FieldLabel htmlFor={`${formID}-account`}>账户</FieldLabel><SelectControl id={`${formID}-account`} aria-label="账户" required disabled={disabled} value={accountID} onValueChange={setAccountID} placeholder="请选择" options={inventory.accounts.map(a => ({ value: a.account.id, label: a.account.displayName }))} /></Field>
     <Field><FieldLabel htmlFor={`${formID}-entry`}>入口</FieldLabel><SelectControl id={`${formID}-entry`} aria-label="入口" required disabled={disabled} value={entryID} onValueChange={value => { setEntryID(value); setEgressID(""); }} placeholder="请选择" options={inventory.runtimes.filter(n => n.role === "entry").map(n => ({ value: n.id, label: `${formatNodeWithFlag(names.get(n.id) ?? n.id, regions?.get(n.id))}${mode === "pooled" && !n.relayPoolCapable ? "（尚未上报中转池能力）" : ""}` }))} /></Field>
     {mode === "pooled" ? <>
@@ -180,14 +181,14 @@ export function CreateRoute({ inventory, names, regions, disabled, save, latenci
         <Field><FieldLabel htmlFor={`${formID}-expected-exit`}>期望出口 IP（可选）<Input id={`${formID}-expected-exit`} disabled={disabled} placeholder={selectedLandingRuntime?.egressIp ? `默认：${selectedLandingRuntime.egressIp}` : "留空沿用落地默认出口"} value={expectedExit} onChange={event => setExpectedExit(event.target.value)} /></FieldLabel></Field>
       </div>
       <Field><FieldLabel htmlFor={`${formID}-ingress-family`}>入口到中转地址族</FieldLabel><SelectControl id={`${formID}-ingress-family`} aria-label="入口到中转地址族" disabled={disabled} value={ingressFamily} onValueChange={setIngressFamily} options={[{ value: "auto", label: "自动（优先兼容的 IPv6 / IPv4）" }, { value: "ipv4", label: "仅 IPv4" }, { value: "ipv6", label: "仅 IPv6" }]} /></Field>
-      {entry && !entryCapableForPool ? <p role="alert" className="gl-inline-error">该入口尚未上报中转池渲染能力，暂不可提交三跳池化线路；请先升级入口并确认回执能力。</p> : null}
+      {entry && !entryCapableForPool ? <p role="alert" className="gl-inline-error">该入口尚未上报中转池渲染能力，暂不可提交三跳代理；请先升级入口并确认回执能力。</p> : null}
     </> : <>
       <Field><FieldLabel htmlFor={`${formID}-landing`}>已授权落地</FieldLabel><SelectControl id={`${formID}-landing`} aria-label="已授权落地" required disabled={disabled} value={egressID} onValueChange={setEgressID} placeholder="请选择" options={twoHopLandings.map(id => ({ value: id, label: `${formatNodeWithFlag(names.get(id) ?? id, regions?.get(id))}${optionLatency(latencies.get(latencyKey(entryID, id)), now, latencyFailed)}` }))} /></Field>
       {entryID && egressID ? <div className="text-sm"><span className="text-muted-foreground">落地传输端口 TCP 1080 参考延迟：</span><LatencyCell value={latencies.get(latencyKey(entryID, egressID))} now={now} failed={latencyFailed} /></div> : null}
     </>}
     <Field><FieldLabel className="gl-toggle-label" htmlFor={`${formID}-udp`}>启用 UDP（XUDP）<input id={`${formID}-udp`} className="gl-toggle" type="checkbox" role="switch" disabled={disabled} checked={udp} onChange={event => setUdp(event.target.checked)} /></FieldLabel><FieldDescription>在既有 SS2022 TCP 隧道内承载 XUDP；UDP 443 保持阻断。</FieldDescription></Field>
-    <Field><FieldLabel className="gl-toggle-label" htmlFor={`${formID}-hide-native`}>隐藏入口直连<input id={`${formID}-hide-native`} className="gl-toggle" type="checkbox" role="switch" aria-describedby={`${formID}-hide-native-hint`} disabled={disabled} checked={hideNative} onChange={event => setHideNative(event.target.checked)} /></FieldLabel><FieldDescription id={`${formID}-hide-native-hint`}>在订阅中隐藏该入口的 VLESS 直连节点，仅保留转发线路；保留原身份与历史流量。</FieldDescription></Field>
-    <Button type="submit" disabled={disabled || !canSubmit}>{mode === "pooled" ? "新增三跳池化线路" : "新增线路"}</Button>
+    <Field><FieldLabel className="gl-toggle-label" htmlFor={`${formID}-hide-native`}>隐藏单跳 VLESS<input id={`${formID}-hide-native`} className="gl-toggle" type="checkbox" role="switch" aria-describedby={`${formID}-hide-native-hint`} disabled={disabled} checked={hideNative} onChange={event => setHideNative(event.target.checked)} /></FieldLabel><FieldDescription id={`${formID}-hide-native-hint`}>在订阅中隐藏该入口的单跳 VLESS 节点，保留原身份与历史流量。</FieldDescription></Field>
+    <Button type="submit" disabled={disabled || !canSubmit}>{mode === "pooled" ? "新增三跳代理" : "新增线路"}</Button>
   </FieldGroup></form>;
 }
 

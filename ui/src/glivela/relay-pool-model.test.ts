@@ -1783,12 +1783,12 @@ describe("buildCorridorTopologyLayout", () => {
       hostId: "host-hub",
       sameHostDirectOut: true,
       isHostRef: true,
-      badgeText: "本机直出",
+      badgeText: "同机落地",
     });
     // Shared entry from the relay corridor appears first and is marked as a host reference with hideNative preserved
     expect(companion.entries.map((e) => e.entryId)).toEqual(["e-shared", "e-direct-only"]);
     expect(companion.entries[0]).toMatchObject({ isHostRef: true, hideNative: true });
-    expect(companion.entries[0].sublabel).toContain("隐藏直连");
+    expect(companion.entries[0].sublabel).toContain("隐藏单跳 VLESS");
     expect(companion.entries[1]).toMatchObject({ isHostRef: false });
   });
 
@@ -1824,7 +1824,7 @@ describe("buildCorridorTopologyLayout", () => {
     const layout = buildCorridorTopologyLayout({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false, routeTraffic });
     const corridor = layout.corridors[0];
     expect(corridor.directBadge).toMatchObject({ tone: "warning", partial: true });
-    expect(corridor.directBadge?.text).toBe("直连（2 条 · 1 可用）");
+    expect(corridor.directBadge?.text).toBe("双跳（2 条 · 1 可用）");
     expect(corridor.paths.filter((p) => p.arrowEnd)).toHaveLength(1);
     const okBranch = corridor.paths.find((p) => p.id === "corridor-direct-l-mix-e-ready")!;
     const unvBranch = corridor.paths.find((p) => p.id === "corridor-direct-l-mix-e-unv")!;
@@ -2343,9 +2343,9 @@ describe("buildCorridorTopologyLayout", () => {
 
     // Aggregated direct path sums rt-d1 (1000/0) + rt-d2 (2000/1000) once -> 3000/1000
     const directCorridor = layout.corridors.find((c) => c.id === "corridor-direct-l-direct")!;
-    expect(directCorridor.title).toBe("直连 · 直连出口");
-    expect(directCorridor.directBadge?.text).toBe("直连（2 条）");
-    expect(directCorridor.exits[0].badgeText).toBe("直连");
+    expect(directCorridor.title).toBe("双跳代理 · 直连出口");
+    expect(directCorridor.directBadge?.text).toBe("双跳（2 条）");
+    expect(directCorridor.exits[0].badgeText).toBe("落地");
     expect(directCorridor.subtitle).not.toContain("无中转");
     const directPath = directCorridor.paths[0];
     expect(directPath.traffic).toMatchObject({ state: "active", uploadBytesPerSec: 3000, downloadBytesPerSec: 1000 });

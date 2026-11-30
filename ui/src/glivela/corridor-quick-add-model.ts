@@ -405,7 +405,7 @@ export function evaluateQuickAddEntryCandidates(
         } else if (draft.relayMode === "direct") {
           const unauthorizedExits = missingExitIds.filter((exitId) => !rt.peers.includes(exitId));
           if (unauthorizedExits.length > 0) {
-            reasons.push(`尚未授权直连至「${unauthorizedExits.map(nodeName).join("、")}」`);
+            reasons.push(`尚未授权使用落地「${unauthorizedExits.map(nodeName).join("、")}」`);
           }
         } else {
           const incompatibleExits: Array<{ exitId: string; reason: string }> = [];
@@ -544,7 +544,7 @@ export function validateCorridorQuickAddDraft(
     : undefined;
   if (draft.relayMode === "existing-pool") {
     if (!pool) {
-      blockingSet.add("目标中转池已不存在，已阻止保存（不会降级为直达）。");
+      blockingSet.add("目标中转池已不存在，请返回线路页重新选择。");
     } else if (pool.members.length === 0) {
       blockingSet.add(`中转池「${pool.name}」暂无候选成员，当前无法承接新线路。`);
     } else {
@@ -653,7 +653,7 @@ export function validateCorridorQuickAddDraft(
     }
     if (draft.relayMode === "direct") {
       if (!entry.peers.includes(landing.id)) {
-        blockingSet.add(`入口「${nodeName(entry.id)}」未授权直连固定出口「${nodeName(landing.id)}」。`);
+        blockingSet.add(`入口「${nodeName(entry.id)}」尚未获得固定落地「${nodeName(landing.id)}」的授权。`);
       }
     } else if (preflightMembers.length > 0) {
       const preflight = evaluatePooledPreflightForEntries({
@@ -871,7 +871,7 @@ export async function executeCorridorQuickAddSave(params: {
     workingSession = {
       ...workingSession,
       phase: "partial",
-      summaryMessage: "目标中转池未指定，已阻止降级为直达保存。",
+      summaryMessage: "请返回线路页选择三跳代理使用的中转池。",
     };
     commitProgress();
     return { draft: workingDraft, session: workingSession };

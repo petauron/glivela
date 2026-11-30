@@ -13,9 +13,13 @@ import {
   buildRouteChangePayload,
   formatSampleAge,
   indexTwoHopLatencies,
+  routeTopologyKind,
   summarizePooledRoute,
   type PooledRouteSummary,
 } from "./relay-pool-model";
+
+const proxyTypeLabel = (route: Route) =>
+  routeTopologyKind(route) === "two-hop" ? "双跳代理" : "三跳代理";
 
 function PooledLatencyCell({ summary }: { summary: PooledRouteSummary }) {
   if (summary.blockedByEmptyPool) {
@@ -27,7 +31,7 @@ function PooledLatencyCell({ summary }: { summary: PooledRouteSummary }) {
   }
   if (summary.bestDelayMs != null) {
     return (
-      <div className="gl-pooled-telemetry-cell" title="入口 burstObservatory 完整路径采样（低频，非直连 TCP 1080 延迟）。">
+      <div className="gl-pooled-telemetry-cell" title="入口 burstObservatory 对经过中转池的完整路径采样。">
         <span className="gl-latency-value" data-tone={summary.bestDelayMs > 100 ? "slow" : "fast"}>
           {summary.bestDelayMs} ms
         </span>
@@ -161,7 +165,7 @@ export function RouteWorkspace({
   };
 
   const matchesSearch = (row: Route, q: string) =>
-    `${label(row)} ${row.name ?? ""} ${row.id} ${nodeName(row.entryId)} ${nodeRegionSearchText(regions?.get(row.entryId))} ${row.relayId ? `${nodeName(row.relayId)} ${nodeRegionSearchText(regions?.get(row.relayId))}` : ""} ${poolName(row.relayPoolId)} ${poolName(row.pendingRelayPoolId)} ${landingIds(row).map((id) => `${groupedName(row, id)} ${nodeRegionSearchText(regions?.get(id))}`).join(" ")} ${accountName(row.accountId)}`
+    `${proxyTypeLabel(row)} ${label(row)} ${row.name ?? ""} ${row.id} ${nodeName(row.entryId)} ${nodeRegionSearchText(regions?.get(row.entryId))} ${row.relayId ? `${nodeName(row.relayId)} ${nodeRegionSearchText(regions?.get(row.relayId))}` : ""} ${poolName(row.relayPoolId)} ${poolName(row.pendingRelayPoolId)} ${landingIds(row).map((id) => `${groupedName(row, id)} ${nodeRegionSearchText(regions?.get(id))}`).join(" ")} ${accountName(row.accountId)}`
       .toLocaleLowerCase()
       .includes(q.toLocaleLowerCase());
   const matchesFilter = (row: Route, f: string) =>
@@ -227,7 +231,7 @@ export function RouteWorkspace({
 
   const reason = (row: Route, landingId: string) => {
     if (!row.enabled) return "该线路已停用。";
-    if (isThreeHop(row)) return "暂不支持三跳测速。";
+    if (isThreeHop(row)) return "请通过客户端测量三跳代理的速度。";
     if (!listState(row).enabled) return listState(row).detail;
     const authorized = inventory.routes.some(
       (route) =>
@@ -359,6 +363,7 @@ export function RouteWorkspace({
                     const summary = pooledSummary(row);
                     const name = groupedName(row, landingId);
                     const meta = [
+                      proxyTypeLabel(row),
                       row.relayPoolId
                         ? `经池 ${poolName(row.relayPoolId)} (${summary?.admittedCount ?? 0}/${summary?.totalMembers ?? 0})`
                         : row.relayId
@@ -367,7 +372,7 @@ export function RouteWorkspace({
                       row.pendingLegacyCutover ? `待切池 ${poolName(row.pendingRelayPoolId)}` : "",
                       row.retiringLegacyTransport ? "旧三跳退场中" : "",
                       row.name ?? "",
-                      row.hideNative ? (row.enabled ? "隐藏直连" : "已设隐藏直连") : "",
+                      row.hideNative ? (row.enabled ? "隐藏单跳 VLESS" : "已设隐藏单跳 VLESS") : "",
                       inventory.accounts.length > 1 ? accountName(row.accountId) : "",
                     ]
                       .filter(Boolean)
@@ -402,7 +407,7 @@ export function RouteWorkspace({
                         </td>
                         <td>
                           {row.landingGroup?.active ? "—" : row.relayPoolId ? (
-                            <span className="gl-secondary">池化三跳</span>
+                            <span className="gl-secondary">三跳代理 · 中转池</span>
                           ) : row.relayId ? (
                             "—"
                           ) : (
@@ -432,7 +437,7 @@ export function RouteWorkspace({
                 {rows.length === 0
                   ? inventory.accounts.length === 0
                     ? "还没有账户"
-                    : "还没有配置线路"
+                    : "还没有配置转发线路"
                   : "没有匹配的线路"}
               </h3>
               {rows.length === 0 && inventory.accounts.length === 0 ? (
@@ -495,6 +500,7 @@ export function RouteWorkspace({
           <div className="gl-route-definitions">
             {(
               [
+                { title: "线路类型", value: proxyTypeLabel(current) },
                 { title: "入口", value: nodeName(current.entryId), nodeId: current.entryId },
                 ...(current.relayPoolId
                   ? [
@@ -511,7 +517,7 @@ export function RouteWorkspace({
                 ...(current.ingressFamily ? [{ title: "入中转地址族", value: current.ingressFamily.toUpperCase() }] : []),
                 { title: "账户", value: accountName(current.accountId) },
                 {
-                  title: "入口直连",
+                  title: "单跳 VLESS",
                   value: current.hideNative
                     ? current.enabled
                       ? "已隐藏"
@@ -547,13 +553,13 @@ export function RouteWorkspace({
           <p className="gl-context-copy">
             {current.hideNative
               ? current.enabled
-                ? "订阅中已隐藏此入口的 VLESS 直连节点，保留身份与历史流量；修改后请刷新订阅。"
+                ? "订阅中已隐藏此入口的单跳 VLESS 节点，保留身份与历史流量。修改后请刷新订阅。"
                 : hiddenBySibling(current)
-                  ? "此线路已设隐藏且当前停用，但同入口另有启用中的转发线路隐藏了 VLESS 直连。"
-                  : "已设置隐藏此入口的 VLESS 直连；重新启用该线路后生效，保留身份与历史流量。"
+                  ? "同入口的其他启用线路已隐藏单跳 VLESS 节点。"
+                  : "重新启用此线路后，订阅将隐藏该入口的单跳 VLESS 节点，保留身份与历史流量。"
               : hiddenBySibling(current)
-                ? "此线路未设置隐藏直连，但同入口另有启用中的转发线路隐藏了 VLESS 直连；需全部关闭隐藏后才会恢复显示。"
-                : "订阅中同时保留此入口的直连节点。"}
+                ? "同入口的其他启用线路已隐藏单跳 VLESS 节点。关闭所有隐藏设置后可恢复显示。"
+                : "此线路保留入口的单跳 VLESS 订阅项。"}
           </p>
 
           {current.pendingLegacyCutover ? (
@@ -660,7 +666,7 @@ export function RouteWorkspace({
               )}
             </section>
           ) : current.relayId ? (
-            <p className="gl-context-copy">三跳线路暂不显示直连测速或 MTU 结果；请通过客户端验证。</p>
+            <p className="gl-context-copy">请通过客户端验证三跳代理的速度和 MTU。</p>
           ) : (
             <>
               <section className="gl-route-latencies">
@@ -715,7 +721,7 @@ export function RouteWorkspace({
               disabled={disabled || !inventory.accounts.some((a) => a.account.id === current.accountId)}
               onClick={() => toggleHideNative(current)}
             >
-              {current.hideNative ? "显示入口直连" : "隐藏入口直连"}
+              {current.hideNative ? "显示单跳 VLESS" : "隐藏单跳 VLESS"}
             </Button>
             <Button
               className="gl-wide"

@@ -1085,8 +1085,8 @@ export function RelayTopology({
         badgeTone: status.tone as "good" | "warning" | "bad" | "muted",
         summary:
           uniqueRouteCount === 0
-            ? `${name} 当前未配置转发线路，可直接承载客户端接入。`
-            : `${name} 当前关联 ${uniqueRouteCount} 条转发线路（直连 ${directRoutes.length} · 固定中转 ${relayRoutes.length} · 池化 ${pooledRouteIds.size}）。`,
+            ? `${name} 当前未配置转发线路。`
+            : `${name} 当前关联 ${uniqueRouteCount} 条转发线路（双跳代理 ${directRoutes.length} · 固定中转 ${relayRoutes.length} · 池化 ${pooledRouteIds.size}）。`,
         directRoutes,
         relayRoutes,
         pooledPaths,
@@ -1128,7 +1128,7 @@ export function RelayTopology({
         summary:
           totalIn === 0 && relayThrough.length === 0 && outRouteCount === 0
             ? `${name} 当前未参与转发路径，运行状态：${formatRevisionReceipt(rt?.revision, rt?.appliedRevision, Boolean(rt?.runtimeReady))}。`
-            : `${name} 作为最终出口接收 ${directIn.length} 条直连、${relayIn.length} 条固定中转到达、${new Set(pooledIn.map((p) => p.route.id)).size} 条池化线路。${relayThrough.length > 0 ? `该主机同时承担固定中转（转发 ${relayThrough.length} 条至其他出口，点选中间中转枢纽可查看完整中转路径）。` : ""}${outRouteCount > 0 ? `同时作为入口发起 ${outRouteCount} 条转发线路。` : ""}`,
+            : `${name} 作为最终出口接收 ${directIn.length} 条双跳代理、${relayIn.length} 条固定中转到达、${new Set(pooledIn.map((p) => p.route.id)).size} 条三跳代理。${relayThrough.length > 0 ? `该主机同时承担固定中转（转发 ${relayThrough.length} 条至其他出口，点选中间中转枢纽可查看完整中转路径）。` : ""}${outRouteCount > 0 ? `同时作为入口发起 ${outRouteCount} 条转发线路。` : ""}`,
         directRoutes,
         relayRoutes,
         pooledPaths,
@@ -1154,7 +1154,7 @@ export function RelayTopology({
         badgeTone: status.tone as "good" | "warning" | "bad" | "muted",
         summary:
           directSelf.length > 0
-            ? `${name} 当前同时承担 ${directSelf.length} 条独立直出走廊线路与 ${relayThrough.length} 条固定单中转转发（通往 ${destCount} 个固定出口）。`
+            ? `${name} 当前是 ${directSelf.length} 条双跳代理的出口，也是 ${relayThrough.length} 条三跳代理的固定中继（通往 ${destCount} 个固定出口）。`
             : `${name} 当前作为固定单中转，转发 ${relayThrough.length} 条线路至 ${destCount} 个固定出口。`,
         directRoutes: directSelf,
         relayRoutes: relayThrough,
@@ -1179,12 +1179,12 @@ export function RelayTopology({
         heading: `中转池：${name}`,
         badge:
           boundRoutes.length === 0
-            ? "当前未绑定池化线路"
+            ? "当前未绑定三跳代理"
             : allBlocked
               ? "池空阻断"
               : blockedBoundCount > 0
-                ? `${boundRoutes.length} 条池化线路 · ${blockedBoundCount} 条受阻`
-                : `${boundRoutes.length} 条池化线路`,
+                ? `${boundRoutes.length} 条三跳代理 · ${blockedBoundCount} 条受阻`
+                : `${boundRoutes.length} 条三跳代理`,
         badgeTone: (boundRoutes.length === 0
           ? "muted"
           : allBlocked
@@ -1194,8 +1194,8 @@ export function RelayTopology({
               : "good") as "good" | "warning" | "bad" | "muted",
         summary:
           boundRoutes.length === 0
-            ? `中转池「${name}」当前没有已绑定的池化线路，因此未在拓扑流向中连线；可在「高级管理」查看成员或在「新增线路」时选用。`
-            : `中转池「${name}」共绑定 ${boundRoutes.length} 条池化线路、配置 ${pool.members.length} 个成员。${
+            ? `中转池「${name}」当前没有已绑定的三跳代理，因此未在拓扑流向中连线；可在「高级管理」查看成员或在「新增线路」时选用。`
+            : `中转池「${name}」共绑定 ${boundRoutes.length} 条三跳代理、配置 ${pool.members.length} 个成员。${
                 allBlocked
                   ? "当前全部启用线路均无可用候选（按安全策略阻断，不回退直连）。"
                   : blockedBoundCount > 0
@@ -1259,7 +1259,7 @@ export function RelayTopology({
       return `固定出口 ${nodeTitle(hovered.id)}：点击可固定查看所有来源入口与状态。`;
     }
     if (hovered?.kind === "legacy-relay") {
-      return `固定中转枢纽 ${nodeTitle(normalizeLegacyRelayId(hovered.id))}：点击可查看直连出站与经此中转的完整路径。`;
+      return `固定中转枢纽 ${nodeTitle(normalizeLegacyRelayId(hovered.id))}：点击可查看同机落地和经此中转的路径。`;
     }
     if (hovered?.kind === "pool") {
       const pool = allInventoryPools.find((p) => p.id === hovered.id);
@@ -1269,19 +1269,19 @@ export function RelayTopology({
       return `池成员 ${nodeTitle(hovered.nodeId)}：点击可查看路径状态（实时上下行按整池线路测量，不代表单成员独立流量）。`;
     }
     if (filter === "relay") {
-      return `当前高亮 ${summary.fixedRelayRouteCount} 条固定中转线路。`;
+      return `当前高亮 ${summary.fixedRelayRouteCount} 条使用固定中继的三跳代理。`;
     }
     if (filter === "pooled") {
-      return `当前高亮 ${summary.pooledRouteCount} 条动态池化线路（共 ${summary.activePoolCount} 个在用中转池）。`;
+      return `当前高亮 ${summary.pooledRouteCount} 条使用中转池的三跳代理（共 ${summary.activePoolCount} 个在用中转池）。`;
     }
     if (filter === "direct") {
-      return `当前高亮 ${summary.directRouteCount} 条直连线路。`;
+      return `当前高亮 ${summary.directRouteCount} 条双跳代理。`;
     }
     if (summary.totalRouteCount === 0) {
       return "当前尚未配置转发线路；已有主机列于下方，点击顶部「新增线路」即可创建第一条线路。";
     }
-    const parts: string[] = [`共 ${summary.totalRouteCount} 条运行线路`];
-    if (summary.directRouteCount > 0) parts.push(`${summary.directRouteCount} 条直连`);
+    const parts: string[] = [`共 ${summary.totalRouteCount} 条转发线路`];
+    if (summary.directRouteCount > 0) parts.push(`${summary.directRouteCount} 条双跳代理`);
     if (summary.fixedRelayRouteCount > 0) parts.push(`${summary.fixedRelayRouteCount} 条固定中转`);
     if (summary.pooledRouteCount > 0) parts.push(`${summary.pooledRouteCount} 条动态池化`);
     return `点击或悬停任意节点即可高亮其完整走向（从哪进 → 经过哪里 → 到哪出）。当前${parts.join("，")}。`;
@@ -1446,7 +1446,7 @@ export function RelayTopology({
             </span>
           </div>
           <p className="gl-context-copy">
-            从左到右读懂每条线路：<strong>从哪进（入口）→ 经过哪里（直连或实际中转）→ 到哪出（固定出口）</strong>。
+            <strong>双跳代理 · 入口 → 出口。三跳代理 · 入口 → 中继 → 出口。</strong>
             {prefersReducedMotion ? "（系统已开启减少动态效果，实测光点保持静止）" : ""}
           </p>
         </div>
@@ -1484,21 +1484,15 @@ export function RelayTopology({
         </div>
 
         <div className="gl-corridor-kpi">
-          <span className="gl-corridor-kpi-label">直连</span>
-          <strong className="gl-corridor-kpi-value">{summary.directRouteCount} 条直连</strong>
+          <span className="gl-corridor-kpi-label">双跳代理</span>
+          <strong className="gl-corridor-kpi-value">{summary.directRouteCount} 条双跳代理</strong>
           <span className="gl-corridor-kpi-sub">
-            {summary.directRouteCount > 0 ? "入口直连固定出口" : "当前未配置直连线路"}
+            {summary.directRouteCount > 0 ? "入口 → 出口" : "当前未配置双跳代理"}
           </span>
         </div>
 
         <div className="gl-corridor-kpi">
-          <span className="gl-corridor-kpi-label">
-            {summary.pooledRouteCount > 0 && summary.fixedRelayRouteCount === 0
-              ? "动态中转池转发"
-              : summary.pooledRouteCount > 0
-                ? "中转转发线路（固定 / 池化）"
-                : "当前经固定中转"}
-          </span>
+          <span className="gl-corridor-kpi-label">三跳代理</span>
           <strong className="gl-corridor-kpi-value">
             {transitTotal > 0
               ? summary.pooledRouteCount > 0 && summary.fixedRelayRouteCount === 0
@@ -1506,7 +1500,7 @@ export function RelayTopology({
                 : summary.pooledRouteCount > 0
                   ? `${transitTotal} 条中转`
                   : `${summary.fixedRelayRouteCount} 条固定中转`
-              : "0 条中转线路"}
+              : "0 条三跳代理"}
           </strong>
           <span className="gl-corridor-kpi-sub">
             {summary.pooledRouteCount > 0 && summary.fixedRelayRouteCount > 0
@@ -1515,7 +1509,7 @@ export function RelayTopology({
                 ? `分布在 ${summary.activePoolCount} 个在用中转池${summary.blockedPooledRouteCount > 0 ? ` · 其中 ${summary.blockedPooledRouteCount} 条池空阻断` : ""}`
                 : summary.fixedRelayRouteCount > 0
                   ? "当前按已配置固定单中转路径运行"
-                  : "当前未配置三跳中转线路"}
+                  : "当前未配置三跳代理"}
           </span>
         </div>
       </div>
@@ -1543,7 +1537,7 @@ export function RelayTopology({
                   setSelection(null);
                 }}
               >
-                固定中转（{summary.fixedRelayRouteCount}）
+                三跳 · 固定中继（{summary.fixedRelayRouteCount}）
               </button>
             ) : null}
             {summary.pooledRouteCount > 0 ? (
@@ -1555,7 +1549,7 @@ export function RelayTopology({
                   setSelection(null);
                 }}
               >
-                池化中转（{summary.pooledRouteCount}）
+                三跳 · 中转池（{summary.pooledRouteCount}）
               </button>
             ) : null}
             {summary.directRouteCount > 0 ? (
@@ -1567,7 +1561,7 @@ export function RelayTopology({
                   setSelection(null);
                 }}
               >
-                直连（{summary.directRouteCount}）
+                双跳代理（{summary.directRouteCount}）
               </button>
             ) : null}
           </div>
@@ -1588,7 +1582,7 @@ export function RelayTopology({
             {summary.directRouteCount > 0 ? (
               <span className="gl-corridor-legend-item">
                 <span className="gl-corridor-swatch-line" data-tone="direct" />
-                直连
+                双跳代理
               </span>
             ) : null}
             {corridors.some((c) => c.paths.some((p) => p.tone === "blocked")) ? (
@@ -1730,7 +1724,7 @@ export function RelayTopology({
 
                 <rect x={430} y={6} width={444} height={36} rx={9} className="gl-corridor-guide-box" />
                 <text x={446} y={29} className="gl-corridor-guide-text">
-                  ② 经过哪里 · 实际转发方式（直连 / 中转）
+                  ② 代理路径
                 </text>
 
                 <rect x={1012} y={6} width={328} height={36} rx={9} className="gl-corridor-guide-box" />
@@ -2854,7 +2848,7 @@ export function RelayTopology({
 
           {focusContent.directRoutes.length > 0 ? (
             <div className="gl-corridor-focus-list">
-              <h4>直连线路（{focusContent.directRoutes.length} 条）</h4>
+              <h4>双跳代理（{focusContent.directRoutes.length} 条）</h4>
               <ul>
                 {focusContent.directRoutes.map((edge) => {
                   const st = twoHopStatusText(edge);
@@ -2920,7 +2914,7 @@ export function RelayTopology({
 
           {focusContent.relayRoutes.length > 0 ? (
             <div className="gl-corridor-focus-list">
-              <h4>固定中转线路（{focusContent.relayRoutes.length} 条）</h4>
+              <h4>三跳代理 · 固定中继（{focusContent.relayRoutes.length} 条）</h4>
               <ul>
                 {focusContent.relayRoutes.map((edge) => {
                   const readiness = routeReadinessState(edge.route, edge.suspended);
@@ -2970,7 +2964,7 @@ export function RelayTopology({
 
           {pooledFocusRouteRates.length > 0 ? (
             <div className="gl-corridor-focus-list">
-              <h4>池化线路实时上下行（线路级 · 未按单成员拆分）</h4>
+              <h4>三跳代理实时上下行（按线路统计）</h4>
               <ul>
                 {pooledFocusRouteRates.map((item) => (
                   <li key={`pool-rate-${item.routeId}`}>
@@ -2990,7 +2984,7 @@ export function RelayTopology({
 
           {focusContent.pooledPaths.length > 0 ? (
             <div className="gl-corridor-focus-list">
-              <h4>池化三跳完整路径（{focusContent.pooledPaths.length} 条）</h4>
+              <h4>三跳代理完整路径（{focusContent.pooledPaths.length} 条）</h4>
               <ul>
                 {focusContent.pooledPaths.map((path) => {
                   const st = fullPathStatusText(path);
@@ -3014,7 +3008,7 @@ export function RelayTopology({
 
           {pooledLegLatencyTrends.length > 0 ? (
             <div className="gl-corridor-focus-list gl-corridor-pooled-leg-trends">
-              <h4>池化三跳逐段 TCP 延迟（最近 10 轮）</h4>
+              <h4>三跳代理分段 TCP 延迟（最近 10 轮）</h4>
               {pooledLegLatencyTrends.some((item) => item.latency.historyUnavailable) ? (
                 <p className="gl-context-copy">部分分段的延迟历史暂时不可用；当前探测结果仍按实测展示。</p>
               ) : null}

@@ -42,6 +42,7 @@ import { RouteOverview } from "./RouteOverview";
 import { RouteWorkspace } from "./RouteWorkspace";
 import { LandingGroupWorkspace, landingGroupTopology } from "./LandingGroups";
 import type { RouteCanvasPreset } from "./route-canvas-model";
+import { accountDisplayLabel } from "./route-delivery";
 
 export type RouteWorkspaceView = "overview" | "list" | "topology" | "manage";
 type SubTab = "pools" | "landings" | "observatory" | "cutover";
@@ -113,6 +114,17 @@ export function RelayPoolWorkspace({
   const manage = useControlRequest();
   const [uncontrolledView, setUncontrolledView] = useState<RouteWorkspaceView>(defaultView);
   const view: RouteWorkspaceView = controlledView ?? uncontrolledView;
+  const nativeEntries = useMemo(() => {
+    const byEntry = new Map<string, string[]>();
+    for (const { account, entryIds } of inventory.accounts) {
+      for (const entryId of entryIds ?? []) {
+        const accounts = byEntry.get(entryId);
+        if (accounts) accounts.push(account.id);
+        else byEntry.set(entryId, [account.id]);
+      }
+    }
+    return [...byEntry].sort(([a], [b]) => (names.get(a) ?? a).localeCompare(names.get(b) ?? b) || a.localeCompare(b));
+  }, [inventory.accounts, names]);
   const [listMounted, setListMounted] = useState(view === "list");
   useEffect(() => {
     if (view === "list") setListMounted(true);
@@ -471,6 +483,41 @@ export function RelayPoolWorkspace({
         </Button>
       </div>
 
+      {view !== "manage" && nativeEntries.length > 0 ? (
+        <details className="gl-context-details gl-native-entries">
+          <summary>
+            <strong>单跳代理</strong>
+            <small>入口兼作出口</small>
+            <span>{nativeEntries.length} 个已配置入口</span>
+          </summary>
+          <p>各协议的发布状态见对应账户订阅。</p>
+          <ul className="gl-overview-route-list" aria-label="已配置的单跳代理">
+            {nativeEntries.map(([entryId, accountIds]) => (
+              <li className="gl-overview-route-row" key={entryId}>
+                <strong><NodeLabel name={names.get(entryId) ?? entryId} regionCode={regions?.get(entryId)} /></strong>
+                <div className="gl-native-entry-accounts">
+                  {accountIds.map((accountId) => {
+                    const label = accountDisplayLabel(inventory.accounts, accountId);
+                    return onOpenAccountSubscription ? (
+                      <Button
+                        key={accountId}
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        aria-label={`查看 ${label} 的订阅`}
+                        onClick={() => onOpenAccountSubscription(accountId)}
+                      >
+                        {label}
+                      </Button>
+                    ) : <span key={accountId}>{label}</span>;
+                  })}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+
       {view === "overview" ? (
         <RouteOverview
           inventory={groupedOverview.inventory}
@@ -586,7 +633,7 @@ export function RelayPoolWorkspace({
           {pools.length === 0 ? (
             <div className="gl-empty">
               <h3>尚未创建中转池</h3>
-              <p>创建有序中转池后，即可在「线路」中点击「新增线路」为固定落地绑定三跳池化线路。</p>
+              <p>创建有序中转池后，即可在「线路」中点击「新增线路」为固定落地绑定三跳代理。</p>
             </div>
           ) : (
             <div className="gl-pools-grid">
@@ -873,7 +920,7 @@ export function RelayPoolWorkspace({
                         <span className="gl-status" data-tone={entry.runtimeReady ? "good" : "muted"}>
                           {formatRevisionReceipt(entry.revision, entry.appliedRevision, entry.runtimeReady)}
                         </span>
-                        <small className="gl-route-meta">{entry.relayPoolCapable ? "支持池化三跳" : "未上报池化能力"}</small>
+                        <small className="gl-route-meta">{entry.relayPoolCapable ? "支持中转池" : "未上报池化能力"}</small>
                       </td>
                       <td>
                         <div>IPv4: {cfg?.sourceIpv4 || entry.publicIpv4 || "—"}</div>
@@ -1104,7 +1151,7 @@ export function RelayPoolWorkspace({
                                   切窗迁移范围：上述清单中的受影响消费方将在目标监听切换为多用户 EIH 24000 后，随推进切窗统一切换至新凭据。
                                 </p>
                                 <p className="gl-context-copy">
-                                  进程重启影响：应用配置时会重启目标节点及上述入口节点上的整个 Glivela/Xray worker 进程，同一进程承载的其他无关线路（含直连或其他落地线路）的在途连接也可能发生短暂中断；切窗完成前请避免并发修改相关节点配置。
+                                  应用配置时会重启目标节点及上述入口节点上的 Glivela/Xray worker 进程。同一进程承载的其他代理连接也可能短暂中断。请在切窗完成后再修改相关节点配置。
                                 </p>
                               </>
                             ) : null}

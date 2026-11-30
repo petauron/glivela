@@ -606,8 +606,8 @@ export function RouteCanvas({
         title: "可选固定出口（单选 1 个）",
         subtitle:
           draft.relayMode === "direct"
-            ? "仅允许全部已选入口共同授权直连的固定落地。"
-            : "选择 1 个已登记固定落地，与当前中转池组成三跳线路。",
+            ? "仅显示全部已选入口都有权使用的固定落地。"
+            : "选择 1 个已登记固定落地，与当前中转池组成三跳代理。",
         kind: "landing",
         actionLabel: "选为出口",
         items: landingCandidates,
@@ -734,7 +734,7 @@ export function RouteCanvas({
                 <Layers className="gl-rc-blank-icon" aria-hidden="true" />
                 <h3>从空白画布开始新建线路</h3>
                 <p className="gl-context-copy">
-                  按「入口组 → 直达或中转 → 固定出口」三步连线；保存前可完整核对将新增的线路条数，草稿与取消不会发起任何写入。
+                  双跳代理从入口组连到出口。添加中转池可创建三跳代理。保存前可核对将新增的线路条数。
                 </p>
                 <Button
                   type="button"
@@ -767,7 +767,7 @@ export function RouteCanvas({
                   aria-selected={activeStep === "relay"}
                   onClick={() => setActiveStep("relay")}
                 >
-                  <span>2</span> {draft.relayMode === "direct" ? "直达 / 可选中转" : draft.relayMode === "existing-pool" ? "已有中转池" : "新建中转池"}
+                  <span>2</span> {draft.relayMode === "direct" ? "双跳代理" : draft.relayMode === "existing-pool" ? "已有中转池" : "新建中转池"}
                 </button>
                 <button
                   type="button"
@@ -910,12 +910,12 @@ export function RouteCanvas({
                     <div>
                       <h3>
                         <Shuffle aria-hidden="true" />
-                        {draft.relayMode === "direct" ? "直达连接（默认）" : "中转池（三跳）"}
+                        {draft.relayMode === "direct" ? "双跳代理（默认）" : "三跳代理 · 中转池"}
                       </h3>
                       <small>
                         {draft.relayMode === "direct"
-                          ? "跳过中转，直接从入口连向固定出口"
-                          : "已启用中转，未完成前不会降级为直达"}
+                          ? "入口组 → 出口"
+                          : "入口组 → 中继 → 出口"}
                       </small>
                     </div>
                   </header>
@@ -923,7 +923,7 @@ export function RouteCanvas({
                   {draft.relayMode === "direct" ? (
                     <div className="gl-rc-direct-box">
                       <p className="gl-context-copy">
-                        当前走法：<strong>入口组 → 固定出口直达</strong>。如需经中转节点转发，可点击下方添加中转。
+                        添加中转池可切换到三跳代理。
                       </p>
                       <div className="gl-rc-relay-actions">
                         <Button
@@ -973,7 +973,7 @@ export function RouteCanvas({
                             setRelayMode("direct");
                           }}
                         >
-                          改回直达
+                          改为双跳代理
                         </button>
                       </div>
 
@@ -1230,7 +1230,7 @@ export function RouteCanvas({
               {/* Collapsible Advanced Options (defaults match CreateRoute) */}
               <details className="gl-rc-advanced">
                 <summary>
-                  高级选项（默认：UDP {draft.advanced.udp ? "开启" : "关闭"} · 入口直连{draft.advanced.hideNative ? "隐藏" : "保留"}
+                  高级选项（默认：UDP {draft.advanced.udp ? "开启" : "关闭"} · 单跳 VLESS{draft.advanced.hideNative ? "隐藏" : "保留"}
                   {draft.relayMode !== "direct" ? ` · 地址族 ${draft.advanced.ingressFamily}` : ""}）
                 </summary>
                 <div className="gl-rc-advanced-body">
@@ -1254,7 +1254,7 @@ export function RouteCanvas({
                     </Field>
                     <Field>
                       <FieldLabel className="gl-toggle-label" htmlFor={`${formId}-hide-native`}>
-                        隐藏入口直连
+                        隐藏单跳 VLESS
                         <input
                           id={`${formId}-hide-native`}
                           className="gl-toggle"
@@ -1270,7 +1270,7 @@ export function RouteCanvas({
                           }
                         />
                       </FieldLabel>
-                      <FieldDescription>在订阅中隐藏该入口的 VLESS 直连节点，保留原身份与历史流量。</FieldDescription>
+                      <FieldDescription>在订阅中隐藏该入口的单跳 VLESS 节点，保留原身份与历史流量。</FieldDescription>
                     </Field>
                   </div>
 
@@ -1500,7 +1500,7 @@ export function RouteCanvas({
                     <strong>{draft.rows.length > 0 ? draft.rows.map((r) => nodeLabelText(r.entryId)).join("、") : "尚未添加"}</strong>
                   </div>
                   <div>
-                    <span>中转方式</span>
+                    <span>线路类型</span>
                     <strong>{validation.summary.relayLabel}</strong>
                   </div>
                   <div>

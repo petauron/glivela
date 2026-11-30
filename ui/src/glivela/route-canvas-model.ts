@@ -231,10 +231,10 @@ export function buildCorridorAddEntryPreset(
       corridorExitIds: validLandingId ? [validLandingId] : [],
       corridorAccountId,
       initialStep: "entry-group",
-      contextTitle: `添加到直连走廊 · ${landingName}`,
+      contextTitle: `添加双跳代理 · ${landingName}`,
       contextNote: validLandingId
-        ? `已预选「直达出口」与固定出口「${landingName}」；请选择已授权入口，保存前不会发起任何写入。`
-        : "已预选「直达出口」；原出口节点当前不可用，请显式选择入口与有效固定出口。",
+        ? `已选用双跳代理与固定出口「${landingName}」。请选择已授权的入口。`
+        : "已选用双跳代理。原出口当前不可用，请选择入口与有效的固定出口。",
     };
   }
 
@@ -641,7 +641,7 @@ export function evaluateEntryCandidates(
       if (draft.egressId && rt.id === draft.egressId) {
         reasons.push("与已选固定出口同节点，不能同时作为入口与出口");
       } else if (draft.egressId && draft.relayMode === "direct" && !rt.peers.includes(draft.egressId)) {
-        reasons.push(`尚未授权直连至「${names.get(draft.egressId) ?? draft.egressId}」`);
+        reasons.push(`尚未授权使用落地「${names.get(draft.egressId) ?? draft.egressId}」`);
       }
       if (alreadyAdded) {
         reasons.push("已在当前入口组中");
@@ -656,7 +656,7 @@ export function evaluateEntryCandidates(
       if (rt.relayPoolCapable) {
         notes.push("支持中转池");
       } else if (draft.relayMode === "direct") {
-        notes.push("仅支持直达（未上报中转池能力）");
+        notes.push("仅支持双跳代理（未上报中转池能力）");
       }
 
       return {
@@ -849,7 +849,7 @@ export function evaluateLandingCandidates(
             .filter((entry) => !entry.peers.includes(rt.id))
             .map((entry) => names.get(entry.id) ?? entry.id);
           if (missingEntries.length > 0) {
-            reasons.push(`未对全部已选入口授权直连（缺少：${missingEntries.join("、")}）`);
+            reasons.push(`以下入口尚未获得落地授权（${missingEntries.join("、")}）`);
           }
         } else if (poolMembers.length > 0) {
           const preflight = evaluatePooledPreflightForEntries({
@@ -863,7 +863,7 @@ export function evaluateLandingCandidates(
           const blocked = preflight.filter((item) => item.compatibleCount === 0);
           if (blocked.length > 0) {
             const firstReason = blocked[0].excludedReasons[0] ?? "中转池成员与此固定出口不兼容";
-            reasons.push(`与当前中转池不可组成有效三跳（${firstReason}）`);
+            reasons.push(`与当前中转池无法组成三跳代理（${firstReason}）`);
           }
         }
       }
@@ -960,7 +960,7 @@ export function validateRouteCanvasDraft(
       blockingErrors.push(`账户「${account.account.displayName}」未开通入口「${nodeName(entryId)}」的基础凭证。`);
     }
     if (draft.relayMode !== "direct" && !rt.relayPoolCapable) {
-      blockingErrors.push(`入口「${nodeName(entryId)}」尚未上报中转池能力，不可用于中转线路；请移除该入口或改回直达。`);
+      blockingErrors.push(`入口「${nodeName(entryId)}」尚未上报中转池能力。请移除此入口或改为双跳代理。`);
     }
     if (!rt.runtimeReady) {
       runtimeNotices.push(`入口「${nodeName(entryId)}」配置符合条件，但节点当前未上报就绪回执。`);
@@ -970,17 +970,17 @@ export function validateRouteCanvasDraft(
     }
   }
 
-  let relayLabel = "直达（不经过中转）";
+  let relayLabel = "双跳代理";
   let willCreateNewPool = false;
   let activeMembers: readonly (RelayPoolMember | RelayPoolMemberView)[] = [];
 
   if (draft.relayMode === "existing-pool") {
     const pool = (inventory.relayPools ?? []).find((item) => item.id === draft.existingPoolId);
     if (!pool) {
-      blockingErrors.push("已选择「使用已有中转池」，请指定一个有效的中转池，或显式切回「直达」（不会暗中降级为直达）。");
-      relayLabel = "未选择中转池（待完成）";
+      blockingErrors.push("请选择有效的中转池，或点击「改为双跳代理」后再保存。");
+      relayLabel = "三跳代理 · 待选择中转池";
     } else {
-      relayLabel = `复用中转池「${pool.name}」（不改动原池成员）`;
+      relayLabel = `三跳代理 · 复用「${pool.name}」`;
       activeMembers = pool.members;
       if (pool.members.length === 0) {
         blockingErrors.push(`中转池「${pool.name}」暂无候选成员，请先选择有成员的中转池或新建草稿池。`);
@@ -1002,10 +1002,10 @@ export function validateRouteCanvasDraft(
     if (draft.newPool.createdPoolId) {
       const livePool = (inventory.relayPools ?? []).find((p) => p.id === draft.newPool.createdPoolId);
       if (!livePool) {
-        relayLabel = `已创建的新中转池「${poolName}」已不存在`;
+        relayLabel = `三跳代理 · 新建的中转池「${poolName}」已不存在`;
         blockingErrors.push(`已新建的中转池「${poolName}」（${draft.newPool.createdPoolId}）在最新控制端清单中已不存在，已阻止继续提交待保存线路。`);
       } else {
-        relayLabel = `已创建新中转池「${livePool.name}」（${livePool.members.length} 个中转节点）`;
+        relayLabel = `三跳代理 · 已创建「${livePool.name}」（${livePool.members.length} 个成员）`;
         activeMembers = livePool.members;
         if (livePool.members.length === 0) {
           blockingErrors.push(`已新建的中转池「${livePool.name}」在最新控制端清单中成员为空，已阻止继续提交待保存线路。`);
@@ -1022,10 +1022,10 @@ export function validateRouteCanvasDraft(
         }
       }
     } else {
-      relayLabel = `将新建中转池「${poolName}」（${draft.newPool.members.length} 个中转节点）`;
+      relayLabel = `三跳代理 · 将新建「${poolName}」（${draft.newPool.members.length} 个成员）`;
       activeMembers = draft.newPool.members;
       if (draft.newPool.members.length === 0) {
-        blockingErrors.push("已选择「新建中转池」，请至少拖入或加入 1 个合资格中转节点，或显式切回「直达」（不会暗中降级为直达）。");
+        blockingErrors.push("请添加至少一个符合条件的中继节点，或点击「改为双跳代理」后再保存。");
       } else {
         const poolErr = validatePoolDraft({
           id: draft.newPool.id,
@@ -1070,7 +1070,7 @@ export function validateRouteCanvasDraft(
         .filter((entry) => !entry.peers.includes(landing.id))
         .map((entry) => nodeName(entry.id));
       if (unauthorizedEntries.length > 0) {
-        blockingErrors.push(`以下入口未授权直连固定出口「${nodeName(landing.id)}」：${unauthorizedEntries.join("、")}。`);
+        blockingErrors.push(`固定落地「${nodeName(landing.id)}」的授权缺少入口 ${unauthorizedEntries.join("、")}。`);
       }
     }
     if (!landing.runtimeReady) {
@@ -1560,7 +1560,7 @@ export async function executeRouteCanvasSave(params: {
     workingSession = {
       ...workingSession,
       phase: "partial",
-      summaryMessage: "中转池尚未就绪，已阻止降级为直达保存。",
+      summaryMessage: "请完成三跳代理的中转池配置后再保存。",
     };
     commitProgress();
     return { draft: workingDraft, session: workingSession };

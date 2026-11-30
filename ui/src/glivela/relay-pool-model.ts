@@ -717,17 +717,17 @@ export function isCutoverConsumerMigratable(kind: string): boolean {
 export function cutoverConsumerKindLabel(kind: string): string {
   switch (kind) {
     case "two-hop-source":
-      return "两跳共享监听源授权";
+      return "双跳代理共享监听源授权";
     case "two-hop-transport":
-      return "两跳服务端传输";
+      return "双跳代理服务端传输";
     case "legacy-three-hop-landing":
       return "旧三跳下游落地";
     case "legacy-three-hop-relay":
       return "旧三跳中转入站（需先迁移旧三跳）";
     case "pooled-route-landing":
-      return "池化三跳固定落地";
+      return "三跳代理固定出口（中转池）";
     case "pooled-route-relay":
-      return "池化三跳中转入站";
+      return "三跳代理中继入站（中转池）";
     default:
       return kind;
   }
@@ -3536,7 +3536,7 @@ export function buildCorridorTopologyLayout(params: {
           : "当前运行 · 动态中转池",
       statusText: `${poolNode.activeMemberCount}/${poolNode.pool.members.length} 成员可用`,
       statusTone: poolAllBlocked ? "bad" : blockedCount > 0 ? "warning" : poolNode.activeMemberCount > 0 ? "good" : "warning",
-      subtitle: `${routes.length} 条已绑定池化线路${blockedCount > 0 && !poolAllBlocked ? `（${blockedCount} 条受阻）` : ""} · ${observatoryText}`,
+      subtitle: `${routes.length} 条已绑定三跳代理${blockedCount > 0 && !poolAllBlocked ? `（${blockedCount} 条受阻）` : ""} · ${observatoryText}`,
       transitCount: routes.length,
       blocked: poolAllBlocked,
       observatoryText,
@@ -3672,7 +3672,7 @@ export function buildCorridorTopologyLayout(params: {
           : partiallyBlocked
             ? `${list.length} 条中 ${branchBlockedCount} 条暂无可用候选 · ${anyEligible ? "其余经池转发" : "其余待核验或未就绪"}`
             : allDisabled
-              ? `${list.length} 条池化线路均已停用`
+              ? `${list.length} 条三跳代理均已停用`
               : `来自 ${branchEntries.length} 个入口 · 经中转池`,
         metaText: ready ? "● 节点就绪" : suspended ? "节点临时暂停" : "节点未就绪",
         ready,
@@ -3795,8 +3795,8 @@ export function buildCorridorTopologyLayout(params: {
     const sameHostDirectOut = Boolean(options?.sameHostRelayId);
 
     const directBadgeText = partialWarning
-      ? `直连（${uniqueRouteCount} 条 · ${verifiedUniqueRouteCount} 可用）`
-      : `直连（${uniqueRouteCount} 条）`;
+      ? `双跳（${uniqueRouteCount} 条 · ${verifiedUniqueRouteCount} 可用）`
+      : `双跳（${uniqueRouteCount} 条）`;
     const directBadgeTone: CorridorPathTone = partialWarning ? "warning" : corridorTone;
     const directBadgeW = Math.max(96, Math.ceil(estimateSvgTextWidth(directBadgeText, 11.5) + 26));
     const mergeLeftX = Math.round(DIRECT_MID_X - directBadgeW / 2);
@@ -3819,9 +3819,9 @@ export function buildCorridorTopologyLayout(params: {
       const hideNative = list.some((e) => e.route.hideNative);
 
       const subParts: string[] = [];
-      if (list.length > 1) subParts.push(`${list.length} 条直连`);
+      if (list.length > 1) subParts.push(`${list.length} 条双跳代理`);
       if (hasSplit) subParts.push("IPv4 分流");
-      if (hideNative) subParts.push("隐藏直连");
+      if (hideNative) subParts.push("隐藏单跳 VLESS");
 
       const y = entriesTop + idx * (ENTRY_H + ENTRY_GAP);
       const cy = y + ENTRY_H / 2;
@@ -3903,10 +3903,10 @@ export function buildCorridorTopologyLayout(params: {
         y: exitY,
         width: EXIT_W,
         height: EXIT_H,
-        badgeText: sameHostDirectOut ? "本机直出" : "直连",
+        badgeText: sameHostDirectOut ? "同机落地" : "落地",
         secondaryBadge: partialWarning
           ? `${uniqueRouteCount} 条 · ${verifiedUniqueRouteCount} 可用`
-          : `${uniqueRouteCount} 条直连`,
+          : `${uniqueRouteCount} 条双跳代理`,
         secondaryBadgeTone: partialWarning ? "warning" : corridorTone,
         subtitle: formatCorridorLatencyRange(edges),
         metaText: ready
@@ -3934,14 +3934,14 @@ export function buildCorridorTopologyLayout(params: {
       y: cursorY,
       width: CORRIDOR_W,
       height: corridorH,
-      title: `直连 · ${nodeName(landingId)}`,
-      subtitle: `${entryIds.length} 个入口 → ${nodeName(landingId)}（${uniqueRouteCount} 条${sameHostDirectOut ? " · 同主机本机直出" : ""}）`,
+      title: `双跳代理 · ${nodeName(landingId)}`,
+      subtitle: `${entryIds.length} 个入口 → ${nodeName(landingId)}（${uniqueRouteCount} 条${sameHostDirectOut ? " · 落地与中转同主机" : ""}）`,
       entryGroup: {
         x: ENTRY_GROUP_X,
         y: entryGroupY,
         width: ENTRY_GROUP_W,
         height: entryGroupH,
-        label: sameHostDirectOut ? `直出入口 · ${entryIds.length} 台` : `直连入口 · ${entryIds.length} 台`,
+        label: `来源入口 · ${entryIds.length} 台`,
         tone: "direct",
       },
       entries: entryCards,
@@ -4092,7 +4092,7 @@ export function buildCorridorTopologyLayout(params: {
 
       const hideNative = rList.some((e) => e.route.hideNative);
       const subParts: string[] = [`${rList.length} 条经固定中转`];
-      if (hideNative) subParts.push("隐藏直连");
+      if (hideNative) subParts.push("隐藏单跳 VLESS");
 
       entryCards.push({
         key: `${relayId}:e:${entryId}`,

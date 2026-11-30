@@ -81,9 +81,9 @@ export function NodeEgress({ node, disabled, onSaved }: { node: Runtime; disable
     {loading ? <p role="status" className="gl-secondary">正在读取出口配置…</p> : null}
     {view ? <>
       {entry ? <Field data-disabled={locked} data-invalid={!!reason && changed}>
-        <FieldLabel htmlFor={`${id}-policy`}>直连出口地址族</FieldLabel>
-        <SelectControl id={`${id}-policy`} aria-label="直连出口地址族" aria-describedby={`${id}-hint`} aria-invalid={!!reason && changed} disabled={locked} value={policy} onValueChange={value => { setPolicy(value as Policy); setNotice(""); setError(""); }} options={policies.map(option => ({ ...option, disabled: !!view.blockedPolicies?.[option.value], label: `${option.label}${view.blockedPolicies?.[option.value] ? "（关联链路限制）" : ""}` }))}/>
-        <FieldDescription id={`${id}-hint`}>普通直连可选仅 IPv4，需要 IPv6 出口时单独选择。此设置与客户端连接入口时使用的地址族不同。</FieldDescription>
+        <FieldLabel htmlFor={`${id}-policy`}>单跳代理出口地址族</FieldLabel>
+        <SelectControl id={`${id}-policy`} aria-label="单跳代理出口地址族" aria-describedby={`${id}-hint`} aria-invalid={!!reason && changed} disabled={locked} value={policy} onValueChange={value => { setPolicy(value as Policy); setNotice(""); setError(""); }} options={policies.map(option => ({ ...option, disabled: !!view.blockedPolicies?.[option.value], label: `${option.label}${view.blockedPolicies?.[option.value] ? "（关联链路限制）" : ""}` }))}/>
+        <FieldDescription id={`${id}-hint`}>为单跳代理选择入口节点向外访问时使用的地址族。客户端连接入口的地址族由入口配置决定。</FieldDescription>
         {Object.values(view.blockedPolicies ?? {}).map(code => <p key={code} className="gl-secondary">{egressErrors[code]}</p>)}
       </Field> : <>
         <Field data-disabled={locked}><FieldLabel htmlFor={`${id}-address`}>落地绑定出口地址</FieldLabel><Input id={`${id}-address`} aria-describedby={`${id}-address-hint`} required maxLength={45} disabled={locked} value={address} onChange={event => { setAddress(event.target.value); setNotice(""); setError(""); }}/><FieldDescription id={`${id}-address-hint`}>填写本机网卡已分配的 IPv4 或 IPv6 地址；地址族决定落地出口。NAT 主机填写本机绑定地址。</FieldDescription></Field>
