@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.10.0](https://github.com/petauron/glivela/compare/v0.9.0...v0.10.0) (2026-11-30)
+
+
+### Features
+
+* **cli:** support mode=node-pair in retire-node ([#300](https://github.com/petauron/glivela/issues/300)) ([037587c](https://github.com/petauron/glivela/commit/037587cac02196c728a45862820b6a260bdaf976))
+* guide first-time operators to a usable subscription ([#293](https://github.com/petauron/glivela/issues/293)) ([ede7799](https://github.com/petauron/glivela/commit/ede779991dbd326f22e478ff1e267593dbfeebd8)), closes [#290](https://github.com/petauron/glivela/issues/290)
+* **ui:** add global privacy eye toggle for screenshot redaction ([#296](https://github.com/petauron/glivela/issues/296)) ([c81a9ed](https://github.com/petauron/glivela/commit/c81a9edbc3355fe6a7dd1e7ece47da74605fadcc))
+* **ui:** use canonical vastora-official/glivela workspace identity ([#298](https://github.com/petauron/glivela/issues/298)) ([b9188fd](https://github.com/petauron/glivela/commit/b9188fd8a6217cc0ce4744f275e2ff7a7dca1112))
+
 ## [0.9.0](https://github.com/petauron/glivela/compare/v0.8.0...v0.9.0) (2026-11-30)
 
 
