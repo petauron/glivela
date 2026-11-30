@@ -385,7 +385,7 @@ func (s *Store) Exchange(ctx context.Context, certificate string, receipt *Obser
 		}
 		node.EntryQuota, node.Desired = quota, desired
 	}
-	if reflect.DeepEqual(node.EntryQuota, old.EntryQuota) && node.Desired.Entry != nil && receipt != nil && receipt.EntryHealth != nil && glivela.VerifyAppliedReceipt(node.Desired.DesiredArtifact, receipt.AppliedReceipt) == nil && !receipt.EntryHealth.SampledAt.IsZero() && !receipt.EntryHealth.SampledAt.After(now) && !receipt.EntryHealth.SampledAt.After(node.EntryHealthBarrierAt) {
+	if reflect.DeepEqual(node.EntryQuota, old.EntryQuota) && node.Desired.Entry != nil && receipt != nil && receipt.EntryHealth != nil && glivela.VerifyAppliedReceipt(node.Desired.DesiredArtifact, receipt.AppliedReceipt) == nil && !receipt.EntryHealth.SampledAt.IsZero() && !nodeSampleInFuture(receipt.EntryHealth.SampledAt, now) && !receipt.EntryHealth.SampledAt.After(node.EntryHealthBarrierAt) {
 		// Delayed/replayed old success must not overwrite a newer blocked
 		// observation or extend freshness. It still receives current policy.
 		return node.Desired.clone(), nil
@@ -402,15 +402,15 @@ func (s *Store) Exchange(ctx context.Context, certificate string, receipt *Obser
 		if glivela.VerifyAppliedReceipt(node.Desired.DesiredArtifact, copyReceipt.AppliedReceipt) == nil {
 			// Bad/incomplete peer data supersedes the previous proof but must
 			// not stop an enrolled node receiving its current desired policy.
-			if validateEntryHealth(node.Desired, copyReceipt.EntryHealth) != nil || copyReceipt.EntryHealth != nil && copyReceipt.EntryHealth.SampledAt.After(now) {
+			if validateEntryHealth(node.Desired, copyReceipt.EntryHealth) != nil || copyReceipt.EntryHealth != nil && nodeSampleInFuture(copyReceipt.EntryHealth.SampledAt, now) {
 				copyReceipt.EntryHealth = nil
 			}
-			if validateEntryTraffic(node.Desired, copyReceipt.Traffic) != nil || copyReceipt.Traffic != nil && copyReceipt.Traffic.SampledAt.After(now) {
+			if validateEntryTraffic(node.Desired, copyReceipt.Traffic) != nil || copyReceipt.Traffic != nil && nodeSampleInFuture(copyReceipt.Traffic.SampledAt, now) {
 				copyReceipt.Traffic = nil
 			}
 			// Observatory snapshots are display-only telemetry. Reject bad/future
 			// payloads without blocking config delivery or triggering reloads.
-			if validateEntryObservatory(node.Desired, copyReceipt.Observatory) != nil || copyReceipt.Observatory != nil && copyReceipt.Observatory.SampledAt.After(now) {
+			if validateEntryObservatory(node.Desired, copyReceipt.Observatory) != nil || copyReceipt.Observatory != nil && nodeSampleInFuture(copyReceipt.Observatory.SampledAt, now) {
 				copyReceipt.Observatory = nil
 			}
 			node.Receipt = &copyReceipt
@@ -425,7 +425,7 @@ func (s *Store) Exchange(ctx context.Context, certificate string, receipt *Obser
 	if node.Desired.Entry != nil {
 		if node.Receipt != nil && node.Receipt.EntryHealth != nil {
 			node.EntryHealthBarrierAt = node.Receipt.EntryHealth.SampledAt
-		} else {
+		} else if now.After(node.EntryHealthBarrierAt) {
 			node.EntryHealthBarrierAt = now
 		}
 	}

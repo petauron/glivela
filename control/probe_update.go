@@ -68,7 +68,7 @@ func (s *Store) UpdateProbeTargets(request ProbeUpdate) error {
 		return invalid
 	}
 	now := time.Now().UTC()
-	if request.Expected.Traffic.SampledAt.After(now) || now.Sub(request.Expected.Traffic.SampledAt) > time.Minute {
+	if nodeSampleInFuture(request.Expected.Traffic.SampledAt, now) || now.Sub(request.Expected.Traffic.SampledAt) > time.Minute {
 		return invalid
 	}
 	current := n.Desired.clone()

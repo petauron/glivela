@@ -116,7 +116,7 @@ func (s *Store) observeBusinessTrafficLocked(node Node, receipt *Observation, no
 	}
 	if receipt != nil && receipt.Traffic != nil && glivela.VerifyAppliedReceipt(node.Desired.DesiredArtifact, receipt.AppliedReceipt) == nil {
 		sample := receipt.Traffic
-		if validateEntryTraffic(node.Desired, sample) != nil || sample.SampledAt.After(now) {
+		if validateEntryTraffic(node.Desired, sample) != nil || nodeSampleInFuture(sample.SampledAt, now) {
 			return errors.New("control: entry traffic observation refused")
 		}
 		for i := range accounts {

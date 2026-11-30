@@ -163,7 +163,7 @@ func advanceEntryQuotaWithTransportRecovery(current *EntryQuota, desired Desired
 	}
 	if receipt != nil && receipt.Traffic != nil && verified {
 		sample := receipt.Traffic
-		if validateEntryTraffic(desired, sample) != nil || sample.SampledAt.After(now) {
+		if validateEntryTraffic(desired, sample) != nil || nodeSampleInFuture(sample.SampledAt, now) {
 			return nil, Desired{}, errors.New("control: quota traffic refused")
 		}
 		started, _ := time.Parse(time.RFC3339Nano, sample.StartedAt)

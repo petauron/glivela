@@ -330,10 +330,13 @@ func RestoreControllerBackup(source, keyPath, destination string) error {
 	if json.Unmarshal(value.Files["nodes.json"], &nodes) != nil {
 		return errors.New("control: invalid restored node inventory")
 	}
+	now := time.Now().UTC()
 	for i := range nodes {
 		nodes[i].Receipt = nil
 		nodes[i].ReportedAt = time.Time{}
-		nodes[i].EntryHealthBarrierAt = time.Now().UTC()
+		if now.After(nodes[i].EntryHealthBarrierAt) {
+			nodes[i].EntryHealthBarrierAt = now
+		}
 		// Checks are issued runtime challenges, not configuration or history.
 		// An unissued zero timestamp is invalid persisted state; discard the
 		// cached challenges so reconciliation issues fresh ones after recovery.
