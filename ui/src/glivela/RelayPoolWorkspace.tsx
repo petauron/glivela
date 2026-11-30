@@ -948,7 +948,7 @@ export function RelayPoolWorkspace({
       ) : null}
 
       {subTab === "cutover" ? (
-        <section className="gl-pools-section" aria-label="端口 24000 切窗与旧版固定中继迁移">
+        <section className="gl-pools-section" aria-label="端口 24000 切窗与旧三跳迁移">
           {inspectError ? (
             <p role="alert" className="gl-inline-error">
               {inspectError}
@@ -956,9 +956,9 @@ export function RelayPoolWorkspace({
           ) : null}
 
           <div className="gl-cutover-block">
-            <h3>旧版固定中继迁移（{legacyCutoverRoutes.length}）</h3>
+            <h3>待切换旧三跳线路（{legacyCutoverRoutes.length}）</h3>
             {legacyCutoverRoutes.length === 0 ? (
-              <p className="gl-context-copy">当前没有待切换或正在退役的旧版固定中继线路。</p>
+              <p className="gl-context-copy">当前没有处于待切换或旧三跳退场阶段的迁移线路。</p>
             ) : (
               <div className="gl-table-scroll">
                 <table className="gl-data-table">
@@ -988,7 +988,7 @@ export function RelayPoolWorkspace({
                           </td>
                           <td>
                             <span className="gl-status" data-tone="warning">
-                              {route.pendingLegacyCutover ? "运行旧版固定中继（等待切换）" : "旧版中继退役中（等待入口回执）"}
+                              {route.pendingLegacyCutover ? "保留旧三跳（等待切换）" : "旧三跳退场中（等待入口回执）"}
                             </span>
                           </td>
                           <td>
@@ -1151,7 +1151,7 @@ export function RelayPoolWorkspace({
                                   切窗迁移范围：上述清单中的受影响消费方将在目标监听切换为多用户 EIH 24000 后，随推进切窗统一切换至新凭据。
                                 </p>
                                 <p className="gl-context-copy">
-                                  应用配置时会重启目标节点及上述入口节点上的 Glivela/Xray worker 进程。同一进程承载的其他代理连接也可能短暂中断。请在切窗完成后再修改相关节点配置。
+                                  进程重启影响：应用配置时会重启目标节点及上述入口节点上的整个 Glivela/Xray worker 进程，同一进程承载的其他无关线路（含直连或其他落地线路）的在途连接也可能发生短暂中断；切窗完成前请避免并发修改相关节点配置。
                                 </p>
                               </>
                             ) : null}

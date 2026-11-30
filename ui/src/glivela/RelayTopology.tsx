@@ -1086,7 +1086,7 @@ export function RelayTopology({
         summary:
           uniqueRouteCount === 0
             ? `${name} 当前未配置转发线路。`
-            : `${name} 当前关联 ${uniqueRouteCount} 条转发线路（双跳代理 ${directRoutes.length} · 三跳代理 ${pooledRouteIds.size} · 旧版固定中继 ${relayRoutes.length}）。`,
+            : `${name} 当前关联 ${uniqueRouteCount} 条转发线路（双跳代理 ${directRoutes.length} · 三跳代理 ${pooledRouteIds.size} · 固定中转 ${relayRoutes.length}）。`,
         directRoutes,
         relayRoutes,
         pooledPaths,
@@ -1128,7 +1128,7 @@ export function RelayTopology({
         summary:
           totalIn === 0 && relayThrough.length === 0 && outRouteCount === 0
             ? `${name} 当前未参与转发路径，运行状态：${formatRevisionReceipt(rt?.revision, rt?.appliedRevision, Boolean(rt?.runtimeReady))}。`
-            : `${name} 作为最终出口接收 ${directIn.length} 条双跳代理、${new Set(pooledIn.map((p) => p.route.id)).size} 条三跳代理和 ${relayIn.length} 条旧版固定中继线路。${relayThrough.length > 0 ? `该主机同时承担固定中转（转发 ${relayThrough.length} 条至其他出口，点选中间中转枢纽可查看完整中转路径）。` : ""}${outRouteCount > 0 ? `同时作为入口发起 ${outRouteCount} 条转发线路。` : ""}`,
+            : `${name} 作为最终出口接收 ${directIn.length} 条双跳代理、${new Set(pooledIn.map((p) => p.route.id)).size} 条三跳代理和 ${relayIn.length} 条固定中转线路。${relayThrough.length > 0 ? `该主机同时承担固定中转（转发 ${relayThrough.length} 条至其他出口，点选中间中转枢纽可查看完整中转路径）。` : ""}${outRouteCount > 0 ? `同时作为入口发起 ${outRouteCount} 条转发线路。` : ""}`,
         directRoutes,
         relayRoutes,
         pooledPaths,
@@ -1154,7 +1154,7 @@ export function RelayTopology({
         badgeTone: status.tone as "good" | "warning" | "bad" | "muted",
         summary:
           directSelf.length > 0
-            ? `${name} 当前是 ${directSelf.length} 条双跳代理的出口，也是 ${relayThrough.length} 条旧版线路的固定中继（通往 ${destCount} 个固定出口）。`
+            ? `${name} 当前是 ${directSelf.length} 条双跳代理的出口，也是 ${relayThrough.length} 条线路的固定中转节点（通往 ${destCount} 个固定出口）。`
             : `${name} 当前作为固定单中转，转发 ${relayThrough.length} 条线路至 ${destCount} 个固定出口。`,
         directRoutes: directSelf,
         relayRoutes: relayThrough,
@@ -1269,7 +1269,7 @@ export function RelayTopology({
       return `池成员 ${nodeTitle(hovered.nodeId)}：点击可查看路径状态（实时上下行按整池线路测量，不代表单成员独立流量）。`;
     }
     if (filter === "relay") {
-      return `当前高亮 ${summary.fixedRelayRouteCount} 条旧版固定中继线路。`;
+      return `当前高亮 ${summary.fixedRelayRouteCount} 条固定中转线路。`;
     }
     if (filter === "pooled") {
       return `当前高亮 ${summary.pooledRouteCount} 条使用中转池的三跳代理（共 ${summary.activePoolCount} 个在用中转池）。`;
@@ -1282,7 +1282,7 @@ export function RelayTopology({
     }
     const parts: string[] = [`共 ${summary.totalRouteCount} 条转发线路`];
     if (summary.directRouteCount > 0) parts.push(`${summary.directRouteCount} 条双跳代理`);
-    if (summary.fixedRelayRouteCount > 0) parts.push(`${summary.fixedRelayRouteCount} 条旧版固定中继`);
+    if (summary.fixedRelayRouteCount > 0) parts.push(`${summary.fixedRelayRouteCount} 条固定中转`);
     if (summary.pooledRouteCount > 0) parts.push(`${summary.pooledRouteCount} 条三跳代理`);
     return `点击或悬停任意节点即可高亮其完整走向（从哪进 → 经过哪里 → 到哪出）。当前${parts.join("，")}。`;
   }, [allInventoryPools, filter, focusContent, hovered, nodeTitle, summary]);
@@ -1524,7 +1524,7 @@ export function RelayTopology({
                   setSelection(null);
                 }}
               >
-                旧版固定中继（{summary.fixedRelayRouteCount}）
+                固定中转（{summary.fixedRelayRouteCount}）
               </button>
             ) : null}
             {summary.pooledRouteCount > 0 ? (
@@ -1557,7 +1557,7 @@ export function RelayTopology({
             {summary.fixedRelayRouteCount > 0 ? (
               <span className="gl-corridor-legend-item">
                 <span className="gl-corridor-swatch-line" data-tone="relay" />
-                旧版固定中继
+                固定中转
               </span>
             ) : null}
             {summary.pooledRouteCount > 0 ? (
@@ -2901,7 +2901,7 @@ export function RelayTopology({
 
           {focusContent.relayRoutes.length > 0 ? (
             <div className="gl-corridor-focus-list">
-              <h4>旧版固定中继（{focusContent.relayRoutes.length} 条）</h4>
+              <h4>固定中转线路（{focusContent.relayRoutes.length} 条）</h4>
               <ul>
                 {focusContent.relayRoutes.map((edge) => {
                   const readiness = routeReadinessState(edge.route, edge.suspended);

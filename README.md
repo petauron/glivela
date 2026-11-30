@@ -80,8 +80,7 @@ Glivela supports three route types.
 | 双跳代理 | Two-hop proxy | Entry → exit |
 | 三跳代理 | Three-hop proxy | Entry → relay pool member → exit |
 
-An exit is also called a landing node in the panel. Legacy fixed-relay routes
-are shown separately for migration to a relay pool.
+An exit is also called a landing node in the panel.
 
 ### Retired client-side chains
 

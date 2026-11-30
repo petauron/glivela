@@ -616,7 +616,7 @@ export function RouteOverview({
   ];
   if (overview.directGroupCount > 0) summaryParts.push(`${overview.directGroupCount} 组双跳代理`);
   if (overview.pooledGroupCount > 0) summaryParts.push(`${overview.pooledGroupCount} 个已绑定中转池`);
-  if (overview.legacyGroupCount > 0) summaryParts.push(`${overview.legacyGroupCount} 组旧版固定中继`);
+  if (overview.legacyGroupCount > 0) summaryParts.push(`${overview.legacyGroupCount} 组固定中转`);
 
   return (
     <section className="gl-route-overview" aria-label="线路概览">
@@ -932,7 +932,7 @@ export function RouteOverview({
         <div className="gl-empty">
           <h3>
             {onlyAttention
-              ? "双跳代理与旧版固定中继均无异常"
+              ? "当前没有需要特别留意的双跳代理或固定中转"
               : inventory.accounts.length === 0 && overview.pooledGroupCount === 0
                 ? "还没有账户，暂无法配置线路"
                 : overview.pooledGroupCount > 0
@@ -941,7 +941,7 @@ export function RouteOverview({
           </h3>
           <p>
             {onlyAttention
-              ? "可切回「全部」查看双跳代理和旧版固定中继线路。"
+              ? "双跳代理与固定中转分组均正常，可切回「全部」查看完整清单。"
               : inventory.accounts.length === 0 && overview.pooledGroupCount === 0
                 ? "线路需要归属到账户后才能生成客户端订阅。请先前往「账户与订阅」创建账户，再回来点击「新增线路」。"
                 : overview.pooledGroupCount > 0
@@ -1110,7 +1110,7 @@ export function RouteOverview({
                     <div className="gl-overview-card-title-row">
                       <h3>经 <NodeLabel name={group.relayName} regionCode={regions?.get(group.relayNodeId)} /> 中转</h3>
                       <span className="gl-overview-kind-badge" data-kind="legacy">
-                        旧版固定中继
+                        固定中转
                       </span>
                     </div>
                     <div className="gl-overview-card-count">
@@ -1158,7 +1158,7 @@ export function RouteOverview({
                 {expanded ? (
                   <div className="gl-overview-card-body">
                     <p className="gl-context-copy">
-                      旧版固定中继线路待退役。可在「高级管理」查看切换至中转池的状态。
+                      说明：固定中转线路目前沿用单节点转发，不采集两跳直连或中转池探测 RTT，因此仅展示授权核验、运行方式与节点同步状态。
                     </p>
                     <div className="gl-overview-legacy-buckets">
                       {group.destinations.map((dest) => (

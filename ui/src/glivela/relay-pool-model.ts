@@ -721,9 +721,9 @@ export function cutoverConsumerKindLabel(kind: string): string {
     case "two-hop-transport":
       return "双跳代理服务端传输";
     case "legacy-three-hop-landing":
-      return "旧版固定中继下游出口";
+      return "旧三跳下游落地";
     case "legacy-three-hop-relay":
-      return "旧版固定中继入站（需先迁移至中转池）";
+      return "旧三跳中转入站（需先迁移旧三跳）";
     case "pooled-route-landing":
       return "三跳代理固定出口（中转池）";
     case "pooled-route-relay":

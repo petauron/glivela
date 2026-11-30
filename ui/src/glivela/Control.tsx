@@ -324,7 +324,7 @@ export function GlivelaControl({
         ? "端口 24000 切窗已完成。"
         : result.rolledBack
           ? "端口 24000 切窗回滚已提交；请等待相关节点应用回执。"
-          : "切窗或旧版固定中继迁移已提交；请等待相关节点应用回执。";
+          : "切窗 / 旧三跳切换操作已提交；请等待相关节点应用回执。";
       const baseNotice =
         operation === "subscription-order"
           ? "订阅顺序已保存，OpenClash 刷新订阅后生效。"

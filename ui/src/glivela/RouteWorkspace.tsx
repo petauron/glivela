@@ -21,7 +21,7 @@ import {
 const proxyTypeLabels = {
   "two-hop": "双跳代理",
   "pooled": "三跳代理",
-  "legacy-three-hop": "旧版固定中继",
+  "legacy-three-hop": "",
 } as const;
 
 const proxyTypeLabel = (route: Route) => proxyTypeLabels[routeTopologyKind(route)];
@@ -181,6 +181,7 @@ export function RouteWorkspace({
   for (const row of shown) groups.set(row.entryId, [...(groups.get(row.entryId) ?? []), row]);
   const itemKey = (row: Route, landingId: string) => `server/${row.id}/${landingId}`;
   const current = shown.find((row) => landingIds(row).some((landingId) => itemKey(row, landingId) === selected));
+  const currentProxyType = current ? proxyTypeLabel(current) : "";
   const currentPooled = current && !current.landingGroup?.active ? pooledSummary(current) : undefined;
   const currentDeliveryStage = current ? evaluateLiveRouteStage(inventory, current, latency.now) : undefined;
 
@@ -375,7 +376,7 @@ export function RouteWorkspace({
                           ? `经 ${nodeLabelText(row.relayId)}`
                           : "",
                       row.pendingLegacyCutover ? `待切池 ${poolName(row.pendingRelayPoolId)}` : "",
-                      row.retiringLegacyTransport ? "旧版中继退役中" : "",
+                      row.retiringLegacyTransport ? "旧三跳退场中" : "",
                       row.name ?? "",
                       row.hideNative ? (row.enabled ? "隐藏单跳 VLESS" : "已设隐藏单跳 VLESS") : "",
                       inventory.accounts.length > 1 ? accountName(row.accountId) : "",
@@ -505,7 +506,7 @@ export function RouteWorkspace({
           <div className="gl-route-definitions">
             {(
               [
-                { title: "线路类型", value: proxyTypeLabel(current) },
+                ...(currentProxyType ? [{ title: "线路类型", value: currentProxyType }] : []),
                 { title: "入口", value: nodeName(current.entryId), nodeId: current.entryId },
                 ...(current.relayPoolId
                   ? [
@@ -569,7 +570,7 @@ export function RouteWorkspace({
 
           {current.pendingLegacyCutover ? (
             <section>
-              <h3>旧版固定中继迁移</h3>
+              <h3>旧三跳迁移切换</h3>
               <p className="gl-context-copy">
                 该线路当前仍保留传统单中转运行，已关联目标中转池「{poolName(current.pendingRelayPoolId)}」。待中转与落地均上报 EIH 24000 回执后，可显式切换至中转池。
               </p>
@@ -671,7 +672,7 @@ export function RouteWorkspace({
               )}
             </section>
           ) : current.relayId ? (
-            <p className="gl-context-copy">请通过客户端验证旧版固定中继线路的速度和 MTU。</p>
+            <p className="gl-context-copy">三跳线路暂不显示直连测速或 MTU 结果；请通过客户端验证。</p>
           ) : (
             <>
               <section className="gl-route-latencies">
