@@ -180,7 +180,9 @@ it("shows configured native entries independently of forwarded routes", async ()
     await openWorkspaceView(div, "线路列表");
     expect(div.querySelector('[data-route-id="route-direct"] .gl-route-meta')?.textContent).toContain("双跳代理");
     expect(div.querySelector('[data-route-id="route-pooled"] .gl-route-meta')?.textContent).toContain("三跳代理");
-    expect(div.querySelector('[data-route-id="route-legacy-3hop"] .gl-route-meta')?.textContent).toContain("三跳代理");
+    const legacyLabel = div.querySelector('[data-route-id="route-legacy-3hop"] .gl-route-meta')?.textContent;
+    expect(legacyLabel).toContain("旧版固定中继");
+    expect(legacyLabel).not.toContain("三跳代理");
     expect(nativeDetails.querySelectorAll("li")).toHaveLength(1);
   } finally {
     await act(async () => root.unmount());
@@ -1415,7 +1417,7 @@ it("highlights pooled, fixed-relay, and direct corridors via filter bar and show
 
     // Filter to pooled highlights Alerting Pool and dims fixed-relay paths
     const pooledBtn = [...div.querySelectorAll('.gl-corridor-filters button')].find((b) =>
-      b.textContent?.includes("三跳 · 中转池"),
+      b.textContent?.includes("三跳代理"),
     ) as HTMLButtonElement;
     await act(async () => pooledBtn.click());
     expect(svg.querySelector('[data-path-kind="relay"]')?.getAttribute("data-dimmed")).toBe("true");
@@ -1493,7 +1495,7 @@ it("renders multi-relay bipartite mesh as separate readable fixed-relay corridor
       hubs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定中转枢纽：Legacy Relay 1");
-    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("三跳代理 · 固定中继（3 条）");
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("旧版固定中继（3 条）");
   } finally {
     await act(async () => root.unmount());
     div.remove();
@@ -1656,7 +1658,7 @@ it("defaults to plain-language RouteOverview, omits unused target pools from act
     expect(legacyCard.textContent).toContain("无独立 RTT");
     const openCutoverFromCard = [...legacyCard.querySelectorAll("button")].find((b) => b.textContent?.includes("前往高级管理切换")) as HTMLButtonElement;
     await act(async () => openCutoverFromCard.click());
-    expect(div.querySelector('section[aria-label="端口 24000 切窗与旧三跳迁移"]')).not.toBeNull();
+    expect(div.querySelector('section[aria-label="端口 24000 切窗与旧版固定中继迁移"]')).not.toBeNull();
     expect(document.activeElement?.tagName).toBe("BUTTON");
     expect(document.activeElement?.textContent).toContain("端口 24000 切窗与迁移");
 

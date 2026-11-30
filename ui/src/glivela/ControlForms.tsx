@@ -139,7 +139,7 @@ export function CreateRoute({ inventory, names, regions, disabled, save, latenci
       <button type="button" aria-pressed={mode === "two-hop"} onClick={() => { setMode("two-hop"); setEgressID(""); }}>双跳代理</button>
       <button type="button" aria-pressed={mode === "pooled"} onClick={() => { setMode("pooled"); setEgressID(""); }}>三跳代理</button>
     </div>
-    <FieldDescription>{mode === "pooled" ? "入口 → 中继 → 出口" : "入口 → 出口"}</FieldDescription>
+    <FieldDescription>{mode === "pooled" ? "入口 → 中转池成员 → 出口" : "入口 → 出口"}</FieldDescription>
     <Field><FieldLabel htmlFor={`${formID}-account`}>账户</FieldLabel><SelectControl id={`${formID}-account`} aria-label="账户" required disabled={disabled} value={accountID} onValueChange={setAccountID} placeholder="请选择" options={inventory.accounts.map(a => ({ value: a.account.id, label: a.account.displayName }))} /></Field>
     <Field><FieldLabel htmlFor={`${formID}-entry`}>入口</FieldLabel><SelectControl id={`${formID}-entry`} aria-label="入口" required disabled={disabled} value={entryID} onValueChange={value => { setEntryID(value); setEgressID(""); }} placeholder="请选择" options={inventory.runtimes.filter(n => n.role === "entry").map(n => ({ value: n.id, label: `${formatNodeWithFlag(names.get(n.id) ?? n.id, regions?.get(n.id))}${mode === "pooled" && !n.relayPoolCapable ? "（尚未上报中转池能力）" : ""}` }))} /></Field>
     {mode === "pooled" ? <>

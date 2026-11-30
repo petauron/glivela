@@ -18,8 +18,13 @@ import {
   type PooledRouteSummary,
 } from "./relay-pool-model";
 
-const proxyTypeLabel = (route: Route) =>
-  routeTopologyKind(route) === "two-hop" ? "双跳代理" : "三跳代理";
+const proxyTypeLabels = {
+  "two-hop": "双跳代理",
+  "pooled": "三跳代理",
+  "legacy-three-hop": "旧版固定中继",
+} as const;
+
+const proxyTypeLabel = (route: Route) => proxyTypeLabels[routeTopologyKind(route)];
 
 function PooledLatencyCell({ summary }: { summary: PooledRouteSummary }) {
   if (summary.blockedByEmptyPool) {
@@ -231,7 +236,7 @@ export function RouteWorkspace({
 
   const reason = (row: Route, landingId: string) => {
     if (!row.enabled) return "该线路已停用。";
-    if (isThreeHop(row)) return "请通过客户端测量三跳代理的速度。";
+    if (isThreeHop(row)) return "请通过客户端测速。";
     if (!listState(row).enabled) return listState(row).detail;
     const authorized = inventory.routes.some(
       (route) =>
@@ -370,7 +375,7 @@ export function RouteWorkspace({
                           ? `经 ${nodeLabelText(row.relayId)}`
                           : "",
                       row.pendingLegacyCutover ? `待切池 ${poolName(row.pendingRelayPoolId)}` : "",
-                      row.retiringLegacyTransport ? "旧三跳退场中" : "",
+                      row.retiringLegacyTransport ? "旧版中继退役中" : "",
                       row.name ?? "",
                       row.hideNative ? (row.enabled ? "隐藏单跳 VLESS" : "已设隐藏单跳 VLESS") : "",
                       inventory.accounts.length > 1 ? accountName(row.accountId) : "",
@@ -564,7 +569,7 @@ export function RouteWorkspace({
 
           {current.pendingLegacyCutover ? (
             <section>
-              <h3>旧三跳迁移切换</h3>
+              <h3>旧版固定中继迁移</h3>
               <p className="gl-context-copy">
                 该线路当前仍保留传统单中转运行，已关联目标中转池「{poolName(current.pendingRelayPoolId)}」。待中转与落地均上报 EIH 24000 回执后，可显式切换至中转池。
               </p>
@@ -666,7 +671,7 @@ export function RouteWorkspace({
               )}
             </section>
           ) : current.relayId ? (
-            <p className="gl-context-copy">请通过客户端验证三跳代理的速度和 MTU。</p>
+            <p className="gl-context-copy">请通过客户端验证旧版固定中继线路的速度和 MTU。</p>
           ) : (
             <>
               <section className="gl-route-latencies">

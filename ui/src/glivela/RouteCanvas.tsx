@@ -915,7 +915,7 @@ export function RouteCanvas({
                       <small>
                         {draft.relayMode === "direct"
                           ? "入口组 → 出口"
-                          : "入口组 → 中继 → 出口"}
+                          : "入口组 → 中转池成员 → 出口"}
                       </small>
                     </div>
                   </header>

@@ -361,7 +361,7 @@ export function CorridorQuickAdd({
               </span>
               <div className="gl-qa-context-value">
                 <strong>{selectedPool?.name ?? draft.existingPoolId}</strong>
-                <small>入口 → 中继 → 出口</small>
+                <small>入口 → 中转池成员 → 出口</small>
                 {selectedPool ? (
                   <small>
                     {readyPoolMembers}/{selectedPool.members.length} 成员就绪 · 复用原池

@@ -72,16 +72,16 @@ Retaining issued subscription labels and an existing host guard during upgrades:
 
 ### Proxy route types
 
-The route type is named for the number of Glivela proxy hops.
+Glivela supports three route types.
 
 | Panel label | Route type | Path |
 | --- | --- | --- |
 | 单跳代理 | Single-hop proxy | Entry also serves as the exit |
 | 双跳代理 | Two-hop proxy | Entry → exit |
-| 三跳代理 | Three-hop proxy | Entry → relay → exit |
+| 三跳代理 | Three-hop proxy | Entry → relay pool member → exit |
 
-An exit is also called a landing node in the panel. A three-hop proxy uses a
-fixed relay or an eligible member of a relay pool.
+An exit is also called a landing node in the panel. Legacy fixed-relay routes
+are shown separately for migration to a relay pool.
 
 ### Retired client-side chains
 
