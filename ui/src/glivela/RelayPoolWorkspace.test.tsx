@@ -390,7 +390,7 @@ it("requires current-revision inspect with scopeDigest, invalidates on in-flight
     await act(async () => inspectBtn().click());
     expect(startBtn().disabled).toBe(false);
     expect(div.textContent).toContain("切窗迁移范围");
-    expect(div.textContent).toContain("进程重启影响");
+    expect(div.textContent).toContain("同一进程承载的其他代理连接也可能短暂中断");
     await act(async () => startBtn().click());
     expect(save).toHaveBeenCalledWith("socket-cutover", {
       action: "start",

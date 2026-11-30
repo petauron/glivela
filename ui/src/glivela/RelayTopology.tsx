@@ -1128,7 +1128,7 @@ export function RelayTopology({
         summary:
           totalIn === 0 && relayThrough.length === 0 && outRouteCount === 0
             ? `${name} 当前未参与转发路径，运行状态：${formatRevisionReceipt(rt?.revision, rt?.appliedRevision, Boolean(rt?.runtimeReady))}。`
-            : `${name} 作为最终出口接收 ${directIn.length} 条双跳代理、${relayIn.length} 条固定中转到达、${new Set(pooledIn.map((p) => p.route.id)).size} 条三跳代理。${relayThrough.length > 0 ? `该主机同时承担固定中转（转发 ${relayThrough.length} 条至其他出口，点选中间中转枢纽可查看完整中转路径）。` : ""}${outRouteCount > 0 ? `同时作为入口发起 ${outRouteCount} 条转发线路。` : ""}`,
+            : `${name} 作为最终出口接收 ${directIn.length} 条双跳代理，以及 ${relayIn.length} 条经固定中继、${new Set(pooledIn.map((p) => p.route.id)).size} 条经中转池的三跳代理。${relayThrough.length > 0 ? `该主机同时承担固定中转（转发 ${relayThrough.length} 条至其他出口，点选中间中转枢纽可查看完整中转路径）。` : ""}${outRouteCount > 0 ? `同时作为入口发起 ${outRouteCount} 条转发线路。` : ""}`,
         directRoutes,
         relayRoutes,
         pooledPaths,

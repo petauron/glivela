@@ -606,7 +606,7 @@ export function RouteCanvas({
         title: "可选固定出口（单选 1 个）",
         subtitle:
           draft.relayMode === "direct"
-            ? "仅显示全部已选入口都有权使用的固定落地。"
+            ? "请选择所有已选入口均有权使用的固定出口。"
             : "选择 1 个已登记固定落地，与当前中转池组成三跳代理。",
         kind: "landing",
         actionLabel: "选为出口",
