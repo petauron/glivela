@@ -3684,15 +3684,18 @@ export function buildCorridorTopologyLayout(params: {
             ? "pooled"
             : "warning";
       const exitTone: CorridorPathTone = partiallyBlocked ? "warning" : tone;
-      const exitDelays = eligible.flatMap((s) => s.paths
-        .filter((path) => path.admitted && path.relayRuntimeReady && !path.memberDrained && !path.nodeSuspended && path.telemetry.state === "healthy")
-        .map((path) => path.telemetry.delayMs))
+      const liveExitPaths = eligible.flatMap((s) => s.paths.filter((path) =>
+        path.admitted && path.relayRuntimeReady && !path.memberDrained && !path.nodeSuspended,
+      ));
+      const exitDelays = liveExitPaths
+        .filter((path) => path.telemetry.state === "healthy")
+        .map((path) => path.telemetry.delayMs)
         .filter((ms): ms is number => ms !== undefined && Number.isFinite(ms));
       const latencyText = exitDelays.length > 0
         ? `探测 ${formatCorridorMsRange(exitDelays)}`
-        : eligible.some((s) => s.unhealthyCount > 0)
+        : liveExitPaths.some((path) => path.telemetry.state === "unhealthy")
           ? "探测失败"
-          : eligible.some((s) => s.staleCount > 0)
+          : liveExitPaths.some((path) => path.telemetry.state === "stale")
             ? "延迟采样过期"
             : undefined;
 

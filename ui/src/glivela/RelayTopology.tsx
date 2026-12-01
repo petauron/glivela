@@ -911,8 +911,6 @@ export function RelayTopology({
 
   const activeDrag = dragState?.active ? dragState : null;
 
-  // Visual focus uses pinned click selection first, then hover preview
-  const visualFocus = selection ?? hovered;
   const selectedChain = useMemo(() => {
     if (selection?.kind !== "landing" || !selection.corridorId) return undefined;
     const corridor = corridors.find((item) => item.id === selection.corridorId);
@@ -924,6 +922,13 @@ export function RelayTopology({
     );
     return { corridorId: corridor.id, routeIds, pathIds: new Set(paths.map((path) => path.id)) };
   }, [corridors, selection]);
+  const missingSelectedChain = selection?.kind === "landing" && Boolean(selection.corridorId) && !selectedChain;
+  useEffect(() => {
+    if (missingSelectedChain) setSelection((current) => current === selection ? null : current);
+  }, [missingSelectedChain, selection]);
+
+  // Visual focus uses pinned click selection first, then hover preview.
+  const visualFocus = (missingSelectedChain ? null : selection) ?? hovered;
 
   const isPathMatched = useCallback(
     (p: CorridorPathEdge): boolean => {
@@ -1049,7 +1054,7 @@ export function RelayTopology({
 
   // Build Focus Card content when an explicit selection is pinned (click / keyboard / Overview jump)
   const focusContent = useMemo(() => {
-    if (!selection) return null;
+    if (!selection || missingSelectedChain) return null;
     const dedupeById = <T extends { id: string }>(items: readonly T[]): T[] => {
       const seen = new Set<string>();
       const out: T[] = [];
@@ -1264,7 +1269,7 @@ export function RelayTopology({
       };
     }
     return null;
-  }, [allInventoryPools, focusedGroup, hostIndex, inventory.availability, inventory.routes, inventory.runtimes, nodeTitle, now, privacy, selectedChain, selection, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges]);
+  }, [allInventoryPools, focusedGroup, hostIndex, inventory.availability, inventory.routes, inventory.runtimes, missingSelectedChain, nodeTitle, now, privacy, selectedChain, selection, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges]);
 
   // Execute Overview -> Topology focus transfer, falling back to topology <h2> if target is missing
   useEffect(() => {
@@ -2479,6 +2484,8 @@ export function RelayTopology({
                   {corridor.exits.map((ex: CorridorExitCard) => {
                     const matchesChain = !selectedChain || selectedChain.corridorId === corridor.id;
                     const directSelected = matchesChain && selection?.kind === "landing" && selection.id === ex.landingId;
+                    const landingSelection: Exclude<TopologySelection, null> =
+                      directSelected && selection?.kind === "landing" ? selection : { kind: "landing", id: ex.landingId };
                     const sameHostSelected = Boolean(
                       matchesChain && !ex.sameHostDirectOut && selectedHostId && ex.hostId === selectedHostId,
                     );
@@ -2541,9 +2548,9 @@ export function RelayTopology({
                         onMouseLeave={() => setHovered((prev) => (prev?.kind === "landing" && prev.id === ex.landingId ? null : prev))}
                         onClick={(ev) => {
                           ev.stopPropagation();
-                          togglePointerSelection({ kind: "landing", id: ex.landingId });
+                          togglePointerSelection(landingSelection);
                         }}
-                        onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection({ kind: "landing", id: ex.landingId }))}
+                        onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection(landingSelection))}
                       >
                         <title>{ex.sameHostDirectOut ? `${exitDisplayName}（${badgeText} · 同节点引用）` : isRef ? `${exitDisplayName}（同节点引用 · ${refSubText}）` : exitDisplayName}</title>
                         {memberRows?.length ? (

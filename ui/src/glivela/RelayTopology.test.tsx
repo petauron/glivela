@@ -321,9 +321,22 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
       id: "syn-route-to-other-group",
       egressId: "syn-l-sb1",
       landingGroup: { ...landingGroup, primaryGroupId: otherGroup.id, primaryReadyIds: ["syn-l-sb1"] },
+      activeRelays: 2,
+      activeRelayIds: ["syn-l-hk", "syn-l-sb2"],
     };
     inv.landingGroups = [group, otherGroup];
-    inv.relayPools = [{ ...pool, name: "合成中转池", routeIds: [threeHop.id, otherThreeHop.id] }];
+    inv.relayPools = [{
+      ...pool,
+      name: "合成中转池",
+      members: [...pool.members, {
+        ...pool.members[0],
+        nodeId: "syn-l-sb2",
+        ingressIpv4: "198.51.100.2",
+        egressIpv4: "198.51.100.2",
+        drained: true,
+      }],
+      routeIds: [threeHop.id, otherThreeHop.id],
+    }];
     const direct = { ...originalRoute, egressId: "syn-l-la", landingGroup };
     const split = { ...direct, id: "syn-route-with-ipv4-split", entryId: "syn-e2", ipv4EgressId: "syn-l-sv" };
     inv.routes = [direct, split, threeHop, otherThreeHop];
@@ -337,6 +350,16 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
       alive: true,
       delayMs: 25,
       sampledAt: new Date(now).toISOString(),
+    }, {
+      entryId: otherThreeHop.entryId,
+      grantId: otherThreeHop.id,
+      poolId: otherGroup.id,
+      relayNodeId: "syn-l-sb2",
+      egressId: "syn-l-sb1",
+      outboundTag: "synthetic-drained-path",
+      alive: false,
+      delayMs: 0,
+      sampledAt: new Date(now).toISOString(),
     }];
     const routeTraffic = new Map<string, RouteLiveTraffic>([
       [direct.id, { state: "active", uploadBytesPerSec: 1024, downloadBytesPerSec: 0, sampledAt: new Date(now).toISOString(), windowMs: 15_000 }],
@@ -344,19 +367,18 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
       [threeHop.id, { state: "active", uploadBytesPerSec: 2048, downloadBytesPerSec: 0, sampledAt: new Date(now).toISOString(), windowMs: 15_000 }],
     ]);
 
-    await act(async () => {
-      root.render(
-        <RelayTopology
-          inventory={inv}
-          names={new Map(inv.nodes.map((node) => [node.id, node.name]))}
-          latencies={new Map()}
-          now={now}
-          latencyFailed={false}
-          routeTraffic={routeTraffic}
-          active
-        />,
-      );
-    });
+    const renderTopology = (inventory: Inventory) => root.render(
+      <RelayTopology
+        inventory={inventory}
+        names={new Map(inventory.nodes.map((node) => [node.id, node.name]))}
+        latencies={new Map()}
+        now={now}
+        latencyFailed={false}
+        routeTraffic={routeTraffic}
+        active
+      />,
+    );
+    await act(async () => renderTopology(inv));
 
     const cards = [...div.querySelectorAll(`[data-node-kind="landing"][data-node-id="${group.id}"]`)];
     expect(cards.map((card) => card.closest(".gl-corridor-band")?.getAttribute("data-corridor-kind")).sort()).toEqual([
@@ -405,12 +427,27 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     const pooledBranch = overviewButtons.find((button) => button.textContent?.includes("合成中转池 → 合成落地组"))!;
     expect(pooledBranch.textContent).toContain("探测 25ms");
     expect(pooledBranch.textContent).toContain("↑ 2.0 KB/s");
+    const otherBranch = overviewButtons.find((button) => button.textContent?.includes("合成中转池 → 合成另一落地组"))!;
+    expect(otherBranch.textContent).toContain("暂无延迟采样");
     await act(async () => pooledBranch.click());
     expect(pooledBranch.getAttribute("aria-pressed")).toBe("true");
     expect(neighboringLanding.getAttribute("data-dimmed")).toBe("true");
     expect(div.querySelector(`[data-path-id="corridor-direct-out-${group.id}"]`)?.getAttribute("data-dimmed")).toBe("true");
     expect(div.querySelector(`[data-path-id="corridor-pool-out-${pool.id}-${otherGroup.id}"]`)?.getAttribute("data-dimmed")).toBe("true");
     expect(div.querySelector(`[data-path-id="corridor-pool-out-${pool.id}-${group.id}"]`)?.getAttribute("data-highlighted")).toBe("true");
+
+    await act(async () => pooledLanding.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(pooledBranch.getAttribute("aria-pressed")).toBe("false");
+    expect(pooledLanding.getAttribute("aria-pressed")).toBe("false");
+
+    await act(async () => pooledBranch.click());
+    await act(async () => renderTopology({
+      ...inv,
+      routes: inv.routes.filter((route) => route.id !== threeHop.id),
+      relayPools: inv.relayPools!.map((item) => ({ ...item, routeIds: [otherThreeHop.id] })),
+    }));
+    expect(div.querySelector('[aria-label="所选节点与路径详情"]')).toBeNull();
+    expect(div.querySelector(`[data-path-id="corridor-direct-out-${group.id}"]`)?.getAttribute("data-dimmed")).toBeNull();
   });
 
   it("renders one primary card and one compact interactive same-node reference when the same physical host acts as both entry and exit across corridors", async () => {
