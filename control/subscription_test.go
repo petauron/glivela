@@ -294,7 +294,7 @@ func TestOwnedSubscriptionRetainsIdentityQuotaAndFormats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := loaded.LoadBusiness(filepath.Join(filepath.Dir(s.path), "business.key")); err != nil {
+	if err := loaded.loadBusiness(filepath.Join(filepath.Dir(s.path), "business.key"), true); err != nil {
 		t.Fatal(err)
 	}
 	if got := getSubscription(t, loaded, "/sub/example-token", ""); got.Code != 200 || got.Body.String() != w.Body.String() {

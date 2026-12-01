@@ -478,7 +478,7 @@ func TestOwnedRouteToClientManagedLanding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reloaded.LoadBusiness(filepath.Join(filepath.Dir(s.path), "business.key")); err != nil {
+	if err := reloaded.loadBusiness(filepath.Join(filepath.Dir(s.path), "business.key"), true); err != nil {
 		t.Fatal("new grant did not survive controller reload:", err)
 	}
 }

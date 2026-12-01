@@ -92,6 +92,11 @@ func (b *businessSQLite) enableWAL() error {
 	if err := b.db.QueryRow("PRAGMA journal_mode=WAL").Scan(&mode); err != nil || mode != "wal" {
 		return errInvalidBusinessSQLite
 	}
+	// Entering WAL changes SQLite's view of data_version even on the
+	// connection that requested it. Establish the live fence afterward.
+	if err := b.db.QueryRow("PRAGMA data_version").Scan(&b.dataVersion); err != nil {
+		return errInvalidBusinessSQLite
+	}
 	return nil
 }
 

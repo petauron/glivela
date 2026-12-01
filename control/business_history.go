@@ -76,6 +76,9 @@ func writeImmutableBusinessArchive(directory string, raw []byte, owner os.FileIn
 // archive and adoption identity. The offline caller MUST hold LockDirectory
 // across this read and its maintenance operation; it is not an HTTP API.
 func ReadOwnedBusinessForHistory(directory string, key []byte) (glivela.ImportMaterial, string, [32]byte, error) {
+	if _, err := os.Lstat(filepath.Join(directory, businessSQLiteFile)); !errors.Is(err, os.ErrNotExist) {
+		return glivela.ImportMaterial{}, "", [32]byte{}, errors.New("control: historical JSON maintenance requires a legacy directory")
+	}
 	return readOwnedBusinessVersion(directory, key)
 }
 
@@ -84,7 +87,7 @@ func ReadOwnedBusinessForHistory(directory string, key []byte) (glivela.ImportMa
 // credentials, enrollment or runtime state to write back.
 // The caller MUST hold LockDirectory and ensure the writers are stopped.
 func ReplaceOwnedBusinessHistory(directory string, key []byte, expected [32]byte, source json.RawMessage) error {
-	material, snapshot, observed, err := readOwnedBusinessVersion(directory, key)
+	material, snapshot, observed, err := ReadOwnedBusinessForHistory(directory, key)
 	if err != nil {
 		return err
 	}
