@@ -62,8 +62,12 @@ Docker build records remain disabled. Source CI success does not deploy anything
 Publish only from the immutable, checked Release Please commit on protected
 `main`. Use that SHA/tag consistently for checkout, builds and provenance.
 
-`scripts/build-native-release.sh` packages Linux amd64/arm64 Glivela, the pinned
-official Xray core, the reviewed iperf3 binary, UI assets, metadata and licenses.
+`scripts/build-native-release.sh` produces one Glivela Agent archive per Linux
+architecture with the program, UI, runtime metadata and license. The official
+Xray core and reviewed iperf3 build each have a separate archive and license.
+The dependency archives are versioned independently and reproducible across
+Glivela releases. CI and the controller image build assemble the verified
+archives into the existing local runtime layout.
 The offline migration-tool module is distributed separately and is not a runtime
 dependency. Core changes require reviewed architecture digests and matching
 existing acceptance inputs.
@@ -88,10 +92,12 @@ scoped solely to `petauron/catalog` (`contents: write`) and sends a zero-payload
 `repository_dispatch` (`catalog-reconcile`) wakeup signal. That signal carries
 no download URLs, digests or signing authority: `petauron/catalog` independently
 discovers the release, verifies its protected source commit, CI, SLSA
-attestations and `iperf3`/runtime contracts, mirrors the native archives, builds
+attestations and native runtime contracts, mirrors the archives, builds
 the independent UI from the exact verified commit and lockfile, and signs the
 monotonic `catalog-rN` revision under its own protected environment. Upgrading
 an installed controller or node remains a separate operator action.
+Coordinate the first stable split release with the matching Catalog verifier and
+with Vastora Agents that support the `native-packages` capability.
 
 For an authorized upgrade, protect the necessary private state and installation
 identity, upgrade one applicable pair, and verify actual client access and
