@@ -1492,7 +1492,7 @@ func (s *Store) poolRevocationStatusLocked(poolID string, now time.Time) RelayPo
 			continue
 		}
 		entries[pr.EntryID] = true
-		if !entryRetired(m, pr.EgressID) {
+		if !m.LandingGroupBindings[pr.GrantID].FixedTransportRetired && !entryRetired(m, pr.EgressID) {
 			landings[pr.EgressID] = true
 		}
 	}

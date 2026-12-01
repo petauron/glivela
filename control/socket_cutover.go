@@ -429,8 +429,14 @@ func (s *Store) inspectSocketCutoverLocked(targetNodeID, address string, now tim
 			continue
 		}
 		entry, hasEntry := byID[pr.EntryID]
+		binding := m.LandingGroupBindings[grantID]
+		if binding.Replaces(g, pr.EgressID) && s.landingGroupBindingViewLocked(entry, grantID, binding, now).Applied {
+			// The old pooled route remains in the ledger to preserve its metadata.
+			// It no longer has an EntryRelayPool whose receipt this cutover could await.
+			continue
+		}
 		if pr.EgressID == targetNodeID && pr.LandingAddress == address {
-			if !hasEntry || !entrySupportsRelayPool(entry, now) || s.suspended(entry.ID, now) || entry.TransportTail != nil {
+			if binding.Active || !hasEntry || !entrySupportsRelayPool(entry, now) || s.suspended(entry.ID, now) || entry.TransportTail != nil {
 				block(pr.EntryID)
 			}
 			plan.Consumers = append(plan.Consumers, SocketCutoverConsumer{
@@ -453,7 +459,7 @@ func (s *Store) inspectSocketCutoverLocked(targetNodeID, address string, now tim
 			if !compat || relayIngress != address {
 				continue
 			}
-			if !entrySupportsRelayPool(entry, now) || s.suspended(entry.ID, now) || entry.TransportTail != nil {
+			if binding.Active || !entrySupportsRelayPool(entry, now) || s.suspended(entry.ID, now) || entry.TransportTail != nil {
 				block(pr.EntryID)
 			}
 			downstream, hasDownstream := byID[pr.EgressID]
@@ -1166,6 +1172,12 @@ func (s *Store) cutoverPooledConsumersAdmittedLocked(record SocketCutover, now t
 		entry, hasEntry := s.nodes[c.EntryCertID]
 		if !hasEntry || entry.Desired.Entry == nil {
 			return false
+		}
+		if binding := m.LandingGroupBindings[g.ID]; binding.Replaces(g, pr.EgressID) {
+			if !s.landingGroupBindingViewLocked(entry, g.ID, binding, now).Applied {
+				return false
+			}
+			continue
 		}
 		var ep *glivela.EntryRelayPool
 		for i := range entry.Desired.Entry.RelayPools {

@@ -130,3 +130,20 @@ func TestRetiredFixedLandingPeerKeepsSharedConsumer(t *testing.T) {
 		t.Fatal("the peer should be removed once the only grant retires its fixed path")
 	}
 }
+
+func TestLandingGroupCutoverGuardScopesToAffectedRoute(t *testing.T) {
+	grant := glivela.RouteGrant{ID: "route", EgressID: "fixed-landing"}
+	binding := glivela.LandingGroupBinding{PrimaryGroupID: "landing-group-example"}
+	s := Store{socketCutovers: map[string]SocketCutover{"cutover": {TargetNodeID: "other-landing"}}}
+	if s.landingGroupCutoverInProgress(grant, binding) {
+		t.Fatal("an unrelated socket cutover must not prevent a group switch")
+	}
+	s.socketCutovers["cutover"] = SocketCutover{TargetNodeID: grant.EgressID}
+	if !s.landingGroupCutoverInProgress(grant, binding) {
+		t.Fatal("the old landing is still in a socket cutover")
+	}
+	s.socketCutovers["cutover"] = SocketCutover{TargetNodeID: "relay", Consumers: []SocketCutoverConsumer{{GrantID: grant.ID}}}
+	if !s.landingGroupCutoverInProgress(grant, binding) {
+		t.Fatal("the old pooled route is still a socket cutover consumer")
+	}
+}

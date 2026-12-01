@@ -214,6 +214,9 @@ func (s *Store) ChangeLandingGroupBinding(ctx context.Context, change LandingGro
 		if old.Revision == 0 || old.Active || !s.landingGroupBindingReadyLocked(entry, grant, old, now) {
 			return errors.New("control: wait for applied and healthy landing group paths")
 		}
+		if s.landingGroupCutoverInProgress(grant, old) {
+			return errors.New("control: finish the route's socket cutover before switching to its landing group")
+		}
 		old.Active = true
 		old.Revision++
 		next.LandingGroupBindings[grant.ID] = old
@@ -227,12 +230,8 @@ func (s *Store) ChangeLandingGroupBinding(ctx context.Context, change LandingGro
 		if old.FixedTransportRetired {
 			return nil
 		}
-		for _, cutover := range s.socketCutovers {
-			if old.Replaces(grant, cutover.TargetNodeID) || slices.ContainsFunc(cutover.Consumers, func(c SocketCutoverConsumer) bool {
-				return c.GrantID == grant.ID
-			}) {
-				return errors.New("control: finish the route's socket cutover before retiring its fixed transport")
-			}
+		if s.landingGroupCutoverInProgress(grant, old) {
+			return errors.New("control: finish the route's socket cutover before retiring its fixed transport")
 		}
 		old.FixedTransportRetired = true
 		old.Revision++
@@ -246,6 +245,17 @@ func (s *Store) ChangeLandingGroupBinding(ctx context.Context, change LandingGro
 		return errors.New("control: unsupported landing group action")
 	}
 	return s.commitLandingGroupsLocked(next, now)
+}
+
+func (s *Store) landingGroupCutoverInProgress(grant glivela.RouteGrant, binding glivela.LandingGroupBinding) bool {
+	for _, cutover := range s.socketCutovers {
+		if binding.PrimaryGroupID != "" && cutover.TargetNodeID == grant.EgressID ||
+			binding.IPv4GroupID != "" && cutover.TargetNodeID == grant.IPv4EgressID ||
+			slices.ContainsFunc(cutover.Consumers, func(c SocketCutoverConsumer) bool { return c.GrantID == grant.ID }) {
+			return true
+		}
+	}
+	return false
 }
 
 func fixedLandingIP(m glivela.ImportMaterial, grant glivela.RouteGrant, id string) string {
