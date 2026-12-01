@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.2](https://github.com/petauron/glivela/compare/v0.10.1...v0.10.2) (2026-12-01)
+
+
+### Bug Fixes
+
+* **ui:** clarify first-use setup and route diagnostics ([#305](https://github.com/petauron/glivela/issues/305)) ([6930e26](https://github.com/petauron/glivela/commit/6930e26bc15ee0d2fef400ac6a677c81e4dbc293)), closes [#303](https://github.com/petauron/glivela/issues/303)
+
 ## [0.10.1](https://github.com/petauron/glivela/compare/v0.10.0...v0.10.1) (2026-12-01)
 
 
