@@ -989,7 +989,8 @@ export function RouteWorkspace({
                       刷新状态
                     </Button>
                   ) : null}
-                  {onOpenManagePools && (currentPooled.blockedByEmptyPool || currentPooled.unhealthyCount > 0) ? (
+                  {onOpenManagePools && (currentPooled.admittedCount === 0 ||
+                      currentPooled.admittedCount < currentPooled.totalMembers || currentPooled.unhealthyCount > 0) ? (
                     <Button type="button" variant="outline" onClick={onOpenManagePools}>
                       检查中转池
                     </Button>

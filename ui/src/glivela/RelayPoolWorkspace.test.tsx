@@ -2691,7 +2691,7 @@ it("diffs consecutive route traffic samples in RelayPoolWorkspace, preserves liv
   }
 });
 
-it("renders per-leg TCP latencies alongside Observatory end-to-end telemetry in pooled RouteWorkspace inspector", async () => {
+it("renders pooled path telemetry and keeps pool inspection available while candidates are pending", async () => {
   const now = Date.parse("2026-11-28T12:00:00Z");
   const inv = fixtureInventory(now);
   const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
@@ -2783,6 +2783,33 @@ it("renders per-leg TCP latencies alongside Observatory end-to-end telemetry in 
     });
     expect(div.querySelector(`.gl-route-pool-leg-row[data-leg="1"]`)?.textContent).toContain("18 ms");
     expect(div.querySelector(`.gl-route-pool-leg-row[data-leg="2"]`)?.textContent).toContain("尚未检测");
+
+    const openPool = vi.fn();
+    const syncingInventory: Inventory = {
+      ...inv,
+      routes: inv.routes.map((route) => route.id === "route-pooled"
+        ? { ...route, activeRelays: 0, activeRelayIds: [], state: "reconciling" }
+        : route),
+    };
+    await act(async () => {
+      root.render(
+        <RouteWorkspace
+          inventory={syncingInventory}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: new Map(), now, error: "" }}
+          loadSpeeds={vi.fn(async () => ({ revision: "0", tests: [], channels: [] }))}
+          active={false}
+          onOpenManagePools={openPool}
+        />,
+      );
+    });
+    expect(inspector.querySelector("[data-delivery-stage]")?.getAttribute("data-delivery-stage")).toBe("waiting");
+    const inspectPool = [...inspector.querySelectorAll("button")].find((button) => button.textContent === "检查中转池");
+    expect(inspectPool).toBeDefined();
+    await act(async () => inspectPool!.click());
+    expect(openPool).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
     div.remove();
