@@ -362,6 +362,13 @@ func RestoreControllerBackup(source, keyPath, destination string) error {
 				v.ExpiresAt = time.Time{}
 			}
 		}
+		if h.Batch != nil {
+			for i := range h.Batch.Items {
+				if item := &h.Batch.Items[i]; item.active() {
+					item.finish("failed", "interrupted")
+				}
+			}
+		}
 		raw, err = json.Marshal(h)
 		if err != nil {
 			return err

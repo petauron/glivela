@@ -373,6 +373,7 @@ describe("Glivela UI node flag rendering", () => {
               error: "",
               busy: false,
               startCheck: vi.fn(),
+              startBatch: vi.fn(),
               reload: vi.fn(),
             }}
             network={{ nodes: new Map(), error: "", busy: false, now: Date.now(), run: vi.fn(async () => true) }}
@@ -399,7 +400,8 @@ describe("Glivela UI node flag rendering", () => {
 
       // Expand detail header and confirm flag renders there too
       await act(async () => jpBtn.click());
-      expect(container.querySelector(".gl-overview-detail h2")?.textContent).toContain("🇯🇵 Synthetic Tokyo");
+      expect(document.querySelector(".gl-node-drawer [data-slot='sheet-title']")?.textContent).toContain("🇯🇵 Synthetic Tokyo");
+      await act(async () => document.querySelector<HTMLButtonElement>(".gl-node-drawer [data-slot='sheet-close']")?.click());
 
       // Search by localized region name
       const searchInput = container.querySelector('input[aria-label="搜索节点"]') as HTMLInputElement;

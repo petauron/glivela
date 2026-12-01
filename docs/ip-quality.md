@@ -1,11 +1,24 @@
 # IP quality, unlock and assessment diagnostics
 
-The **诊断 → IP 质量与解锁** section reads Glivela's own authenticated
+The **节点** and **质量与解锁** pages read Glivela's own authenticated
 `POST /v1/admin/ip-quality` API. Reports, provider scores, IPPure evidence,
 per-service region/unlock results and the original versioned IPv4/IPv6 assessment
 rules are owned by this repository. There are no live reads of Center's database,
 Vastora `/api/v1/ip-quality`, or its task broker. The existing optional panel
 transport is only an authenticated reverse proxy, not a business API.
+
+The node inventory groups runtimes by physical host. **检测待更新** queues
+unchecked, failed or expired egresses within the current filters. **检测选中**
+queues eligible egresses of the selected hosts, including current results.
+The menu beside the batch action can also retest all filtered egresses.
+Confirmation shows host and exact egress counts. Each probe produces both the IP
+assessment and service unlock report.
+
+The controller retains the latest batch in the quality file, allowing progress
+to be reopened from another page or after refreshing. A batch accepts at most
+256 egresses and runs up to four at a time, with one active probe per enrolled
+runtime identity. An egress receives its five-minute lease when a worker claims
+it. Retrying failed egresses still requires current enrollment and availability.
 
 ## Historical data and preservation
 
@@ -19,7 +32,7 @@ Reports older than the existing 24-hour evidence window remain inspectable and
 are marked expired; they cannot be mistaken for current measurements.
 
 The existing encrypted controller backup/restore includes the quality file.
-Restore marks captured pending/running diagnostics interrupted instead of resuming them.
+Restore marks captured queued, pending or running diagnostics as interrupted.
 This does not change accounts, credentials, subscriptions, route permissions,
 usage counters, accounting baselines or desired node state.
 
@@ -58,8 +71,7 @@ Only a recently polling diagnostic worker enables the check button; older node
 programs and offline hosts cannot queue a job they cannot execute. The controller
 creates one bounded job per node and binds it to the enrolled leaf certificate,
 configuration revision, exact address and five-minute expiry. A node cannot
-nominate a target or read other nodes' reports. The node polls its own
-`/v1/ip-quality` channel; polling itself never triggers measurements. Old or
+nominate a target or read other nodes' reports. The node polls its authenticated IP quality channel and receives only explicitly queued work. Old or
 replayed reports cannot update a newer job, refresh timestamps or cross identity
 boundaries. A result must match the expected public exit IP.
 
