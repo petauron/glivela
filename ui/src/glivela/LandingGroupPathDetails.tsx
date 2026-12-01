@@ -37,6 +37,8 @@ export function LandingGroupPathDetails({
   const pool = inventory.relayPools?.find((item) => item.id === route.relayPoolId);
   const relays = new Map(pool?.members.map((member) => [member.nodeId, member]));
   const entry = inventory.runtimes.find((item) => item.id === route.entryId);
+  const paused = (id: string) => isSuspensionActive(inventory.availability?.nodes[id], now);
+  const entryPaused = paused(route.entryId);
   const legs = [
     { groupId: binding.primaryGroupId, readyIds: binding.primaryReadyIds, label: route.ipv4EgressId ? "IPv6" : "落地组" },
     { groupId: binding.ipv4GroupId, readyIds: binding.ipv4ReadyIds, label: "IPv4" },
@@ -67,6 +69,7 @@ export function LandingGroupPathDetails({
         <ol className="gl-route-pool-paths">
           {group.members.map((member, index) => {
             const samples = samplesByMember.get(member.nodeId) ?? [];
+            const memberPaused = paused(member.nodeId);
             return <li key={member.nodeId} className="gl-route-pool-path-item">
               <div className="gl-route-pool-path-head">
                 <strong><NodeLabel name={nodeName(member.nodeId)} regionCode={regions?.get(member.nodeId)} /></strong>
@@ -76,23 +79,24 @@ export function LandingGroupPathDetails({
               {samples.map((sample) => {
                 // Landing-group readiness on the controller expires after one minute.
                 const telemetry = evaluateObservatorySample(sample, route.entryId, undefined, now);
-                const { label: probeLabel, tone } = probeStatus[telemetry.state];
                 const relay = relays.get(sample.relayNodeId);
-                const blocked = !route.enabled || !relay || !relay.runtimeReady || relay.drained || relay.nodeSuspended ||
-                  [route.entryId, relay.nodeId, member.nodeId].some((id) => isSuspensionActive(inventory.availability?.nodes[id], now));
-                const segment = relay && !blocked ? findRelayPoolLegLatencies(
+                const inactiveStatus = !route.enabled ? "线路已停用"
+                  : entryPaused || memberPaused || (relay && (relay.nodeSuspended || paused(relay.nodeId))) ? "节点已暂停"
+                  : relay?.drained ? "中转已排空" : undefined;
+                const { label: probeLabel, tone } = probeStatus[telemetry.state];
+                const segment = relay?.runtimeReady && !inactiveStatus ? findRelayPoolLegLatencies(
                   latencies, { ...route, egressId: member.nodeId, landingAddress: undefined },
                   relay, inventory.entryRelayConfigs, latencyIndex, entry,
                 ) : undefined;
                 return <div key={sample.outboundTag} className="gl-route-pool-legs">
                   <div className="gl-route-pool-path-head">
                     <span>{sample.relayNodeId ? <>经 <NodeLabel name={nodeName(sample.relayNodeId)} regionCode={regions?.get(sample.relayNodeId)} /></> : "入口直达"}</span>
-                    <span className="gl-status" data-tone={tone}>
-                      {probeLabel}{telemetry.state === "healthy" && telemetry.delayMs != null ? ` · ${telemetry.delayMs} ms` : ""}
+                    <span className="gl-status" data-tone={inactiveStatus ? "muted" : tone}>
+                      {inactiveStatus ?? probeLabel}{!inactiveStatus && telemetry.state === "healthy" && telemetry.delayMs != null ? ` · ${telemetry.delayMs} ms` : ""}
                     </span>
                   </div>
-                  {telemetry.sampledAt ? <small className="gl-route-meta">端到端 · {formatSampleAge(telemetry.sampledAt, now)}</small> : null}
-                  {telemetry.state === "unhealthy" && telemetry.lastErrorReason ? (
+                  {!inactiveStatus && telemetry.sampledAt ? <small className="gl-route-meta">端到端 · {formatSampleAge(telemetry.sampledAt, now)}</small> : null}
+                  {!inactiveStatus && telemetry.state === "unhealthy" && telemetry.lastErrorReason ? (
                     <details className="gl-context-details">
                       <summary>失败详情</summary>
                       <p>{privacy.sanitizeMessage(telemetry.lastErrorReason)}</p>

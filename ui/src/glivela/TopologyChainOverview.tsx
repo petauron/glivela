@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { usePrivacy } from "./PrivacyContext";
 import {
@@ -42,16 +42,18 @@ function chainTraffic(path: CorridorPathEdge | undefined) {
   }
 }
 
-export function TopologyChainOverview({ corridors, selection, onSelect, attention, routeLabel, onOpenRoute }: {
+export function TopologyChainOverview({ corridors, selection, onSelect, onClearSelection, attention, routeLabel, onOpenRoute }: {
   corridors: readonly CorridorBlock[];
   selection: TopologySelection;
   onSelect: (target: ChainSelection) => void;
+  onClearSelection: (target: ChainSelection) => void;
   attention?: (routeId: string, landingId: string) => string | undefined;
   routeLabel: (routeId: string) => string;
   onOpenRoute?: (routeId: string, landingId: string) => void;
 }) {
   const privacy = usePrivacy();
   const [onlyAttention, setOnlyAttention] = useState(false);
+  const previousAttentionSelection = useRef<ChainSelection | null>(null);
   const rows = corridors.flatMap((corridor) => corridor.exits.map((exit) => {
     const path = corridor.paths.find((edge) => edge.arrowEnd && edge.landingIds.includes(exit.landingId));
     const status = chainStatus(exit, path);
@@ -60,6 +62,19 @@ export function TopologyChainOverview({ corridors, selection, onSelect, attentio
     return { corridor, exit, path, status, needsAttention };
   }));
   const visibleRows = onlyAttention ? rows.filter((row) => row.needsAttention) : rows;
+  const selectedRow = selection?.kind === "landing" && selection.corridorId
+    ? rows.find(({ corridor, exit }) => corridor.id === selection.corridorId && exit.landingId === selection.id)
+    : undefined;
+  const selectedNeedsAttention = Boolean(selectedRow?.needsAttention);
+  useEffect(() => {
+    const selectedChain = selection?.kind === "landing" ? selection : null;
+    // Clear recovered selections while keeping other graph interactions available.
+    if (onlyAttention && selectedChain && previousAttentionSelection.current === selectedChain && !selectedNeedsAttention) {
+      onClearSelection(selectedChain);
+    }
+    previousAttentionSelection.current = onlyAttention && selectedNeedsAttention ? selectedChain : null;
+  }, [onlyAttention, onClearSelection, selectedNeedsAttention, selection]);
+
   return (
     <aside className="gl-corridor-overview" aria-label="链路一览">
       <h3>链路一览</h3>
@@ -67,11 +82,8 @@ export function TopologyChainOverview({ corridors, selection, onSelect, attentio
         <input type="checkbox" checked={onlyAttention} onChange={(event) => {
           const checked = event.target.checked;
           setOnlyAttention(checked);
-          if (checked && selection?.kind === "landing" && selection.corridorId &&
-              rows.some(({ corridor, exit, needsAttention }) =>
-                corridor.id === selection.corridorId && exit.landingId === selection.id && !needsAttention,
-              )) {
-            onSelect(selection);
+          if (checked && selectedRow && !selectedNeedsAttention && selection?.kind === "landing") {
+            onClearSelection(selection);
           }
         }} />
         只看需关注

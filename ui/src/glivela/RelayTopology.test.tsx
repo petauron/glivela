@@ -378,7 +378,7 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     ]);
 
     const openRouteDetail = vi.fn();
-    const renderTopology = (inventory: Inventory) => root.render(
+    const renderTopology = (inventory: Inventory, directNeedsAttention = false) => root.render(
       <RelayTopology
         inventory={inventory}
         names={new Map(inventory.nodes.map((node) => [node.id, node.name]))}
@@ -386,7 +386,10 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
         now={now}
         latencyFailed={false}
         routeTraffic={routeTraffic}
-        routeAttention={new Map([[otherThreeHop.id, { reason: "合成探活失败" }]])}
+        routeAttention={new Map([
+          [otherThreeHop.id, { reason: "合成中转探活失败" }],
+          ...(directNeedsAttention ? [[direct.id, { reason: "合成直达探活失败" }] as const] : []),
+        ])}
         onOpenRouteDetail={openRouteDetail}
         active
       />,
@@ -477,6 +480,15 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     await act(async () => pooledFilter.click());
     expect(overview.textContent).toContain("合成中转池 → 合成另一落地组");
     expect(overview.textContent).not.toContain("双跳直达");
+
+    await act(async () => twoHopFilter.click());
+    await act(async () => renderTopology(inv, true));
+    const affected = overview.querySelector<HTMLButtonElement>(".gl-corridor-overview-row")!;
+    await act(async () => affected.click());
+    expect(affected.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => renderTopology(inv));
+    expect(overview.textContent).toContain("没有需关注的链路。");
+    expect(div.querySelector('[aria-label="所选节点与路径详情"]')).toBeNull();
   });
 
   it("renders one primary card and one compact interactive same-node reference when the same physical host acts as both entry and exit across corridors", async () => {

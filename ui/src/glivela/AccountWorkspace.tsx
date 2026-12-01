@@ -275,9 +275,10 @@ export function AccountWorkspace({
   const currentOrderMatchesAccount = orderStatus?.accountId === current?.account.id ? orderStatus : undefined;
   const anyTrackedPublished = trackedPublishChecks.some((check) => check.status === "published");
   const anyTrackedUnpublished = trackedPublishChecks.some((check) => check.status !== "published");
-  const anyForwardingIssue = trackedPublishChecks.some(
-    (check) => check.routeStage.kind !== "verified" || routeAttention?.has(check.routeRef.routeId),
-  );
+  const anyForwardingIssue = trackedPublishChecks.some((check) => {
+    const attention = routeAttention?.get(check.routeRef.routeId);
+    return check.routeStage.kind !== "verified" || Boolean(attention && !attention.backupAvailable);
+  });
   const suggestConnection = !anyForwardingIssue && !anyTrackedUnpublished;
   const publishedItems =
     currentOrderMatchesAccount?.phase === "loaded" && !currentOrderMatchesAccount.staleDueToDraft

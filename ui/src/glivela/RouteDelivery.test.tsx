@@ -747,6 +747,16 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
 
   it("tracks exact routeIds across RouteWorkspace -> AccountWorkspace, focuses subscription section with 0 auto token calls, recovers via in-section reload without revision bump, and drops late tokens on tab switch or write", async () => {
     const server = buildDeliveryInventory();
+    server.landingGroups = [{
+      id: "group-a", name: "合成落地组", revision: "1", availableMemberIds: ["landing-b"],
+      members: [
+        { nodeId: "landing-a", certificateId: makeCert("1") },
+        { nodeId: "landing-b", certificateId: makeCert("2") },
+      ],
+    }];
+    server.routes.find((route) => route.id === "route-existing-1")!.landingGroup = {
+      revision: "1", active: true, applied: true, primaryGroupId: "group-a", primaryReadyIds: ["landing-b"], ipv4ReadyIds: [],
+    };
     server.routes.push({
       id: "route-pool-empty",
       accountId: "acct-1",
@@ -913,7 +923,9 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
     await act(async () => existingRow?.click());
     await act(async () => findButtonByText(container.querySelector('aside[aria-label="线路详情"]')!, "查看账户订阅清单").click());
     await flushMicrotasks();
-    expect(container.querySelector('[data-tracked-route-id="route-existing-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-tracked-route-id="route-existing-1"]')?.textContent)
+      .toContain("主用落地暂无可用路径，备用可用");
+    expect(container.querySelector('[aria-label="订阅访问"]')?.textContent).toContain("选择目标节点并试连");
     expect(container.querySelector('[data-tracked-route-id="route-pool-empty"]')).toBeNull();
 
     // In-flight account-subscription invalidated by a mutating write (account-reset) -> late token must NOT restore

@@ -934,9 +934,12 @@ export function RelayTopology({
     return { corridorId: corridor.id, routeIds, pathIds: new Set(paths.map((path) => path.id)) };
   }, [corridors, selection]);
   const missingSelectedChain = selection?.kind === "landing" && Boolean(selection.corridorId) && !selectedChain;
+  const clearSelection = useCallback((target: TopologySelection) => {
+    setSelection((current) => current === target ? null : current);
+  }, []);
   useEffect(() => {
-    if (missingSelectedChain) setSelection((current) => current === selection ? null : current);
-  }, [missingSelectedChain, selection]);
+    if (missingSelectedChain) clearSelection(selection);
+  }, [clearSelection, missingSelectedChain, selection]);
 
   // Visual focus uses pinned click selection first, then hover preview.
   const visualFocus = (missingSelectedChain ? null : selection) ?? hovered;
@@ -2780,6 +2783,7 @@ export function RelayTopology({
             corridors={overviewCorridors}
             selection={selection}
             onSelect={toggleSelection}
+            onClearSelection={clearSelection}
             attention={(routeId, landingId) => {
               const notice = routeAttention?.get(routeId);
               if (!notice?.landingId || notice.landingId === landingId) return notice?.reason;

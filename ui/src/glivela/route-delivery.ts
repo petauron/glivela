@@ -4,6 +4,7 @@ import type { Account, Inventory, RelayPoolView, Route } from "./control-types";
 export type RouteAttention = {
   reason: string;
   landingId?: string;
+  backupAvailable?: true;
 };
 
 export type DeliveredRouteRef = {

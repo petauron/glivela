@@ -58,6 +58,22 @@ it("keeps landing-group probes scoped to the route, leg and configured member", 
     const groups = new Map(inventory.landingGroups!.map((group) => [group.id, group]));
     const bothDegraded = { ...route, landingGroup: { ...route.landingGroup!, ipv4ReadyIds: ["primary"] } };
     expect(degradedLandingGroups(bothDegraded, groups).map(({ id }) => id)).toEqual(["group-v6", "group-v4"]);
+
+    const suspendedInventory = {
+      ...inventory,
+      availability: { revision: "2", nodes: { primary: { reason: "合成维护", changedAt: sample.sampledAt } } },
+      observatoryPaths: [{ ...sample, alive: true, delayMs: 22 }, ...inventory.observatoryPaths!.slice(1)],
+    };
+    await act(async () => root.render(
+      <LandingGroupPathDetails
+        inventory={suspendedInventory} route={route} nodeName={(id) => id} now={now}
+        latencies={new Map()} latencyIndex={new Map()} latencyFailed={false}
+      />,
+    ));
+    expect(primaryLeg.textContent).toContain("主用暂无可用路径，备用可用");
+    expect(primaryLeg.textContent).toContain("节点已暂停");
+    expect(primaryLeg.textContent).toContain("探活通过 · 28 ms");
+    expect(primaryLeg.textContent).not.toContain("22 ms");
   } finally {
     await act(async () => root.unmount());
   }

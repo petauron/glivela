@@ -740,6 +740,7 @@ export function GlivelaControl({
           label: `${entryLabel} → ${destinations.join("、")}`,
           landingId: degraded.length === 1 ? degraded[0].id : undefined,
           reason: "主用落地暂无可用路径，备用可用",
+          backupAvailable: true,
           tone: "warning",
         });
         continue;
@@ -771,7 +772,9 @@ export function GlivelaControl({
     return { pausedNodes, notReadyNodes, attentionRoutes };
   }, [inventory, latency.now, latency.values, names, privacy, regions]);
   const routeAttention = useMemo(
-    () => new Map<string, RouteAttention>(diagnosticSummary.attentionRoutes.map(({ route, reason, landingId }) => [route.id, { reason, landingId }])),
+    () => new Map<string, RouteAttention>(diagnosticSummary.attentionRoutes.map(
+      ({ route, reason, landingId, backupAvailable }) => [route.id, { reason, landingId, backupAvailable }],
+    )),
     [diagnosticSummary.attentionRoutes],
   );
   const openRouteList = (filter: RouteListRequest["filter"], hostId?: string) => {
