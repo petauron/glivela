@@ -17,6 +17,7 @@ import (
 )
 
 type RetireLandingChange struct {
+	centerAgentID                string
 	hostID                       string
 	ID                           string `json:"id"`
 	CertificateID                string `json:"certificateId"`
@@ -41,6 +42,10 @@ func (s *Store) RetireReturnedEntry(ctx context.Context, change RetireLandingCha
 func (s *Store) retireReturnedNode(ctx context.Context, change RetireLandingChange, entry bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.retireReturnedNodeLocked(ctx, change, entry)
+}
+
+func (s *Store) retireReturnedNodeLocked(ctx context.Context, change RetireLandingChange, entry bool) error {
 	refused := errors.New("control: landing retirement refused")
 	if ctx.Err() != nil || !change.ConfirmHostReturned || change.Confirmation != change.ID ||
 		!glivela.ValidIdentifier(change.ID) || !glivela.ValidIdentity(change.CertificateID) || change.ExpectedRevision == 0 ||
@@ -422,7 +427,10 @@ func retiredNodeMaterial(m glivela.ImportMaterial, change RetireLandingChange, e
 	if !entry || hostID == change.ID {
 		hostID = ""
 	}
-	next.RetiredLandings[change.ID] = glivela.RetiredLanding{HostID: hostID, CertificateID: change.CertificateID, Revision: change.ExpectedRevision}
+	next.RetiredLandings[change.ID] = glivela.RetiredLanding{
+		HostID: hostID, CertificateID: change.CertificateID, Revision: change.ExpectedRevision,
+		CenterAgentID: change.centerAgentID, CenterEntry: change.centerAgentID != "" && entry,
+	}
 	return next, removed, next.Validate()
 }
 

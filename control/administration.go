@@ -150,6 +150,19 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 			store.manageNetwork(w, r)
 		case "/v1/admin/path-mtu":
 			store.managePathMTU(w, r)
+		case "/v1/admin/center-retirement":
+			var input CenterRetirementRequest
+			if decode(http.MaxBytesReader(w, r.Body, 4096), &input) != nil {
+				http.Error(w, "invalid Center retirement request", http.StatusBadRequest)
+				return
+			}
+			result, err := store.CenterRetirement(r.Context(), input)
+			if err != nil {
+				http.Error(w, "Center retirement blocked by identity, maintenance or an active dependency", http.StatusConflict)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(result)
 		case "/v1/admin/retire-landing":
 			var input RetireLandingChange
 			if decode(http.MaxBytesReader(w, r.Body, 4096), &input) != nil {
