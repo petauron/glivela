@@ -14,18 +14,32 @@ SS24000 and UDP443 policy are outside this operation.
    the existing certificate, content and loopback TLS backend127.0.0.1:24483.
    The existing REALITY target must already use that backend. Unauthenticated
    HTTPS then falls through Xray to the same owned Caddy site.
-3. Prepare the exact existing ingress DNS resource. For dual stack, add only the
-   confirmed same-host IPv4 address to its IPv6 AAAA resource. Wait until both
-   records are ready, then pass the public resource object to Glivela. Glivela
-   receives no DNS provider credential and calls no platform business API.
+3. Prepare the ingress hostname and the same-host TLS site's SNI hostname.
+   Use the platform's paired managed DNS operation when both names are managed.
+   For dual stack, both hostnames must resolve to the selected A and AAAA
+   addresses. Wait for the managed resources and authoritative DNS, then pass
+   the ingress resource object to Glivela. Glivela uses no DNS provider credentials.
 4. Use administrator-only `POST /v1/admin/public-ingress` with `entryId`,
    `action: apply`, `expectedRevision` (decimal string), and `resource` containing
    `id`, `hostname`, `address`, `type`, optional `secondaryAddress`, `revision`,
    `appliedRevision` and `status: ready`. Both DNS families must resolve exactly
    to this resource. Omitted secondary address means IPv6 only.
 5. Await the normal node receipt and startup warmup. Check the actual retained
-   subscription and real proxy access through each family, plus ordinary HTTPS.
+   subscription and real proxy access through each family, plus ordinary HTTPS
+   by the SNI hostname without overriding DNS.
    Inspect uses the same endpoint with `action: inspect` and `entryId`.
+
+The private administrator `POST /v1/admin/entry-dns` accepts `entryId` and
+optional `check: true`. It returns the configured server and SNI names, the
+owned host reference, whether the entry uses the managed local TLS origin and
+the public DNS problem if one is found. New entries at that origin can be staged
+unpublished. Enabling publication requires matching DNS, including when
+`/v1/admin/endpoints` is retried to enable the staged entry or an administrator
+manually resumes an entry. The DNS check is
+bounded and reports missing A or AAAA records. A lagging resolver can be retried
+after its cache refreshes. Subscriptions continue serving existing entries.
+For a controller initialized from a fresh topology, creating its first account
+also checks the selected managed local SNI origins before issuing credentials.
 
 The apply operation is revision checked and retryable after a lost response.
 It retains account plans, tokens, protocol IDs, REALITY keys, resets and usage.

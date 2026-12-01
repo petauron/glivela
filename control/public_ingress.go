@@ -34,11 +34,26 @@ type PublicIngressView struct {
 func (s *Store) ChangePublicIngress(ctx context.Context, in PublicIngressChange) (PublicIngressView, error) {
 	invalid := errors.New("control: public ingress change refused; prepare the exact owned DNS and local TLS backend first")
 	var resource ManagedIngressResource
+	var checkedRevision uint64
 	if in.Action != "inspect" {
 		host, err := s.managedIngressHost(ctx, AdvertiseHostChange{EntryID: in.EntryID, Action: "apply", ExpectedRevision: in.ExpectedRevision, Resource: in.Resource})
 		if err != nil || json.Unmarshal(in.Resource, &resource) != nil || host != resource.Hostname {
 			return PublicIngressView{}, invalid
 		}
+	}
+	if in.Action == "apply" {
+		endpoint, _, ok := s.entryDNSSnapshot(in.EntryID)
+		if !ok || endpoint.Reality.AdvertiseHost != resource.Hostname {
+			return PublicIngressView{}, invalid
+		}
+		addresses := []netip.Addr{netip.MustParseAddr(resource.Address)}
+		if resource.SecondaryAddress != "" {
+			addresses = append(addresses, netip.MustParseAddr(resource.SecondaryAddress))
+		}
+		if err := s.verifyEntryDNS(ctx, endpoint, addresses); err != nil {
+			return PublicIngressView{}, err
+		}
+		checkedRevision = endpoint.DesiredRevision
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -54,6 +69,9 @@ func (s *Store) ChangePublicIngress(ctx context.Context, in PublicIngressChange)
 		return PublicIngressView{}, invalid
 	}
 	endpoint := material.Endpoints[i]
+	if in.Action == "apply" && endpoint.DesiredRevision != checkedRevision {
+		return PublicIngressView{}, invalid
+	}
 	var node Node
 	found := false
 	for _, n := range s.nodes {

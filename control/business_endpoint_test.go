@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 func registrationFixture(t *testing.T, s *Store) EndpointRegistration {
 	t.Helper()
+	s.lookupEntryDNS = testEntryIPv4DNS
 	e := s.business.material.Endpoints[0]
 	e.Reality.ID = "endpoint-new"
 	e.Reality.EntryID = "entry-new"
@@ -38,6 +40,60 @@ func registrationFixture(t *testing.T, s *Store) EndpointRegistration {
 	e.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	e.UpdatedAt = e.CreatedAt
 	return EndpointRegistration{CertificateID: strings.Repeat("d", 64), NativeEgress: glivela.EgressIPv6Only, Endpoint: e, NodeID: "host-new", Node: glivela.ImportNode{Name: "New host", PreviousStatus: "active", PrivateAddress: "100.64.0.8"}, Application: glivela.ImportApplication{Name: "New host", NodeID: "host-new", Runtime: "host", PreviousStatus: "pending"}, Service: glivela.ImportService{ApplicationID: "entry-new", Name: "proxy", DisplayName: "New host", Protocol: "tcp", ContainerPort: e.Reality.ListenPort, HostPort: e.Reality.AdvertisePort, RegionCode: "SG", Timezone: "UTC"}, Accounts: []string{"account-example"}}
+}
+
+func testEntryIPv4DNS(context.Context, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
+}
+
+func TestFreshEndpointChecksSNIWhenPublicationIsEnabled(t *testing.T) {
+	s, _, _, _ := subscriptionFixture(t, false)
+	input := registrationFixture(t, s)
+	namesReady := false
+	s.lookupEntryDNS = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		if !namesReady && host == input.Endpoint.Reality.ServerNames[0] {
+			return nil, nil
+		}
+		return testEntryIPv4DNS(ctx, host)
+	}
+	ctx := context.Background()
+	before := businessBytes(t, s)
+	input.Endpoint.QuotaAppliedEnabled = true
+	if err := s.RegisterEndpoint(ctx, input); err == nil || !strings.Contains(err.Error(), "site.example.net") {
+		t.Fatal("missing SNI did not block live registration", err)
+	}
+	if string(businessBytes(t, s)) != string(before) {
+		t.Fatal("refused registration changed business")
+	}
+	input.Endpoint.QuotaAppliedEnabled = false
+	if err := s.RegisterEndpoint(ctx, input); err != nil {
+		t.Fatal("unpublished entry could not be staged", err)
+	}
+	staged := businessBytes(t, s)
+	input.Endpoint.QuotaAppliedEnabled = true
+	if err := s.RegisterEndpoint(ctx, input); err == nil || string(businessBytes(t, s)) != string(staged) {
+		t.Fatal("staged entry was published before DNS", err)
+	}
+	namesReady = true
+	if err := s.RegisterEndpoint(ctx, input); err != nil {
+		t.Fatal("publication was refused after DNS matched", err)
+	}
+	namesReady = false
+	if err := s.RegisterEndpoint(ctx, input); err != nil {
+		t.Fatal("a completed registration could not be retried", err)
+	}
+	id := input.Endpoint.Reality.EntryID
+	if err := s.SetAvailability(id, "maintenance", time.Time{}, s.availability.Revision); err != nil {
+		t.Fatal(err)
+	}
+	revision := s.availability.Revision
+	if err := s.SetAvailability(id, "resume", time.Time{}, revision); err == nil || !strings.Contains(err.Error(), "site.example.net") || s.availability.Revision != revision {
+		t.Fatal("manual resume admitted incomplete DNS or changed the suspension", err)
+	}
+	namesReady = true
+	if err := s.SetAvailability(id, "resume", time.Time{}, revision); err != nil {
+		t.Fatal("matching DNS did not permit manual resume", err)
+	}
 }
 
 func TestFreshEndpointKeepsAccountSubscriptionAndLedger(t *testing.T) {
@@ -157,6 +213,7 @@ func TestFreshEndpointRetainsExplicitExistingExitPolicies(t *testing.T) {
 
 func TestMaintenanceRealityChangeKeepsSubscriptionPaused(t *testing.T) {
 	s, d, certificate, _ := subscriptionFixture(t, false)
+	s.lookupEntryDNS = testEntryIPv4DNS
 	if err := s.SetAvailability("entry-example", "maintenance", time.Time{}, s.availability.Revision); err != nil {
 		t.Fatal(err)
 	}

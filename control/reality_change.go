@@ -45,9 +45,37 @@ type RealityChangeView struct {
 }
 
 func (s *Store) ChangeRealityTarget(ctx context.Context, input RealityChangeInput) (RealityChangeView, error) {
+	invalid := errors.New("control: REALITY target change refused; refresh the endpoint and recovery state")
+	var checkedRevision uint64
+	if input.Action == "apply" && input.LocalTLSOrigin {
+		candidate, _, ok := s.entryDNSSnapshot(input.EntryID)
+		if !ok || input.TargetIP != "" || input.TargetHost != input.ServerName {
+			return RealityChangeView{}, invalid
+		}
+		checkedRevision = candidate.DesiredRevision
+		var port string
+		candidate.TargetIP, port, _ = net.SplitHostPort(glivela.ManagedLocalTLSTarget)
+		candidate.Reality.Target = net.JoinHostPort(input.TargetHost, port)
+		candidate.Reality.ServerNames = []string{input.ServerName}
+		if candidate.Validate() != nil {
+			return RealityChangeView{}, invalid
+		}
+		if err := s.verifyEntryDNS(ctx, candidate, nil); err != nil {
+			return RealityChangeView{}, err
+		}
+	}
+	if input.Action == "accept" {
+		candidate, _, ok := s.entryDNSSnapshot(input.EntryID)
+		changes := candidate.RealityChanges
+		if ok && len(changes) > 0 && changes[len(changes)-1].State == "pending" {
+			checkedRevision = candidate.DesiredRevision
+			if err := s.verifyEntryDNS(ctx, candidate, nil); err != nil {
+				return RealityChangeView{}, err
+			}
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	invalid := errors.New("control: REALITY target change refused; refresh the endpoint and recovery state")
 	if err := ctx.Err(); err != nil {
 		return RealityChangeView{}, err
 	}
@@ -67,6 +95,9 @@ func (s *Store) ChangeRealityTarget(ctx context.Context, input RealityChangeInpu
 	material := s.business.material
 	index := slices.IndexFunc(material.Endpoints, func(e glivela.ImportEndpoint) bool { return e.Reality.EntryID == input.EntryID })
 	if index < 0 || material.Endpoints[index].Retired || !material.Endpoints[index].VLESSEnabled {
+		return RealityChangeView{}, invalid
+	}
+	if checkedRevision != 0 && material.Endpoints[index].DesiredRevision != checkedRevision {
 		return RealityChangeView{}, invalid
 	}
 	now := time.Now().UTC()

@@ -231,8 +231,8 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 				return
 			}
 			if input.ID != "" {
-				if err := store.SetAvailability(input.ID, input.Reason, input.ResumeAt, input.ExpectedRevision); err != nil {
-					http.Error(w, "availability change refused", http.StatusConflict)
+				if err := store.setAvailability(r.Context(), input.ID, input.Reason, input.ResumeAt, input.ExpectedRevision); err != nil {
+					http.Error(w, entryChangeError(err, "availability change refused"), http.StatusConflict)
 					return
 				}
 			}
@@ -510,7 +510,7 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 			}
 			created, err := store.CreateAccount(r.Context(), request.ID, request.Name, plan, request.EntryIDs)
 			if err != nil {
-				http.Error(w, "account creation not confirmed", http.StatusConflict)
+				http.Error(w, entryChangeError(err, "account creation not confirmed"), http.StatusConflict)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -612,11 +612,27 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 				http.Error(w, "invalid fresh endpoint", http.StatusBadRequest)
 				return
 			}
-			if store.RegisterEndpoint(r.Context(), request) != nil {
-				http.Error(w, "endpoint registration refused", http.StatusConflict)
+			if err := store.RegisterEndpoint(r.Context(), request); err != nil {
+				http.Error(w, entryChangeError(err, "endpoint registration refused"), http.StatusConflict)
 				return
 			}
 			w.WriteHeader(http.StatusAccepted)
+		case "/v1/admin/entry-dns":
+			var request struct {
+				EntryID string `json:"entryId"`
+				Check   bool   `json:"check,omitempty"`
+			}
+			if decode(http.MaxBytesReader(w, r.Body, 4096), &request) != nil || !glivela.ValidIdentifier(request.EntryID) {
+				http.Error(w, "invalid entry DNS request", http.StatusBadRequest)
+				return
+			}
+			view, err := store.inspectEntryDNS(r.Context(), request.EntryID, request.Check)
+			if err != nil {
+				http.Error(w, "entry DNS unavailable", http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(view)
 		case "/v1/admin/entries":
 			var request struct {
 				PreviousVerifierCertificateID string           `json:"previousVerifierCertificateId,omitempty"`
@@ -661,7 +677,7 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 			}
 			view, err := store.ChangePublicIngress(r.Context(), request)
 			if err != nil {
-				http.Error(w, "public ingress change refused; refresh actual state", http.StatusConflict)
+				http.Error(w, entryChangeError(err, "public ingress change refused; refresh actual state"), http.StatusConflict)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -687,7 +703,7 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 			}
 			view, err := store.ChangeAdvertiseHost(r.Context(), request)
 			if err != nil {
-				http.Error(w, "subscription host change refused; refresh actual state", http.StatusConflict)
+				http.Error(w, entryChangeError(err, "subscription host change refused; refresh actual state"), http.StatusConflict)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -700,7 +716,7 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 			}
 			view, err := store.ChangeRealityTarget(r.Context(), request)
 			if err != nil {
-				http.Error(w, "target change refused; refresh actual state", http.StatusConflict)
+				http.Error(w, entryChangeError(err, "target change refused; refresh actual state"), http.StatusConflict)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")

@@ -2,6 +2,7 @@ package control
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -58,8 +59,30 @@ func (s *Store) loadAvailability() error {
 // SetAvailability uses the existing admin mTLS channel and an explicit revision
 // check. Unknown IDs cannot become blanket acceptance exclusions.
 func (s *Store) SetAvailability(id, reason string, resumeAt time.Time, expected uint64) error {
+	return s.setAvailability(context.Background(), id, reason, resumeAt, expected)
+}
+
+func (s *Store) setAvailability(ctx context.Context, id, reason string, resumeAt time.Time, expected uint64) error {
+	var checkedRevision uint64
+	var needsDNS bool
+	if reason == "resume" {
+		s.mu.Lock()
+		endpoint, _, found := s.entryDNSSnapshotLocked(id)
+		_, suspended := s.availability.Nodes[id]
+		needsDNS = found && suspended && expected == s.availability.Revision && localEntrySite(endpoint)
+		s.mu.Unlock()
+		if needsDNS {
+			if err := s.verifyEntryDNS(ctx, endpoint, nil); err != nil {
+				return err
+			}
+			checkedRevision = endpoint.DesiredRevision
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if expected != s.availability.Revision || expected == ^uint64(0) || !glivela.ValidIdentifier(id) {
 		return errors.New("control: availability revision changed")
 	}
@@ -86,6 +109,10 @@ func (s *Store) SetAvailability(id, reason string, resumeAt time.Time, expected 
 		old, found := s.availability.Nodes[id]
 		if !found {
 			return errors.New("control: node is not suspended")
+		}
+		if endpoint, _, ok := s.entryDNSSnapshotLocked(id); ok && localEntrySite(endpoint) &&
+			(!needsDNS || checkedRevision != endpoint.DesiredRevision) {
+			return errors.New("control: entry revision changed; retry resume")
 		}
 		reason, resumeAt = old.Reason, now
 	}

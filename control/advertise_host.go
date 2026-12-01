@@ -35,6 +35,7 @@ type AdvertiseHostView struct {
 // projection applies the new metadata and retains startup readiness checks.
 // DNS and actual ingress must be verified by the operator before applying it.
 func (s *Store) ChangeAdvertiseHost(ctx context.Context, input AdvertiseHostChange) (AdvertiseHostView, error) {
+	invalid := errors.New("control: subscription host change refused; refresh the endpoint")
 	if len(input.Resource) != 0 {
 		host, err := s.managedIngressHost(ctx, input)
 		if err != nil {
@@ -43,9 +44,25 @@ func (s *Store) ChangeAdvertiseHost(ctx context.Context, input AdvertiseHostChan
 		input.Host = host
 	}
 
+	var checkedRevision uint64
+	if input.Action == "apply" {
+		candidate, _, ok := s.entryDNSSnapshot(input.EntryID)
+		if !ok || candidate.DesiredRevision == 0 {
+			return AdvertiseHostView{}, invalid
+		}
+		checkedRevision = candidate.DesiredRevision
+		if input.Host != candidate.Reality.AdvertiseHost {
+			candidate.Reality.AdvertiseHost = input.Host
+			if candidate.Validate() != nil {
+				return AdvertiseHostView{}, invalid
+			}
+			if err := s.verifyEntryDNS(ctx, candidate, nil); err != nil {
+				return AdvertiseHostView{}, err
+			}
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	invalid := errors.New("control: subscription host change refused; refresh the endpoint")
 	if err := ctx.Err(); err != nil {
 		return AdvertiseHostView{}, err
 	}
@@ -65,7 +82,7 @@ func (s *Store) ChangeAdvertiseHost(ctx context.Context, input AdvertiseHostChan
 	}
 	endpoint := material.Endpoints[i]
 	same := input.Host == endpoint.Reality.AdvertiseHost
-	if input.Action != "apply" || input.ExpectedRevision == 0 || input.ExpectedRevision == math.MaxUint64 || input.Host != strings.TrimSpace(input.Host) || endpoint.DesiredRevision != input.ExpectedRevision && !(same && endpoint.DesiredRevision == input.ExpectedRevision+1) {
+	if input.Action != "apply" || endpoint.DesiredRevision != checkedRevision || input.ExpectedRevision == 0 || input.ExpectedRevision == math.MaxUint64 || input.Host != strings.TrimSpace(input.Host) || endpoint.DesiredRevision != input.ExpectedRevision && !(same && endpoint.DesiredRevision == input.ExpectedRevision+1) {
 		return AdvertiseHostView{}, invalid
 	}
 	if ip, err := netip.ParseAddr(input.Host); err == nil && !landing.PublicIP(ip) {
