@@ -266,7 +266,6 @@ function fullPathStatusText(path: FullPathStatus): { text: string; tone: "good" 
 
 function markerForTone(tone: CorridorPathTone, svgId: string): string {
   if (tone === "direct") return `url(#${svgId}-arrow-direct)`;
-  if (tone === "relay") return `url(#${svgId}-arrow-relay)`;
   if (tone === "pooled") return `url(#${svgId}-arrow-pooled)`;
   if (tone === "blocked") return `url(#${svgId}-arrow-blocked)`;
   if (tone === "warning") return `url(#${svgId}-arrow-warning)`;
@@ -675,7 +674,7 @@ export function RelayTopology({
   // Preserved drag-node-to-pool draft interaction (only active when displayed bound pools exist & write-enabled)
   const allInventoryPools = liveInventory.relayPools ?? [];
   const displayedPoolHubs = useMemo(
-    () => corridors.map((c) => c.hub).filter((h): h is CorridorHubCard => Boolean(h && h.kind === "pool")),
+    () => corridors.map((c) => c.hub).filter((h): h is CorridorHubCard => h != null),
     [corridors],
   );
   const canDragToPool = !disabled && !!onRequestAddNodeToPool && displayedPoolHubs.length > 0;
@@ -2158,13 +2157,13 @@ export function RelayTopology({
                           clipPath={`url(#${clipId})`}
                           className="gl-corridor-hub-title gl-topo-card-title"
                         >
-                          {truncateSvgText(hubDisplayName, hub.width - (hubDraggable ? 54 : 28), 15)}
+                          {truncateSvgText(hubDisplayName, hub.width - 28, 15)}
                         </text>
                         <text x={hub.x + 14} y={hub.y + 82} className="gl-corridor-node-sub">
                           {truncateSvgText(hub.subtitle, hub.width - 28, 11.5)}
                         </text>
 
-                        {/* Fixed-relay summary chip + optional pending cutover observability note */}
+                        {/* Empty pool status */}
                         {hub.members.length === 0 ? (
                           <text x={hub.x + 14} y={hub.y + 114} className="gl-corridor-blocked-note">
                             池内暂无成员（按 Fail-Closed 阻断，不回退直连）
