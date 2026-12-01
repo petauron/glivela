@@ -24,8 +24,8 @@ import {
   runtimePhysicalHostId,
   summarizePhysicalHost,
 } from "./control-format";
-import type { Inventory, RelayPoolView, Runtime } from "./control-types";
-import { accountDisplayLabel } from "./route-delivery";
+import type { Inventory, RelayPoolView, Route, Runtime } from "./control-types";
+import { accountDisplayLabel, type RouteAttention } from "./route-delivery";
 import { usePrivacy } from "./PrivacyContext";
 import { buildCorridorAddEntryPreset, type RouteCanvasPreset } from "./route-canvas-model";
 import { poolExitAccounts } from "./corridor-quick-add-model";
@@ -33,6 +33,7 @@ import {
   buildCorridorTopologyLayout,
   CORRIDOR_LANDING_MEMBER_ROW_HEIGHT,
   estimateSvgTextWidth,
+  evaluateTwoHopLatencyState,
   findPoolAtSvgPoint,
   formatRevisionReceipt,
   formatSampleAge,
@@ -225,6 +226,9 @@ function twoHopStatusText(edge: TopologyTwoHopEdge): { text: string; tone: "good
   if (readiness === "temporarily-suspended") return { text: "临时暂停", tone: "warning" };
   if (readiness === "policy-disabled") return { text: "策略停用", tone: "warning" };
   if (readiness === "unverified") return { text: "待核验", tone: "warning" };
+  if (edge.groupProbeDelays?.length) {
+    return { text: `端到端 ${Math.round(Math.min(...edge.groupProbeDelays))}ms`, tone: "good" };
+  }
   switch (edge.latencyState) {
     case "ready":
       return { text: `已核验 · 参考 ${Math.round(edge.latencyMs ?? 0)}ms`, tone: "good" };
@@ -361,6 +365,8 @@ export function RelayTopology({
   onEditEntryObservatory,
   onAddEntryToCorridor,
   onAddPoolExit,
+  routeAttention,
+  onOpenRouteDetail,
 }: {
   inventory: Inventory;
   names: Map<string, string>;
@@ -377,6 +383,8 @@ export function RelayTopology({
   onEditEntryObservatory?: (entry: Runtime) => void;
   onAddEntryToCorridor?: (preset: RouteCanvasPreset) => void;
   onAddPoolExit?: (pool: RelayPoolView) => void;
+  routeAttention?: ReadonlyMap<string, RouteAttention>;
+  onOpenRouteDetail?: (route: Route, landingId?: string) => void;
 }) {
   const privacy = usePrivacy();
   const displayInventory = useMemo(() => privacy.displayInventory(liveInventory), [liveInventory, privacy]);
@@ -478,6 +486,9 @@ export function RelayTopology({
   );
 
   const { summary, corridors, idleHosts, topologyModel } = layout;
+  const overviewCorridors = corridors.filter((corridor) => filter === "all" ||
+    corridor.kind === (filter === "pooled" ? "pool" : filter === "relay" ? "fixed-relay" : "direct"));
+  const liveRoutesById = useMemo(() => new Map(liveInventory.routes.map((route) => [route.id, route])), [liveInventory.routes]);
   const focusedGroup = selection?.kind === "landing" ? inventory.landingGroups?.find((group) => group.id === selection.id) : undefined;
   const hostIndex = useMemo(() => {
     const endpointNodes = buildEndpointNodeMap(inventory.endpoints);
@@ -923,9 +934,12 @@ export function RelayTopology({
     return { corridorId: corridor.id, routeIds, pathIds: new Set(paths.map((path) => path.id)) };
   }, [corridors, selection]);
   const missingSelectedChain = selection?.kind === "landing" && Boolean(selection.corridorId) && !selectedChain;
+  const clearSelection = useCallback((target: TopologySelection) => {
+    setSelection((current) => current === target ? null : current);
+  }, []);
   useEffect(() => {
-    if (missingSelectedChain) setSelection((current) => current === selection ? null : current);
-  }, [missingSelectedChain, selection]);
+    if (missingSelectedChain) clearSelection(selection);
+  }, [clearSelection, missingSelectedChain, selection]);
 
   // Visual focus uses pinned click selection first, then hover preview.
   const visualFocus = (missingSelectedChain ? null : selection) ?? hovered;
@@ -1471,16 +1485,12 @@ export function RelayTopology({
         <div className="gl-corridor-title-block">
           <div className="gl-corridor-title-row">
             <h2 ref={topologyHeadingRef} tabIndex={-1}>
-              线路流向拓扑图
+              线路拓扑
             </h2>
             <span className="gl-corridor-pill" data-tone={trafficPill.tone} data-traffic-state={summary.traffic.state}>
               {trafficPill.text}
             </span>
           </div>
-          <p className="gl-context-copy">
-            <strong>双跳代理 · 入口 → 出口。三跳代理 · 入口 → 中转池成员 → 出口。</strong>
-            {prefersReducedMotion ? "（系统已开启减少动态效果，实测光点保持静止）" : ""}
-          </p>
         </div>
 
         <div className="gl-corridor-actions">
@@ -2769,7 +2779,32 @@ export function RelayTopology({
               })() : null}
             </svg>
           </div>
-          <TopologyChainOverview corridors={corridors} selection={selection} onSelect={toggleSelection} />
+          <TopologyChainOverview
+            corridors={overviewCorridors}
+            selection={selection}
+            onSelect={toggleSelection}
+            onClearSelection={clearSelection}
+            attention={(routeId, landingId) => {
+              const notice = routeAttention?.get(routeId);
+              if (!notice?.landingId || notice.landingId === landingId) return notice?.reason;
+              const route = liveRoutesById.get(routeId);
+              const binding = route?.landingGroup;
+              if (!route || !binding?.active) return undefined;
+              const groupId = notice.landingId === route.ipv4EgressId ? binding.ipv4GroupId
+                : notice.landingId === route.egressId ? binding.primaryGroupId : undefined;
+              return groupId === landingId ? notice.reason : undefined;
+            }}
+            routeLabel={(routeId) => {
+              const route = liveRoutesById.get(routeId);
+              if (!route) return privacy.identifier(routeId);
+              const name = privacy.routeCustomName(route.name);
+              return [privacy.nodeName(route.entryId, nodeName(route.entryId)), accountName(route.accountId), name].filter(Boolean).join(" · ");
+            }}
+            onOpenRoute={onOpenRouteDetail ? (routeId, landingId) => {
+              const route = liveRoutesById.get(routeId);
+              if (route) onOpenRouteDetail(route, landingId);
+            } : undefined}
+          />
           </div>
         )}
 
@@ -3055,12 +3090,20 @@ export function RelayTopology({
               <ul>
                 {focusContent.pooledPaths.map((path) => {
                   const st = fullPathStatusText(path);
+                  const failedLegs = [
+                    evaluateTwoHopLatencyState(path.leg1Latency, now, latencyFailed) === "unreachable" ? "入口 → 中转" : "",
+                    evaluateTwoHopLatencyState(path.leg2Latency, now, latencyFailed) === "unreachable" ? "中转 → 落地" : "",
+                  ].filter(Boolean);
                   return (
                     <li key={path.id}>
                       <span>
                         <strong><NodeLabel name={nodeName(path.entryId)} regionCode={nodeRegion(path.entryId)} /></strong> → #{path.memberOrder}{" "}
                         <NodeLabel name={nodeName(path.relayNodeId)} regionCode={nodeRegion(path.relayNodeId)} /> →{" "}
                         <strong><NodeLabel name={nodeName(path.egressId)} regionCode={nodeRegion(path.egressId)} /></strong>
+                        {failedLegs.length ? <small className="gl-route-meta">TCP 不通 · {failedLegs.join("、")}</small> : null}
+                        {path.telemetry.state === "unhealthy" && path.telemetry.lastErrorReason ? (
+                          <small className="gl-route-meta">{privacy.sanitizeMessage(path.telemetry.lastErrorReason)}</small>
+                        ) : null}
                       </span>
                       <span className="gl-status" data-tone={st.tone}>
                         {st.text}
@@ -3111,9 +3154,10 @@ export function RelayTopology({
         </section>
       ) : null}
 
-      <p className="gl-corridor-footnote">
-        说明：实时光点每 15 秒刷新，仅在已采样且有上下行流量的可用路径显示（上传入口 → 出口，下载反向）；空闲、过期、停用或阻断路径不流动，IPv4 分流与中转池单成员不拆分速率。
-      </p>
+      <details className="gl-corridor-footnote">
+        <summary>流量说明</summary>
+        <p>光点表示最近采到的流量。上传从入口指向落地，下载方向相反。IPv4 分流和中转池成员的速率按整线统计。</p>
+      </details>
     </section>
   );
 }

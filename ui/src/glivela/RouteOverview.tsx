@@ -62,7 +62,7 @@ function directEdgeStatus(edge: TopologyTwoHopEdge): { text: string; tone: Tone;
         text:
           edge.latencyMs != null && Number.isFinite(edge.latencyMs)
             ? `上次 ${formatLatencyValue(edge.latencyMs)}（已过期）`
-            : "测速已过期",
+            : "探活结果已过期",
         tone: "warning",
         showSampleAge: true,
       };
@@ -124,11 +124,11 @@ function directGroupHeadline(group: RouteOverviewDirectGroup): { text: string; t
 function pooledRouteStatus(item: RouteOverviewPooledRouteItem): { text: string; tone: Tone } {
   switch (item.state) {
     case "healthy":
-      return { text: item.bestDelayMs !== undefined ? `${item.bestDelayMs}ms` : "测速正常", tone: "good" };
+      return { text: item.bestDelayMs !== undefined ? `${item.bestDelayMs}ms` : "探活通过", tone: "good" };
     case "unhealthy":
-      return { text: "测速异常", tone: "bad" };
+      return { text: "探活失败", tone: "bad" };
     case "stale":
-      return { text: "测速已过期", tone: "warning" };
+      return { text: "探活结果已过期", tone: "warning" };
     case "blocked":
       return { text: "没有可用中转（已阻断）", tone: "bad" };
     case "policy-disabled":
@@ -140,7 +140,7 @@ function pooledRouteStatus(item: RouteOverviewPooledRouteItem): { text: string; 
     case "disabled":
       return { text: "已停用", tone: "muted" };
     default:
-      return { text: "已启用 · 尚未测速", tone: "muted" };
+      return { text: "已启用 · 暂无探活结果", tone: "muted" };
   }
 }
 
@@ -242,7 +242,7 @@ function configuredPoolNextStep(pool: RouteOverviewConfiguredPool): string | nul
 
   // Priority 2: Probe-only failures (no blocked routes)
   if (group && group.unhealthyRouteCount > 0) {
-    return "先核对测速异常的线路。如果实际连接受影响，检查入口和中转节点。";
+    return "查看探活失败的线路。";
   }
 
   // Priority 3: Pending cutover (0 switched, waiting for cutover, pool has available members)
@@ -300,7 +300,7 @@ function configuredPoolFactReasons(pool: RouteOverviewConfiguredPool): string[] 
       );
     }
     if (group.unhealthyRouteCount > 0) {
-      lines.push(`${group.unhealthyRouteCount} 条线路测速异常（仅代表探测未通过，需结合下方节点与线路状态核查）。`);
+      lines.push(`${group.unhealthyRouteCount} 条线路探活失败。`);
     }
     if (group.policyDisabledRouteCount > 0) {
       lines.push(`${group.policyDisabledRouteCount} 条线路因账户额度或策略受限处于停用状态。`);
@@ -315,10 +315,10 @@ function configuredPoolFactReasons(pool: RouteOverviewConfiguredPool): string[] 
       lines.push(`${group.disabledRouteCount} 条已绑定线路处于停用状态。`);
     }
     if (group.staleRouteCount > 0) {
-      lines.push(`${group.staleRouteCount} 条线路测速已过期（不代表故障）。`);
+      lines.push(`${group.staleRouteCount} 条线路的探活结果已过期。`);
     }
     if (group.noSampleRouteCount > 0) {
-      lines.push(`${group.noSampleRouteCount} 条线路尚未测速（不代表故障）。`);
+      lines.push(`${group.noSampleRouteCount} 条线路暂无探活结果。`);
     }
   } else if (pool.pendingCutoverCount > 0 && pool.availableMemberCount === 0) {
     lines.push(`另有 ${pool.pendingCutoverCount} 条待切换线路目前无法迁入此池。`);
@@ -432,7 +432,7 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
       inactiveCount === 0
     ) {
       return {
-        statusText: "测速异常",
+        statusText: "探活失败",
         tone: "bad",
         countsText: countParts.join(" · "),
         actionLabel: "查看原因",
@@ -450,7 +450,7 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
 
   if (group.healthyRouteCount === total) {
     return {
-      statusText: range ? `已接入 · 测速正常 ${range}` : "已接入 · 测速正常",
+      statusText: range ? `已接入 · 探活通过 ${range}` : "已接入 · 探活通过",
       tone: "good",
       countsText: countParts.join(" · "),
       actionLabel: "查看线路",
@@ -460,7 +460,7 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
 
   if (group.staleRouteCount === total) {
     return {
-      statusText: "已接入 · 测速已过期",
+      statusText: "已接入 · 探活结果已过期",
       tone: "warning",
       countsText: countParts.join(" · "),
       actionLabel: "查看线路",
@@ -470,7 +470,7 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
 
   if (group.noSampleRouteCount === total) {
     return {
-      statusText: "已接入 · 尚未测速",
+      statusText: "已接入 · 暂无探活结果",
       tone: "muted",
       countsText: countParts.join(" · "),
       actionLabel: "查看线路",
@@ -479,7 +479,7 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
   }
 
   return {
-    statusText: group.staleRouteCount > 0 ? "已接入 · 部分测速已过期" : "已接入 · 部分尚未测速",
+    statusText: group.staleRouteCount > 0 ? "已接入 · 部分探活结果已过期" : "已接入 · 部分暂无探活结果",
     tone: group.staleRouteCount > 0 ? "warning" : "muted",
     countsText: countParts.join(" · "),
     actionLabel: "查看线路",

@@ -723,7 +723,7 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
     await flushMicrotasks();
     expect(routeWrites).toBe(2);
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-    expect(container.textContent).toContain("配置已由控制端确认保存，但列表状态暂未更新");
+    expect(container.textContent).toContain("已保存，列表未更新。");
     expect(container.querySelector(".gl-delivery-banner")).not.toBeNull();
     expect(container.querySelector(".gl-delivery-missing-bar")).not.toBeNull();
 
@@ -747,6 +747,16 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
 
   it("tracks exact routeIds across RouteWorkspace -> AccountWorkspace, focuses subscription section with 0 auto token calls, recovers via in-section reload without revision bump, and drops late tokens on tab switch or write", async () => {
     const server = buildDeliveryInventory();
+    server.landingGroups = [{
+      id: "group-a", name: "合成落地组", revision: "1", availableMemberIds: ["landing-b"],
+      members: [
+        { nodeId: "landing-a", certificateId: makeCert("1") },
+        { nodeId: "landing-b", certificateId: makeCert("2") },
+      ],
+    }];
+    server.routes.find((route) => route.id === "route-existing-1")!.landingGroup = {
+      revision: "1", active: true, applied: true, primaryGroupId: "group-a", primaryReadyIds: ["landing-b"], ipv4ReadyIds: [],
+    };
     server.routes.push({
       id: "route-pool-empty",
       accountId: "acct-1",
@@ -913,7 +923,9 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
     await act(async () => existingRow?.click());
     await act(async () => findButtonByText(container.querySelector('aside[aria-label="线路详情"]')!, "查看账户订阅清单").click());
     await flushMicrotasks();
-    expect(container.querySelector('[data-tracked-route-id="route-existing-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-tracked-route-id="route-existing-1"]')?.textContent)
+      .toContain("主用落地暂无可用路径，备用可用");
+    expect(container.querySelector('[aria-label="订阅访问"]')?.textContent).toContain("选择目标节点并试连");
     expect(container.querySelector('[data-tracked-route-id="route-pool-empty"]')).toBeNull();
 
     // In-flight account-subscription invalidated by a mutating write (account-reset) -> late token must NOT restore
@@ -1293,7 +1305,7 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
 
     const inspector = container3.querySelector<HTMLElement>('aside[aria-label="线路详情"]')!;
     expect(inspector?.dataset.routeId).toBe("route-existing-1");
-    expect(inspector.textContent).toContain("当前已知原因");
+    expect(inspector.textContent).toContain("排查线索");
     expect(inspector.textContent).toContain("最近 3 次 TCP 探活均不可达");
     expect(inspector.textContent).toContain("仅影响账户「研发账户」订阅中入口「入口 A」");
     expect(inspector.textContent).toContain("仅停用账户「研发账户」的这条转发线路");
