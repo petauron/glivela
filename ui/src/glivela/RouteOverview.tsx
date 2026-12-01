@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import type { RouteLatency } from "./RouteLatency";
 import { NodeLabel } from "./NodeLabel";
 import { formatNodeWithFlag, groupRuntimesByPhysicalHost, summarizePhysicalHost } from "./control-format";
-import type { Inventory } from "./control-types";
+import type { Inventory, Route } from "./control-types";
 import { accountDisplayLabel } from "./route-delivery";
 import { usePrivacy } from "./PrivacyContext";
 import {
@@ -12,6 +12,7 @@ import {
   buildTopologyModel,
   formatSampleAge,
   routeReadinessState,
+  usesLandingGroup,
   type RouteOverviewConfiguredPool,
   type RouteOverviewConfiguredPoolMember,
   type RouteOverviewDirectGroup,
@@ -42,9 +43,12 @@ function directEdgeStatus(edge: TopologyTwoHopEdge): { text: string; tone: Tone;
   if (readiness === "policy-disabled") return { text: "策略停用（额度/计划受限）", tone: "warning", showSampleAge: false };
   if (readiness === "unverified") {
     if (edge.latencyState === "unavailable" || !edge.entryReady || !edge.landingReady) {
-      return { text: "节点离线 / 未就绪", tone: "muted", showSampleAge: false };
+      return { text: "节点离线 / 未就绪", tone: "warning", showSampleAge: false };
     }
     return { text: "待核验", tone: "warning", showSampleAge: false };
+  }
+  if (usesLandingGroup(edge.route, edge.landingId)) {
+    return { text: "落地组路径已核验", tone: "good", showSampleAge: false };
   }
   switch (edge.latencyState) {
     case "ready":
@@ -89,24 +93,28 @@ function directGroupHeadline(group: RouteOverviewDirectGroup): { text: string; t
   if (s.healthyCount > 0) {
     parts.push(s.slowCount > 0 ? `正常 ${s.healthyCount}（含 ${s.slowCount} 慢）` : `正常 ${s.healthyCount}`);
   }
+  if (s.verifiedLandingGroupCount > 0) parts.push(`落地组已核验 ${s.verifiedLandingGroupCount}`);
   if (s.unhealthyCount > 0) parts.push(`异常 ${s.unhealthyCount}`);
   if (s.policyDisabledCount > 0) parts.push(`策略停用 ${s.policyDisabledCount}`);
   if (s.suspendedCount > 0) parts.push(`暂停 ${s.suspendedCount}`);
   if (s.unverifiedCount > 0) parts.push(`待核验 ${s.unverifiedCount}`);
   const pendingSampleCount = s.staleCount + s.noSampleCount;
   if (pendingSampleCount > 0) parts.push(`待测/过期 ${pendingSampleCount}`);
-  const inactiveCount = s.disabledCount + s.offlineCount;
-  if (inactiveCount > 0) parts.push(`停用/离线 ${inactiveCount}`);
+  if (s.disabledCount > 0) parts.push(`线路已关闭 ${s.disabledCount}`);
+  if (s.offlineCount > 0) parts.push(`节点未就绪或探活不可用 ${s.offlineCount}`);
   const tone: Tone =
     s.unhealthyCount > 0
       ? "bad"
       : s.policyDisabledCount > 0 ||
           s.suspendedCount > 0 ||
           s.unverifiedCount > 0 ||
+          s.offlineCount > 0 ||
           s.slowCount > 0 ||
           s.staleCount > 0
         ? "warning"
-        : "muted";
+        : s.healthyCount + s.verifiedLandingGroupCount === total
+          ? "good"
+          : "muted";
   return {
     text: `${parts.join(" · ")}${range ? ` · ${range}` : ""}`,
     tone,
@@ -221,7 +229,7 @@ function configuredPoolNextStep(pool: RouteOverviewConfiguredPool): string | nul
     if (allMembersDrainedOnly) {
       return "确认是否计划维护。维护结束后在「高级管理」恢复节点接入。";
     }
-    return "核对受阻断的线路与节点状态，并在「高级管理」检查中转成员与线路配置。";
+    return "先打开受阻线路，核对哪些中转成员未获准转发，以及已有的回执和探活证据。";
   }
 
   // Priority 1b: Waiting-cutover pool has no available members (original legacy routes are NOT blocked by this pool)
@@ -405,7 +413,7 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
     };
   }
 
-  countParts.push(`${total} 条线路已接入`);
+  countParts.push(`${total} 条线路已绑定`);
   if (pool.pendingCutoverCount > 0) countParts.push(`${pool.pendingCutoverCount} 条待切换`);
 
   const hasSevereIssue = group.blockedRouteCount > 0 || group.unhealthyRouteCount > 0;
@@ -416,6 +424,8 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
     group.unverifiedRouteCount > 0;
 
   if (hasAttention) {
+    if (group.blockedRouteCount > 0) countParts.push(`${group.blockedRouteCount} 条阻断`);
+    if (group.unverifiedRouteCount > 0) countParts.push(`${group.unverifiedRouteCount} 条待节点确认`);
     if (
       group.unhealthyRouteCount === total - inactiveCount &&
       group.blockedRouteCount === 0 &&
@@ -530,6 +540,8 @@ export function RouteOverview({
   onCreateRoute,
   onCreateTwoHop,
   onCreateAccount,
+  onOpenRouteDetail,
+  singleHopEntryCount = 0,
 }: {
   inventory: Inventory;
   names: Map<string, string>;
@@ -546,6 +558,8 @@ export function RouteOverview({
   onCreateRoute?: () => void;
   onCreateTwoHop?: () => void;
   onCreateAccount?: () => void;
+  onOpenRouteDetail?: (route: Route, landingId?: string) => void;
+  singleHopEntryCount?: number;
 }) {
   const privacy = usePrivacy();
   const inventory = useMemo(() => privacy.displayInventory(rawInventory), [privacy, rawInventory]);
@@ -620,14 +634,24 @@ export function RouteOverview({
     setExpandedId((prev) => (prev === id ? null : id));
   };
 
+  const countsByKind = useMemo(() => {
+    const ids = { direct: new Set<string>(), pooled: new Set<string>(), legacy: new Set<string>() };
+    for (const group of overview.groups) {
+      if (group.kind === "pooled") {
+        for (const item of group.routes) ids.pooled.add(item.route.id);
+      } else {
+        for (const edge of group.edges) ids[group.kind].add(edge.route.id);
+      }
+    }
+    return { direct: ids.direct.size, pooled: ids.pooled.size, legacy: ids.legacy.size };
+  }, [overview.groups]);
   const summaryParts: string[] = [
     overview.splitPathCount > 0
       ? `当前 ${overview.totalRouteCount} 条转发线路（含 ${overview.splitPathCount} 条跨出口 IPv4 分流路径）`
       : `当前 ${overview.totalRouteCount} 条转发线路`,
   ];
-  if (overview.directGroupCount > 0) summaryParts.push(`${overview.directGroupCount} 组双跳代理`);
-  if (overview.pooledGroupCount > 0) summaryParts.push(`${overview.pooledGroupCount} 个已绑定中转池`);
-  if (overview.legacyGroupCount > 0) summaryParts.push(`${overview.legacyGroupCount} 组固定中转`);
+  summaryParts.push(`双跳 ${countsByKind.direct} 条`, `三跳（经池）${countsByKind.pooled} 条`);
+  if (countsByKind.legacy > 0) summaryParts.push(`固定中转 ${countsByKind.legacy} 条`);
 
   const hostGroups = useMemo(() => groupRuntimesByPhysicalHost(inventory), [inventory]);
   const readyHostCount = useMemo(
@@ -645,6 +669,8 @@ export function RouteOverview({
     [inventory.runtimes],
   );
   const isFirstSetup = overview.totalRouteCount === 0 && overview.configuredPools.length === 0;
+  const needsEntry = entryRuntimeCount === 0 ||
+    (inventory.accounts.length === 0 && !inventory.endpoints.some((endpoint) => !endpoint.retired));
   const poolsBeforeRoutes = overview.configuredPools.length > 0;
   const firstAccountId = inventory.accounts.length === 1 ? inventory.accounts[0].account.id : undefined;
   const hasTwoHopPair = isFirstSetup && inventory.runtimes.some(
@@ -769,6 +795,17 @@ export function RouteOverview({
                                   <span className="gl-status" data-tone={st.tone}>
                                     {st.text}
                                   </span>
+                                  {onOpenRouteDetail && (item.state === "blocked" || item.state === "unverified" || item.state === "unhealthy") ? (
+                                    <Button
+                                      type="button"
+                                      variant="link"
+                                      size="sm"
+                                      aria-label={`查看 ${item.entryName} → ${item.landingName} 线路详情`}
+                                      onClick={() => onOpenRouteDetail(item.route, item.landingId)}
+                                    >
+                                      查看线路详情
+                                    </Button>
+                                  ) : null}
                                 </div>
                               </li>
                             );
@@ -922,7 +959,7 @@ export function RouteOverview({
                       ) : null}
                       <Button type="button" variant="outline" onClick={() => onOpenManage("pools")}>
                         <SlidersHorizontal />
-                        高级管理
+                        管理中转池成员
                       </Button>
                     </div>
                   </div>
@@ -937,6 +974,11 @@ export function RouteOverview({
 
   return (
     <section className="gl-route-overview" aria-label="线路概览">
+      {!isFirstSetup ? (
+        <div className="gl-context-copy" role="note" aria-label="各类型代理数量">
+          单跳（账户已授权）{singleHopEntryCount} 个入口 · {summaryParts.join(" · ")}
+        </div>
+      ) : null}
       {poolsBeforeRoutes ? configuredPoolsSection : null}
 
       {isFirstSetup ? (
@@ -969,14 +1011,16 @@ export function RouteOverview({
               <strong>账户</strong>：
               {inventory.accounts.length > 0
                 ? `已有 ${inventory.accounts.length} 个账户（勾选入口已授权单跳代理）。`
-                : "还没有账户，请先新增账户并勾选至少 1 个活跃入口。"}
+                : needsEntry
+                  ? "当前没有可授权的入口。请先检查入口是否已登记且未退役。"
+                  : "还没有账户，请先新增账户并选择单跳入口。"}
             </li>
             <li>
               <strong>单跳订阅</strong>：勾选入口创建账户后，即可在「账户与订阅」查看节点并导入客户端试连。需要固定出口时，再新增双跳代理。
             </li>
           </ol>
           <div className="gl-overview-card-actions">
-            {entryRuntimeCount === 0 && onOpenNodes ? (
+            {needsEntry && onOpenNodes ? (
               <Button type="button" onClick={onOpenNodes}>
                 前往节点页检查
               </Button>
@@ -988,8 +1032,9 @@ export function RouteOverview({
               <Button type="button" onClick={() => onOpenAccountSubscription(firstAccountId)}>
                 查看订阅
               </Button>
-            ) : onCreateRoute && !(hasTwoHopPair && onCreateTwoHop) ? (
-              <Button type="button" disabled={!canCreateRoute} onClick={onCreateRoute}>
+            ) : null}
+            {!needsEntry && inventory.accounts.length > 0 && onCreateRoute && !(hasTwoHopPair && onCreateTwoHop) ? (
+              <Button type="button" variant={firstAccountId && onOpenAccountSubscription ? "outline" : "default"} disabled={!canCreateRoute} onClick={onCreateRoute}>
                 <Plus />
                 新增线路
               </Button>
@@ -1011,24 +1056,24 @@ export function RouteOverview({
         <div>
           <h2>转发线路概览</h2>
           <p className="gl-context-copy">
-            {summaryParts.join(" · ")}；点击任意分组查看来源入口与实测状态。
+            展开分组查看来源入口与实测状态。
           </p>
         </div>
         {attentionRouteGroupCount > 0 ? (
-          <div className="gl-segment" role="group" aria-label="线路概览筛选">
+          <div className="gl-segment" role="group" aria-label="转发分组筛选（中转池单独显示）">
             <button
               type="button"
               aria-pressed={!onlyAttention}
               onClick={() => setOnlyAttention(false)}
             >
-              全部（{routeGroups.length}）
+              全部分组（{routeGroups.length}）
             </button>
             <button
               type="button"
               aria-pressed={onlyAttention}
               onClick={() => setOnlyAttention(true)}
             >
-              需留意（{attentionRouteGroupCount}）
+              需留意分组（{attentionRouteGroupCount}）
             </button>
           </div>
         ) : null}
@@ -1047,7 +1092,7 @@ export function RouteOverview({
           </h3>
           <p>
             {onlyAttention
-              ? "双跳代理与固定中转分组均正常，可切回「全部」查看完整清单。"
+              ? "双跳代理与固定中转分组均正常，可切回「全部分组」查看完整清单。"
               : inventory.accounts.length === 0 && overview.pooledGroupCount === 0
                 ? "线路需要归属到账户后才能生成客户端订阅。请先前往「账户与订阅」创建账户，再回来点击「新增线路」。"
                 : overview.pooledGroupCount > 0
@@ -1176,6 +1221,11 @@ export function RouteOverview({
                                     {formatSampleAge(edge.checkedAt, now)}
                                   </small>
                                 ) : null}
+                                {onOpenRouteDetail && st.tone !== "good" ? (
+                                  <Button type="button" variant="link" size="sm" onClick={() => onOpenRouteDetail(edge.route, edge.landingId)}>
+                                    查看线路详情
+                                  </Button>
+                                ) : null}
                               </div>
                             </li>
                           );
@@ -1290,6 +1340,11 @@ export function RouteOverview({
                                     <span className="gl-status" data-tone={st.tone}>
                                       {st.text}
                                     </span>
+                                    {onOpenRouteDetail && st.tone !== "good" ? (
+                                      <Button type="button" variant="link" size="sm" onClick={() => onOpenRouteDetail(edge.route, edge.landingId)}>
+                                        查看线路详情
+                                      </Button>
+                                    ) : null}
                                   </div>
                                 </li>
                               );

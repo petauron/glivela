@@ -1,5 +1,6 @@
 import { latencyKey, type RouteLatency } from "./RouteLatency";
 import type { AgentView } from "@/types";
+import { pooledRouteAwaitingAdmission } from "./route-delivery";
 import {
   buildEndpointNodeMap,
   groupRuntimesByPhysicalHost,
@@ -104,6 +105,7 @@ export type PooledRouteSummary = {
   noSampleCount: number;
   bestDelayMs?: number;
   blockedByEmptyPool: boolean;
+  awaitingAdmission: boolean;
 };
 
 export type RouteTopologyKind = "pooled" | "legacy-three-hop" | "two-hop";
@@ -1157,6 +1159,7 @@ export function summarizePooledRoute(
     }
   }
   const admittedCount = route.activeRelayIds ? route.activeRelayIds.length : route.activeRelays ?? 0;
+  const awaitingAdmission = route.enabled && admittedCount === 0 && pooledRouteAwaitingAdmission(route, pool);
   return {
     route,
     pool,
@@ -1168,7 +1171,8 @@ export function summarizePooledRoute(
     staleCount,
     noSampleCount,
     bestDelayMs,
-    blockedByEmptyPool: route.enabled && admittedCount === 0,
+    blockedByEmptyPool: route.enabled && admittedCount === 0 && !awaitingAdmission,
+    awaitingAdmission,
   };
 }
 
@@ -1247,6 +1251,7 @@ export function buildTopologyModel(params: {
         if (!s) return true;
         return (
           s.blockedByEmptyPool ||
+          s.awaitingAdmission ||
           s.unhealthyCount > 0 ||
           s.staleCount > 0 ||
           s.noSampleCount > 0 ||
@@ -1977,8 +1982,14 @@ export function routeReadinessState(route: Route, suspended = false): RouteReadi
   return "verified";
 }
 
+export function usesLandingGroup(route: Route, landingId: string): boolean {
+  const binding = route.landingGroup;
+  return Boolean(binding?.active && [binding.primaryGroupId, binding.ipv4GroupId].includes(landingId));
+}
+
 export type DirectOverviewStatusCounts = {
   healthyCount: number;
+  verifiedLandingGroupCount: number;
   slowCount: number;
   unhealthyCount: number;
   policyDisabledCount: number;
@@ -2149,6 +2160,7 @@ export function buildRouteOverview(
   const landingOrder = new Map(model.landings.map((l, idx) => [l.id, idx]));
   const entrySuspendedById = new Map(model.entries.map((e) => [e.id, e.suspended]));
   const landingSuspendedById = new Map(model.landings.map((l) => [l.id, l.suspended]));
+  const relayPoolsById = new Map((inventory.relayPools ?? []).map((pool) => [pool.id, pool]));
 
   // 1. Two-hop direct groups aggregated strictly by fixed landing from model.twoHopEdges.
   //    Route readiness (disabled / suspended / policy-disabled / unverified) ALWAYS takes precedence
@@ -2164,6 +2176,7 @@ export function buildRouteOverview(
       const status = summarizeTwoHopEdges(edges);
       const overviewStatus: DirectOverviewStatusCounts = {
         healthyCount: 0,
+        verifiedLandingGroupCount: 0,
         slowCount: 0,
         unhealthyCount: 0,
         policyDisabledCount: 0,
@@ -2191,6 +2204,8 @@ export function buildRouteOverview(
           } else {
             overviewStatus.unverifiedCount++;
           }
+        } else if (usesLandingGroup(edge.route, edge.landingId)) {
+          overviewStatus.verifiedLandingGroupCount++;
         } else if (edge.latencyState === "unavailable") {
           overviewStatus.offlineCount++;
         } else if (edge.latencyState === "ready" || edge.latencyState === "slow") {
@@ -2301,11 +2316,11 @@ export function buildRouteOverview(
       } else if (readiness === "policy-disabled") {
         state = "policy-disabled";
         policyDisabledRouteCount++;
-      } else if (admittedPaths.length === 0) {
-        // Fail-closed empty/unadmitted pool stays "blocked" even when control/business.go marks grant unverified.
+      } else if (admittedPaths.length === 0 &&
+          !pooledRouteAwaitingAdmission(route, relayPoolsById.get(poolNode.id))) {
         state = "blocked";
         blockedRouteCount++;
-      } else if (readiness === "unverified") {
+      } else if (admittedPaths.length === 0 || readiness === "unverified") {
         state = "unverified";
         unverifiedRouteCount++;
       } else if (healthyPaths.length > 0) {

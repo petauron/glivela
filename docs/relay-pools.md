@@ -93,7 +93,7 @@ Glivela intentionally separates three independent concerns:
   Existing traffic remains on the retained legacy three-hop runtime until
   downstream EIH `24000` receipts are confirmed and an administrator explicitly
   executes `POST /v1/admin/socket-cutover` with `{"action":"cutover-legacy","grantId":"..."}`
-  (also available in the panel's **中转池与拓扑 → 端口 24000 切窗与迁移** view
+  (also available in the panel's **线路 → 高级管理 → 端口 24000 切窗与迁移** view
   and in the route inspector).
 - After explicit cutover, the route enters `retiringLegacyTransport: true` until
   the cut-over entry confirms its applied `RelayPool` receipt, at which point
@@ -193,9 +193,7 @@ revocation completion.
 
 ### Management panel and three-column interactive topology
 
-Open the **中转池与拓扑** tab in the Glivela management panel (built with React
-and native SVG using the panel's existing semantic theme tokens and zero
-additional frontend dependencies):
+Open **线路 → 拓扑图** to inspect paths. Use **线路 → 高级管理 → 中转池管理** to change pool members and routing settings.
 
 - **Three columns**: Entries (left) → Relay Pools rendered as dashed container
   cards with ordered member pills (center) → Fixed Landings (right).

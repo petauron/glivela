@@ -164,7 +164,7 @@ it("shows configured native entries independently of forwarded routes", async ()
     await render(nativeOnly);
     const nativeDetails = div.querySelector<HTMLDetailsElement>(".gl-native-entries")!;
     expect(nativeDetails.querySelector("summary strong")?.textContent).toBe("单跳代理");
-    expect(nativeDetails.querySelector("summary span")?.textContent).toBe("1 个已配置入口");
+    expect(nativeDetails.querySelector("summary span")?.textContent).toBe("1 个账户已授权入口");
     expect(div.querySelector('[data-group-kind="direct"]')).toBeNull();
     await act(async () => { nativeDetails.querySelector("summary")!.click(); });
     expect(nativeDetails.open).toBe(true);
@@ -175,7 +175,7 @@ it("shows configured native entries independently of forwarded routes", async ()
     expect(save).not.toHaveBeenCalled();
 
     await render({ ...inventory, accounts: [nativeAccount] });
-    expect(nativeDetails.querySelector("summary")?.textContent).toContain("1 个已配置入口");
+    expect(nativeDetails.querySelector("summary")?.textContent).toContain("1 个账户已授权入口");
     expect(div.querySelector('[data-group-kind="direct"]')?.textContent).toContain("双跳代理");
     await openWorkspaceView(div, "线路列表");
     expect(div.querySelector('[data-route-id="route-direct"] .gl-route-meta')?.textContent).toContain("双跳代理");
@@ -1714,7 +1714,7 @@ it("defaults to plain-language RouteOverview, omits unused target pools from act
     expect(allPooledCards).toHaveLength(1);
     const pooledCard = allPooledCards[0] as HTMLElement;
     expect(pooledCard.textContent).toContain("香港迁移中转池");
-    expect(pooledCard.textContent).toContain("1 条线路已接入");
+    expect(pooledCard.textContent).toContain("1 条线路已绑定");
     expect(pooledCard.textContent).toContain("18 条待切换");
     expect(pooledCard.textContent).toContain("28ms");
     expect(pooledCard.textContent).toContain("去往 模拟日本出口 1 条");
@@ -1841,8 +1841,9 @@ it("renders readiness states ahead of probe RTT, distinguishes admitted pool can
     });
 
     // Summary deduplicates cross-exit IPv4 split grant (6 unique routes, 1 split path)
-    const headCopy = div.querySelector(".gl-route-overview-head p")?.textContent ?? "";
+    const headCopy = div.querySelector('[aria-label="各类型代理数量"]')?.textContent ?? "";
     expect(headCopy).toContain("当前 6 条转发线路（含 1 条跨出口 IPv4 分流路径）");
+    expect(headCopy).toContain("双跳 2 条 · 三跳（经池）3 条 · 固定中转 1 条");
 
     // Quota policy-disabled route is NOT counted as healthy despite shared peer 10ms RTT
     const primaryCard = [...div.querySelectorAll('.gl-overview-card[data-group-kind="direct"]')].find((c) =>
@@ -1865,7 +1866,7 @@ it("renders readiness states ahead of probe RTT, distinguishes admitted pool can
       c.textContent?.includes("Compat Pool"),
     ) as HTMLElement;
     expect(compatPoolCard.textContent).toContain("有线路需要处理");
-    expect(compatPoolCard.textContent).toContain("2 个中转节点可用 · 2 条线路已接入");
+    expect(compatPoolCard.textContent).toContain("2 个中转节点可用 · 2 条线路已绑定");
     expect(compatPoolCard.textContent).toContain("去往 Pool Exit 2 条");
     expect(compatPoolCard.textContent).not.toContain("14ms");
     expect(compatPoolCard.textContent).toContain("查看线路");
@@ -1916,7 +1917,7 @@ it("renders readiness states ahead of probe RTT, distinguishes admitted pool can
       );
     });
     const droppedCard = div.querySelector('.gl-overview-card[data-group-kind="direct"]') as HTMLElement;
-    expect(droppedCard.textContent).toContain("停用/离线 1");
+    expect(droppedCard.textContent).toContain("节点未就绪或探活不可用 1");
     expect(droppedCard.textContent).not.toContain("待核验");
     await act(async () => (droppedCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
     expect(droppedCard.textContent).toContain("节点离线 / 未就绪");
@@ -2468,8 +2469,9 @@ it("renders dedicated configured relay pools section for all states, keeps pools
     expect(mixedCard.textContent).toContain("1 条线路测速异常");
     expect(mixedCard.textContent).toContain("1 条已绑定线路处于停用状态");
     expect(mixedCard.textContent).toContain("候选：中转一");
-    expect(mixedCard.textContent).toContain("核对受阻断的线路与节点状态");
-    expect(mixedCard.querySelectorAll(".gl-overview-next-step, .gl-overview-next-step-box")).toHaveLength(1);
+    const nextSteps = mixedCard.querySelectorAll(".gl-overview-next-step, .gl-overview-next-step-box");
+    expect(nextSteps).toHaveLength(1);
+    expect(nextSteps[0]?.textContent).toContain("核对哪些中转成员未获准转发");
     expect(mixedCard.textContent).not.toContain("全部阻断");
     expect(mixedCard.textContent).not.toContain("全部失败");
 
@@ -2551,7 +2553,7 @@ it("renders dedicated configured relay pools section for all states, keeps pools
     });
 
     // 6. Toggling route filter "需留意" hides healthy direct card below, while NEVER hiding ANY configured pool above
-    const attentionBtn = [...div.querySelectorAll('div[aria-label="线路概览筛选"] button')].find((b) =>
+    const attentionBtn = [...div.querySelectorAll('div[aria-label="转发分组筛选（中转池单独显示）"] button')].find((b) =>
       b.textContent?.includes("需留意"),
     ) as HTMLButtonElement;
     await act(async () => attentionBtn.click());
@@ -2689,7 +2691,7 @@ it("diffs consecutive route traffic samples in RelayPoolWorkspace, preserves liv
   }
 });
 
-it("renders per-leg TCP latencies alongside Observatory end-to-end telemetry in pooled RouteWorkspace inspector", async () => {
+it("renders pooled path telemetry and keeps pool inspection available while candidates are pending", async () => {
   const now = Date.parse("2026-11-28T12:00:00Z");
   const inv = fixtureInventory(now);
   const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
@@ -2781,6 +2783,33 @@ it("renders per-leg TCP latencies alongside Observatory end-to-end telemetry in 
     });
     expect(div.querySelector(`.gl-route-pool-leg-row[data-leg="1"]`)?.textContent).toContain("18 ms");
     expect(div.querySelector(`.gl-route-pool-leg-row[data-leg="2"]`)?.textContent).toContain("尚未检测");
+
+    const openPool = vi.fn();
+    const syncingInventory: Inventory = {
+      ...inv,
+      routes: inv.routes.map((route) => route.id === "route-pooled"
+        ? { ...route, activeRelays: 0, activeRelayIds: [], state: "reconciling" }
+        : route),
+    };
+    await act(async () => {
+      root.render(
+        <RouteWorkspace
+          inventory={syncingInventory}
+          names={names}
+          disabled={false}
+          save={vi.fn(async () => true)}
+          latency={{ values: new Map(), now, busy: false, error: "", refresh: vi.fn(async () => {}) }}
+          loadSpeeds={vi.fn(async () => ({ revision: "0", tests: [], channels: [] }))}
+          active={false}
+          onOpenManagePools={openPool}
+        />,
+      );
+    });
+    expect(inspector.querySelector("[data-delivery-stage]")?.getAttribute("data-delivery-stage")).toBe("waiting");
+    const inspectPool = [...inspector.querySelectorAll("button")].find((button) => button.textContent === "检查中转池");
+    expect(inspectPool).toBeDefined();
+    await act(async () => inspectPool!.click());
+    expect(openPool).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
     div.remove();

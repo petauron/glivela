@@ -309,6 +309,12 @@ describe("route-delivery contract helpers", () => {
     const blockedStage = evaluateLiveRouteStage(emptyPoolInv, blockedPooled, Date.now());
     expect(blockedStage.kind).toBe("blocked");
 
+    const pool = inv.relayPools![0];
+    const offlinePoolInv = buildDeliveryInventory({
+      relayPools: [{ ...pool, members: pool.members.map((member) => ({ ...member, runtimeReady: false })) }],
+    });
+    expect(evaluateLiveRouteStage(offlinePoolInv, { ...blockedPooled, state: "unverified" }, Date.now()).kind).toBe("blocked");
+
     // Stale draft MUST NOT report published even when cached view previously matched route/<id>
     const staleChecks = evaluateTrackedRoutesInSubscription({
       inventory: inv,
@@ -589,7 +595,7 @@ describe("RouteCanvas partial-save lock & delivery handoff boundary", () => {
     );
 
     // Start canvas, add 2 entries + landing, confirm save -> row 1 succeeds, row 2 fails (partial)
-    await act(async () => findButtonByText(container, "新建入口组").click());
+    await act(async () => findButtonByText(container, "批量转发 · 双跳或三跳").click());
     await act(async () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="加入入口组 入口 A"]')?.click();
       container.querySelector<HTMLButtonElement>('button[aria-label="加入入口组 入口 B"]')?.click();
@@ -680,7 +686,7 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
 
     // Open 新增线路 -> switch to classic form -> attempt 409 rejected write first (draft must stay open)
     await act(async () => findButtonByText(container, "新增线路").click());
-    await act(async () => findButtonByText(document.body, "切换到经典表单").click());
+    await act(async () => findButtonByText(document.body, "单条转发 · 指定出口").click());
     const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog).not.toBeNull();
     const accountSelect = dialog!.querySelector<HTMLSelectElement>('select[aria-label="账户"]')!;
@@ -1115,6 +1121,7 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
     const emptyAcctServer = buildDeliveryInventory({ accounts: [], routes: [], relayPools: [] });
     let activeServer: Inventory = emptyAcctServer;
     let forceProbeCalls = 0;
+    let ipv4ProbeFailed = true;
 
     vi.stubGlobal(
       "fetch",
@@ -1132,6 +1139,24 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
                 port: 24000,
                 state: "unreachable",
                 samples: 0,
+                checkedAt: new Date().toISOString(),
+              },
+              {
+                entryId: "entry-b",
+                landingId: "landing-a",
+                port: 24000,
+                state: "ready",
+                samples: 3,
+                latencyMs: 16,
+                checkedAt: new Date().toISOString(),
+              },
+              {
+                entryId: "entry-b",
+                landingId: "landing-b",
+                port: 24001,
+                state: ipv4ProbeFailed ? "unreachable" : "ready",
+                samples: ipv4ProbeFailed ? 0 : 3,
+                latencyMs: ipv4ProbeFailed ? undefined : 32,
                 checkedAt: new Date().toISOString(),
               },
             ],
@@ -1170,7 +1195,7 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
     const container2 = mount(<GlivelaControl key="diag" standalone initialPage="routes" />);
     await flushMicrotasks(6);
     await act(async () => findButtonByText(container2.querySelector(".gl-page-actions")!, "新增线路").click());
-    await act(async () => findButtonByText(document.body, "单条常规转发（简单表单）").click());
+    await act(async () => findButtonByText(document.body, "单条转发 · 指定出口").click());
     const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
     await act(async () => {
       changeSelect(dialog.querySelector<HTMLSelectElement>('select[aria-label="入口"]')!, "entry-a");
@@ -1179,16 +1204,61 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
     await act(async () => findButtonByText(dialog, "返回引导式画布").click());
     expect(dialog.textContent).toContain("返回画布将放弃当前经典表单草稿");
     await act(async () => findButtonByText(dialog, "放弃草稿并返回画布").click());
-    expect(dialog.textContent).toContain("新建入口组");
+    expect(dialog.textContent).toContain("批量转发 · 双跳或三跳");
     unmountCurrent();
 
-    // 3. Diagnostics -> locates unreachable route into RouteWorkspace inspector with known cause, probe button & scoped impact hints
+    // 3. Diagnostics can open all attention routes, including those beyond the preview.
+    const unreachable = activeServer.routes[0];
+    activeServer = {
+      ...activeServer,
+      routes: [
+        unreachable,
+        { ...unreachable, id: "diag-split", entryId: "entry-b", ipv4EgressId: "landing-b", ipv4Port: 24001 },
+        { ...unreachable, id: "diag-manually-disabled", enabled: false },
+        { ...unreachable, id: "diag-waiting", state: "unverified" },
+        {
+          ...unreachable,
+          id: "diag-verified-landing-group",
+          egressId: "group-a",
+          landingGroup: { revision: "2", active: true, applied: true, primaryGroupId: "group-a", primaryReadyIds: ["landing-a"], ipv4ReadyIds: [] },
+        },
+        ...Array.from({ length: 7 }, (_, index) => ({ ...unreachable, id: `diag-unreachable-${index}` })),
+      ],
+    };
     const container3 = mount(<GlivelaControl key="diag-page" standalone initialPage="diagnostics" />);
     await flushMicrotasks(8);
-    const diagSection = container3.querySelector<HTMLElement>('section[aria-label="断线排查与线路定位"]')!;
-    expect(diagSection).not.toBeNull();
-    expect(diagSection.textContent).toContain("TCP 探活连续不可达");
-    await act(async () => findButtonByText(diagSection, "定位线路详情").click());
+    const triage = () => container3.querySelector<HTMLElement>('section[aria-label="断线排查与线路定位"]')!;
+    expect(triage().textContent).toContain("TCP 探活连续不可达");
+    await act(async () => findButtonByText(triage(), "查看全部需关注线路（10 条）").click());
+    await flushMicrotasks(6);
+    expect(container3.querySelector('tr[data-route-id="diag-unreachable-6"]')).not.toBeNull();
+    expect(container3.querySelector('tr[data-route-id="diag-waiting"] .gl-status[data-tone="warning"]')?.textContent).toContain("待核验");
+    expect(container3.querySelector('tr[data-route-id="diag-manually-disabled"]')).toBeNull();
+    expect(container3.querySelector('tr[data-route-id="diag-verified-landing-group"]')).toBeNull();
+    const filters = container3.querySelector('[aria-label="按线路状态筛选"]')!;
+    expect(findButtonByText(filters, "需关注（10）").getAttribute("aria-pressed")).toBe("true");
+    const splitRows = [...container3.querySelectorAll('tr[data-route-id="diag-split"]')];
+    expect(splitRows[0]?.textContent).not.toContain("TCP 探活连续不可达");
+    expect(splitRows[1]?.textContent).toContain("TCP 探活连续不可达");
+
+    await act(async () => findButtonByText(container3.querySelector("nav")!, "诊断").click());
+    const splitDiagnostic = [...triage().querySelectorAll("li")]
+      .find((item) => item.textContent?.includes("出口新加坡（IPv4 分流）"))!;
+    await act(async () => findButtonByText(splitDiagnostic, "定位线路详情").click());
+    await flushMicrotasks(6);
+    expect(container3.querySelector('tr[data-route-id="diag-split"][data-selected="true"]')?.textContent).toContain("IPv4 分流");
+    const splitInspector = container3.querySelector<HTMLElement>('aside[aria-label="线路详情"]')!;
+    expect(splitInspector.dataset.routeId).toBe("diag-split");
+    ipv4ProbeFailed = false;
+    await act(async () => findButtonByText(splitInspector, "触发全量 TCP 探活").click());
+    await flushMicrotasks(6);
+    expect(container3.querySelector('tr[data-route-id="diag-split"]')).toBeNull();
+    expect(container3.querySelector('aside[aria-label="线路详情"]')).toBe(splitInspector);
+    await act(async () => splitInspector.querySelector<HTMLButtonElement>('[aria-label="关闭线路详情"]')!.click());
+    expect(document.activeElement).toBe(container3.querySelector('[aria-label="搜索线路"]'));
+
+    await act(async () => findButtonByText(container3.querySelector("nav")!, "诊断").click());
+    await act(async () => findButtonByText(triage(), "定位线路详情").click());
     await flushMicrotasks(6);
 
     const inspector = container3.querySelector<HTMLElement>('aside[aria-label="线路详情"]')!;
@@ -1207,5 +1277,24 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
     await act(async () => findButtonByText(inspector, "触发全量 TCP 探活").click());
     await flushMicrotasks(6);
     expect(forceProbeCalls).toBe(beforeForce + 1);
+
+    const splitRoute = activeServer.routes.find((route) => route.id === "diag-split")!;
+    activeServer = {
+      ...activeServer,
+      routes: [unreachable, { ...splitRoute, state: "temporarily-suspended" }],
+      availability: {
+        revision: "1",
+        nodes: { "landing-b": { reason: "maintenance", changedAt: new Date().toISOString() } },
+      },
+    };
+    await act(async () => findButtonByText(container3.querySelector("nav")!, "诊断").click());
+    await act(async () => container3.querySelector<HTMLButtonElement>('.gl-page-header button[aria-label="刷新状态"]')!.click());
+    await flushMicrotasks(6);
+    const pausedSplit = [...triage().querySelectorAll("li")]
+      .find((item) => item.textContent?.includes("出口新加坡（IPv4 分流）"))!;
+    expect(pausedSplit.textContent).toContain("相关节点临时暂停");
+    await act(async () => findButtonByText(pausedSplit, "定位线路详情").click());
+    await flushMicrotasks(6);
+    expect(container3.querySelector('tr[data-route-id="diag-split"][data-selected="true"]')?.textContent).toContain("IPv4 分流");
   });
 });

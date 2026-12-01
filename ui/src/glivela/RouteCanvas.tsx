@@ -113,7 +113,9 @@ export function RouteCanvas({
   onViewSavedRoute,
   onViewAccountSubscription,
   onCreateAccount,
+  onOpenSingleHop,
   onClose,
+  onFinish = onClose,
   onSwitchToClassicForm,
 }: {
   inventory: Inventory;
@@ -135,7 +137,9 @@ export function RouteCanvas({
   onViewSavedRoute?: (routeId: string, delivery: Omit<RecentRouteDelivery, "seq">) => void;
   onViewAccountSubscription?: (accountId: string, delivery: Omit<RecentRouteDelivery, "seq">) => void;
   onCreateAccount?: () => void;
+  onOpenSingleHop?: () => void;
   onClose: () => void;
+  onFinish?: () => void;
   onSwitchToClassicForm?: () => void;
 }) {
   const privacy = usePrivacy();
@@ -773,9 +777,9 @@ export function RouteCanvas({
           )}
         </div>
         <div className="gl-rc-topbar-actions">
-          {onSwitchToClassicForm && !partialProgress && !hasUncertainWrite && session.phase !== "done" ? (
+          {onSwitchToClassicForm && draft.started && !partialProgress && !hasUncertainWrite && session.phase !== "done" ? (
             <Button type="button" variant="ghost" disabled={isSubmitting} onClick={requestSwitchToClassic}>
-              切换到经典表单
+              切换到单条转发表单
             </Button>
           ) : null}
         </div>
@@ -785,7 +789,7 @@ export function RouteCanvas({
         <div className="gl-unsaved" role="alert">
           <h3>切换将放弃当前画布草稿</h3>
           <p>
-            当前画布已有未保存的线路草稿（已选 {draft.rows.length} 台入口{draft.egressId ? "、已选固定出口" : ""}）。切换到经典表单会清空此草稿，不会发起任何写入。
+            当前画布已有未保存的线路草稿（已选 {draft.rows.length} 台入口{draft.egressId ? "、已选固定出口" : ""}）。切换到单条转发表单会清空此草稿。
           </p>
           <div>
             <Button type="button" variant="outline" onClick={() => setConfirmClassicSwitch(false)}>
@@ -829,17 +833,24 @@ export function RouteCanvas({
             <div className="gl-rc-blank" data-canvas-empty="true">
               <div className="gl-rc-blank-card">
                 <Layers className="gl-rc-blank-icon" aria-hidden="true" />
-                <h3>{inventory.routes.length === 0 ? "新增首条转发线路" : "选择新建线路方式"}</h3>
+                <h3>选择代理方式</h3>
                 <p className="gl-context-copy">
                   {inventory.accounts.length === 0
-                    ? "线路需要归属到账户后才能生成订阅。请先前往「账户与订阅」创建账户，再回来新建线路。"
-                    : "双跳代理从入口组连到出口，添加中转池可创建三跳代理。若只需新建单条线路可直接用简单表单；如需批量建线或配置中转池，点击「新建入口组」进入三步画布，保存前不会发起任何写入。"}
+                    ? "选择入口创建账户后，就可以验证单跳订阅。需要独立出口时再添加转发线路。"
+                    : "单跳用同一台节点接入和出网。双跳从入口连接指定出口，三跳还会经过中转池。"}
                 </p>
                 <div className="gl-rc-blank-actions">
-                  {inventory.accounts.length === 0 && onCreateAccount ? (
-                    <Button type="button" onClick={onCreateAccount}>
-                      先前往新增账户
+                  {onOpenSingleHop ? (
+                    <Button type="button" variant="outline" disabled={!isOwned || busy} onClick={onOpenSingleHop}>
+                      单跳 · 一台节点
                     </Button>
+                  ) : null}
+                  {inventory.accounts.length === 0 ? (
+                    onCreateAccount && !onOpenSingleHop ? (
+                      <Button type="button" onClick={onCreateAccount}>
+                        先前往新增账户
+                      </Button>
+                    ) : null
                   ) : (
                     <>
                       <Button
@@ -851,7 +862,7 @@ export function RouteCanvas({
                         }}
                       >
                         <Plus />
-                        新建入口组
+                        批量转发 · 双跳或三跳
                       </Button>
                       {onSwitchToClassicForm ? (
                         <Button
@@ -860,7 +871,7 @@ export function RouteCanvas({
                           disabled={!isOwned || busy || inventory.accounts.length === 0}
                           onClick={requestSwitchToClassic}
                         >
-                          单条常规转发（简单表单）
+                          单条转发 · 指定出口
                         </Button>
                       ) : null}
                     </>
@@ -1805,13 +1816,13 @@ export function RouteCanvas({
                                   : "查看这条线路"}
                               </Button>
                             ) : (
-                              <Button type="button" onClick={onClose}>
+                              <Button type="button" onClick={onFinish}>
                                 完成并返回线路列表
                               </Button>
                             )}
                           </>
                         ) : (
-                          <Button type="button" onClick={onClose}>
+                          <Button type="button" onClick={onFinish}>
                             完成并返回线路列表
                           </Button>
                         );
@@ -1860,7 +1871,7 @@ export function RouteCanvas({
             <div className="gl-rc-sidebar-idle">
               <h3>候选节点侧栏</h3>
               <p className="gl-context-copy">
-                点击左侧「新建入口组」后，这里会按当前步骤自动筛出可选入口、中转池/中转节点和固定出口；支持拖动到画布，也支持直接点击或键盘操作「加入」。
+                点击「批量转发 · 双跳或三跳」后，这里会按当前步骤自动筛出可选入口、中转池/中转节点和固定出口；支持拖动到画布，也支持直接点击或键盘操作「加入」。
               </p>
             </div>
           ) : (

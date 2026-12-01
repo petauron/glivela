@@ -5,7 +5,7 @@ import { SelectControl } from "@/components/SelectControl";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { LatencyCell, latencyKey, type RouteLatency } from "./RouteLatency";
 import { NodeLabel } from "./NodeLabel";
-import { formatNodeWithFlag } from "./control-format";
+import { formatNodeWithFlag, isSuspensionActive } from "./control-format";
 import type { Inventory, Plan } from "./control-types";
 import { usePrivacy } from "./PrivacyContext";
 import { accountOptionLabel } from "./route-delivery";
@@ -158,7 +158,15 @@ export function PlanEditor({ initial, disabled, onSave, onDirtyChange }: { initi
   </FieldGroup></form>;
 }
 
-export function CreateAccount({ inventory, names, regions, disabled, save, onOpenNodes }: { inventory: Inventory; names: Map<string, string>; regions?: Map<string, string>; disabled: boolean; save: (operation: string, body: unknown) => Promise<boolean>; onOpenNodes?: () => void }) {
+export function CreateAccount({ inventory, names, regions, now = Date.now(), disabled, save, onOpenNodes }: {
+  inventory: Inventory;
+  names: Map<string, string>;
+  regions?: Map<string, string>;
+  now?: number;
+  disabled: boolean;
+  save: (operation: string, body: unknown) => Promise<boolean>;
+  onOpenNodes?: () => void;
+}) {
   const privacy = usePrivacy();
   const id = useRef(crypto.randomUUID());
   const [name, setName] = useState("");
@@ -167,7 +175,17 @@ export function CreateAccount({ inventory, names, regions, disabled, save, onOpe
   const [quota, setQuota] = useState(() => formatQuotaGiB(unlimited.totalBytes));
   const [date, setDate] = useState("");
   const [planError, setPlanError] = useState("");
-  const activeEndpoints = inventory.endpoints.filter(e => !e.retired);
+  const entryStatusId = useId();
+  const recommendedInput = useRef<HTMLInputElement>(null);
+  const entryStatus = new Map(inventory.runtimes.filter((node) => node.role === "entry").map((node) => [node.id, node]));
+  const activeEndpoints = inventory.endpoints.filter((endpoint) => !endpoint.retired).map((endpoint) => {
+    const runtime = entryStatus.get(endpoint.entryId);
+    const paused = isSuspensionActive(inventory.availability?.nodes[endpoint.entryId], now);
+    const ready = Boolean(runtime?.runtimeReady && !paused);
+    const status = paused ? "临时停用" : ready ? "入口已就绪" : runtime ? "入口待核验" : "尚无入口运行回执";
+    return { ...endpoint, ready, status };
+  }).sort((a, b) => Number(b.ready) - Number(a.ready));
+  const recommended = activeEndpoints.find((endpoint) => endpoint.ready);
   const nodeName = (nodeId: string) => (privacy.masked ? privacy.nodeName(nodeId, names.get(nodeId)) : (names.get(nodeId) ?? nodeId));
   useEffect(() => {
     if (inventory.accounts.some(item => item.account.id === id.current)) {
@@ -202,20 +220,31 @@ export function CreateAccount({ inventory, names, regions, disabled, save, onOpe
       </div>
     ) : (
       <div className="gl-create-account-entries">
-        <FieldLabel>授权可用入口（必选，已选 {entries.length}/{activeEndpoints.length}）</FieldLabel>
-        <FieldDescription>勾选入口会为该账户生成基础凭证并授权单跳代理；节点就绪后，这些入口的单跳节点会出现在账户订阅中（后续配置转发线路时可按需开启「隐藏单跳 VLESS」）。</FieldDescription>
+        <FieldLabel>选择单跳入口（必选，已选 {entries.length}/{activeEndpoints.length}）</FieldLabel>
+        <FieldDescription>勾选入口会授权此账户的单跳代理，优先选择已就绪的入口。保存后在账户页核对实际可发布的节点，再复制链接并在客户端试连。</FieldDescription>
+        {recommended && entries.length === 0 ? (
+          <Button type="button" variant="outline" disabled={disabled} onClick={() => {
+            recommendedInput.current?.focus();
+            setEntries([recommended.entryId]);
+          }}>
+            选择已就绪入口 · {nodeName(recommended.entryId)}
+          </Button>
+        ) : null}
         <div className="mt-2 flex flex-col gap-2">
-          {activeEndpoints.map(endpoint => (
+          {activeEndpoints.map((endpoint, index) => (
             <Field key={endpoint.id}>
               <FieldLabel>
                 <input
+                  ref={endpoint.id === recommended?.id ? recommendedInput : undefined}
                   type="checkbox"
+                  aria-describedby={`${entryStatusId}-${index}`}
                   disabled={disabled}
                   checked={entries.includes(endpoint.entryId)}
                   onChange={event => setEntries(event.target.checked ? [...entries, endpoint.entryId] : entries.filter(entryId => entryId !== endpoint.entryId))}
                 />
                 <NodeLabel name={nodeName(endpoint.entryId)} regionCode={regions?.get(endpoint.entryId)} />
               </FieldLabel>
+              <span id={`${entryStatusId}-${index}`} className="gl-status" data-tone={endpoint.ready ? "good" : "warning"}>{endpoint.status}</span>
             </Field>
           ))}
         </div>
@@ -408,7 +437,7 @@ export function CreateRoute({ inventory, names, regions, disabled, save, latenci
       <Field>
         <FieldLabel htmlFor={`${formID}-landing`}>已授权落地</FieldLabel>
         <SelectControl id={`${formID}-landing`} aria-label="已授权落地" required disabled={disabled || !entryID || twoHopLandings.length === 0} value={egressID} onValueChange={setEgressID} placeholder={entryID && twoHopLandings.length === 0 ? "当前入口暂无已授权落地" : "请选择"} options={twoHopLandings.map(id => ({ value: id, label: `${formatNodeWithFlag(nodeName(id), regions?.get(id))}${optionLatency(latencies.get(latencyKey(entryID, id)), now, latencyFailed)}` }))} />
-        {entryID && twoHopLandings.length === 0 ? <p role="alert" className="gl-inline-error">该入口暂未获得任何固定落地的授权；请先在控制端为该入口登记对等落地授权，或切到上方「三跳代理」经中转池连接已登记落地。</p> : null}
+        {entryID && twoHopLandings.length === 0 ? <p role="alert" className="gl-inline-error">该入口暂无可选的出口节点。到「节点」确认落地角色已登记并上报，再核对控制端是否为此入口授权该落地。</p> : null}
       </Field>
       {entryID && egressID ? <div className="text-sm"><span className="text-muted-foreground">落地传输端口 TCP 1080 参考延迟：</span><LatencyCell value={latencies.get(latencyKey(entryID, egressID))} now={now} failed={latencyFailed} /></div> : null}
     </>}

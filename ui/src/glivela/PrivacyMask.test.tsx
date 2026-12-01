@@ -652,7 +652,13 @@ describe("GlivelaControl global privacy eye toggle", () => {
     expect(accountsPanel.textContent).toContain("账户 1");
 
     await act(async () => {
-      findButtonByText(accountsPanel, "查看订阅").click();
+      findButtonByText(accountsPanel, "查看订阅状态").click();
+    });
+    await flush();
+
+    expect(accountsPanel.querySelector('input[aria-label="订阅链接或新账户标识"]')).toBeNull();
+    await act(async () => {
+      findButtonByText(accountsPanel, "查看订阅链接").click();
     });
     await flush();
 
@@ -737,7 +743,7 @@ describe("GlivelaControl global privacy eye toggle", () => {
 
     // 5. Connection settings (REALITY target)
     await act(async () => {
-      findNavButton(container, "连接设置").click();
+      findNavButton(container, "连接维护").click();
     });
     await flush();
     const settingsPanel = container.querySelector<HTMLElement>(".gl-tab-body:not([hidden])")!;

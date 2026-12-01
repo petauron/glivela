@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { type SpeedBody, type SpeedList } from "./LinkSpeed";
-import { latencyKey, useRouteLatencies, type RouteLatency } from "./RouteLatency";
+import { useRouteLatencies, type RouteLatency } from "./RouteLatency";
 import { NetworkPanel, useNetworkOptimization } from "./NetworkOptimization";
 import { RealityTarget } from "./RealityTarget";
 import { useBusinessEventsURL, useControlRequest } from "./ControlAccess";
@@ -18,7 +18,7 @@ import {
   repoDocURL,
   summarizePhysicalHost,
 } from "./control-format";
-import type { Inventory } from "./control-types";
+import type { Inventory, Route } from "./control-types";
 import { PanelShell, type PanelPage } from "./PanelShell";
 import { NodeWorkspace } from "./NodeWorkspace";
 import { AccountWorkspace } from "./AccountWorkspace";
@@ -27,7 +27,7 @@ import { CorridorQuickAdd } from "./CorridorQuickAdd";
 import { canUseCorridorQuickAdd } from "./corridor-quick-add-model";
 import type { RouteCanvasPreset } from "./route-canvas-model";
 import { RelayPoolWorkspace, type RouteWorkspaceView } from "./RelayPoolWorkspace";
-import { relayHostAddressesByNode, type RelayAddressAgent } from "./relay-pool-model";
+import { findTwoHopLatency, indexTwoHopLatencies, relayHostAddressesByNode, summarizePooledRoute, type RelayAddressAgent } from "./relay-pool-model";
 import { AvailabilityEditor, CreateAccount, CreateRoute } from "./ControlForms";
 import { IPQuality, useIPQuality } from "./IPQuality";
 import {
@@ -36,6 +36,8 @@ import {
   evaluateLiveRouteStage,
   evaluateRouteDeliveryStage,
   type RecentRouteDelivery,
+  type RouteAttention,
+  type RouteDeliveryStage,
 } from "./route-delivery";
 import {
   buildPrivacyIndex,
@@ -55,6 +57,12 @@ type ManageResult = {
   phase?: string;
   completed?: boolean;
   rolledBack?: boolean;
+};
+
+type DiagnosticRoute = RouteAttention & {
+  route: Route;
+  label: string;
+  tone: RouteDeliveryStage["tone"];
 };
 
 export function GlivelaControl({
@@ -256,7 +264,7 @@ export function GlivelaControl({
     // - Guards against stale responses after page switch or newer request
     // - Never races an active mutating write
     if (operation === "account-subscription") {
-      if (pending.current) return false;
+      if (readOnly || pending.current) return false;
       const reqSeq = ++tokenRequestSeq.current;
       const epoch = ++feedbackEpoch.current;
       const startPage = pageRef.current;
@@ -522,6 +530,10 @@ export function GlivelaControl({
   const [confirmReturnCanvas, setConfirmReturnCanvas] = useState(false);
   const [pauseNode, setPauseNode] = useState("");
   const [createdAccountId, setCreatedAccountId] = useState("");
+  const [singleHopGuide, setSingleHopGuide] = useState(false);
+  const nodeRouteTrigger = useRef<HTMLButtonElement>(null);
+  const restoreNodeRouteFocus = useRef(false);
+  const [routeListRequest, setRouteListRequest] = useState<{ seq: number; filter: "all" | "attention" }>();
 
   const openRouteEditor = useCallback(
     (preset?: RouteCanvasPreset, simple = false) => {
@@ -544,11 +556,18 @@ export function GlivelaControl({
     setConfirmReturnCanvas(false);
   }, []);
 
+  useEffect(() => {
+    if (dialog || !restoreNodeRouteFocus.current) return;
+    restoreNodeRouteFocus.current = false;
+    if (page === "nodes") nodeRouteTrigger.current?.focus();
+  }, [dialog, page]);
+
   const navigateTo = useCallback((next: PanelPage) => {
     ++feedbackEpoch.current;
     ++tokenRequestSeq.current;
     setReadingSubscription(false);
     setPage(next);
+    setSingleHopGuide(false);
     if (next === "routes") {
       // Ordinary sidebar entry into「线路」always defaults to「线路概览」
       setRoutesView("overview");
@@ -659,6 +678,22 @@ export function GlivelaControl({
       setDialog("account");
     }
   }, [activeEndpointCount, closeDialog, disabled, navigateTo]);
+  const openSubscriptions = () => {
+    if (inventory?.accounts.length === 1) {
+      focusAccountSubscription(inventory.accounts[0].account.id);
+    } else {
+      navigateTo("accounts");
+    }
+  };
+  const openSingleHop = () => {
+    if (!inventory?.accounts.length) {
+      openAccountPrerequisite();
+      return;
+    }
+    closeDialog();
+    openSubscriptions();
+    setSingleHopGuide(true);
+  };
   const canStartFirstAccount =
     owned && inventory.accounts.length === 0 && inventory.runtimes.some(
       (runtime) =>
@@ -668,33 +703,71 @@ export function GlivelaControl({
         inventory.endpoints.some((endpoint) => !endpoint.retired && endpoint.entryId === runtime.id),
     );
   const diagnosticSummary = useMemo(() => {
-    if (!inventory) return { pausedNodes: 0, notReadyNodes: 0, attentionRoutes: [] as Array<{ route: Inventory["routes"][number]; label: string; reason: string; tone: "good" | "warning" | "bad" | "muted" }> };
+    const attentionRoutes: DiagnosticRoute[] = [];
+    if (!inventory) return { pausedNodes: 0, notReadyNodes: 0, attentionRoutes };
     const pausedNodes = inventory.runtimes.filter((rt) =>
       isSuspensionActive(inventory.availability?.nodes[rt.id], latency.now),
     ).length;
     const notReadyNodes = inventory.runtimes.filter(
       (rt) => !isSuspensionActive(inventory.availability?.nodes[rt.id], latency.now) && !rt.runtimeReady,
     ).length;
-    const attentionRoutes: Array<{ route: Inventory["routes"][number]; label: string; reason: string; tone: "good" | "warning" | "bad" | "muted" }> = [];
+    const sampleIndex = indexTwoHopLatencies(latency.values);
+    const landingGroups = new Map((inventory.landingGroups ?? []).map((group) => [group.id, group.name]));
     for (const route of inventory.routes) {
       if (!route.enabled) continue;
       const stage = evaluateLiveRouteStage(inventory, route, latency.now);
-      const routeLabel = `${formatNodeWithFlag(names.get(route.entryId) ?? route.entryId, regions.get(route.entryId))} → ${formatNodeWithFlag(names.get(route.egressId) ?? route.egressId, regions.get(route.egressId))}`;
+      const groupId = route.landingGroup?.active ? route.landingGroup.primaryGroupId : undefined;
+      const egressLabel = groupId
+        ? privacy.landingGroupName(groupId, landingGroups.get(groupId))
+        : formatNodeWithFlag(names.get(route.egressId) ?? route.egressId, regions.get(route.egressId));
+      const entryLabel = formatNodeWithFlag(names.get(route.entryId) ?? route.entryId, regions.get(route.entryId));
+      const labelForLanding = (landingId?: string) => landingId && landingId === route.ipv4EgressId
+        ? `${entryLabel} → ${formatNodeWithFlag(names.get(landingId) ?? landingId, regions.get(landingId))}（IPv4 分流）`
+        : `${entryLabel} → ${egressLabel}`;
       if (stage.kind === "blocked" || stage.kind === "waiting") {
-        attentionRoutes.push({ route, label: routeLabel, reason: stage.label, tone: stage.tone });
+        attentionRoutes.push({
+          route, label: labelForLanding(stage.landingId), landingId: stage.landingId, reason: stage.label, tone: stage.tone,
+        });
         continue;
       }
-      if (!route.relayId && !route.relayPoolId && !route.landingGroup?.active) {
-        const sample = latency.values.get(latencyKey(route.entryId, route.egressId, route.port));
-        if (sample?.state === "unreachable") {
-          attentionRoutes.push({ route, label: routeLabel, reason: "TCP 探活连续不可达", tone: "bad" });
-        } else if (sample?.state === "unavailable") {
-          attentionRoutes.push({ route, label: routeLabel, reason: "探活不可用（节点离线或暂停）", tone: "warning" });
+      if (stage.kind !== "verified" || route.landingGroup?.active || route.relayId) continue;
+      if (route.relayPoolId) {
+        const poolRoute = summarizePooledRoute(route, inventory, latency.now);
+        if (poolRoute.admittedCount > 0 && poolRoute.unhealthyCount === poolRoute.admittedCount) {
+          attentionRoutes.push({ route, label: labelForLanding(), reason: "已准入中转路径探活均失败", tone: "bad" });
         }
+        continue;
       }
+      const samples = [findTwoHopLatency(latency.values, route, route.egressId, route.port, sampleIndex)];
+      if (route.ipv4EgressId && route.ipv4Port) {
+        samples.push(findTwoHopLatency(latency.values, route, route.ipv4EgressId, route.ipv4Port, sampleIndex));
+      }
+      const problem = samples.find((sample) => sample?.state === "unreachable") ??
+        samples.find((sample) => sample?.state === "unavailable");
+      if (!problem) continue;
+      const landingId = problem.landingId;
+      const unreachable = problem.state === "unreachable";
+      attentionRoutes.push({
+        route, label: labelForLanding(landingId), landingId,
+        reason: unreachable ? "TCP 探活连续不可达" : "探活不可用（节点离线或暂停）",
+        tone: unreachable ? "bad" : "warning",
+      });
     }
+    attentionRoutes.sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad"));
     return { pausedNodes, notReadyNodes, attentionRoutes };
-  }, [inventory, latency.now, latency.values, names, regions]);
+  }, [inventory, latency.now, latency.values, names, privacy, regions]);
+  const routeAttention = useMemo(
+    () => new Map<string, RouteAttention>(diagnosticSummary.attentionRoutes.map(({ route, reason, landingId }) => [route.id, { reason, landingId }])),
+    [diagnosticSummary.attentionRoutes],
+  );
+  const openRouteList = (filter: "all" | "attention") => {
+    navigateTo("routes");
+    setRoutesView("list");
+    setRouteListRequest((request) => ({ seq: (request?.seq ?? 0) + 1, filter }));
+  };
+  const openRouteDetail = (route: Route, landingId = route.egressId) => {
+    focusSavedRoute(route.id, undefined, route.accountId, route.entryId, landingId);
+  };
   const nonOwnedInfo = inventory && !owned ? describeNonOwnedState(inventory.state) : null;
   const hostGroups = useMemo(() => (inventory ? groupRuntimesByPhysicalHost(inventory) : []), [inventory]);
   const nodeSubtitle = useMemo(() => {
@@ -988,6 +1061,26 @@ export function GlivelaControl({
             </Alert>
           ) : null}
           <div className="gl-tab-body" hidden={page !== "nodes"}>
+            {page === "nodes" && owned && inventory.accounts.length > 0 ? (
+              <div className="gl-overview-actions mb-3" role="group" aria-label="常用操作">
+                <Button type="button" onClick={openSubscriptions}>
+                  {readOnly ? "查看订阅状态" : "获取订阅"}
+                </Button>
+                <Button
+                  ref={nodeRouteTrigger}
+                  type="button"
+                  variant="outline"
+                  disabled={disabled}
+                  onClick={() => {
+                    restoreNodeRouteFocus.current = true;
+                    openRouteEditor();
+                  }}
+                >
+                  新增线路
+                </Button>
+                <Button type="button" variant="outline" onClick={() => navigateTo("diagnostics")}>排查断线</Button>
+              </div>
+            ) : null}
             <NodeWorkspace
               now={latency.now}
               onEgressSaved={async () => { await refresh(); }}
@@ -1047,6 +1140,11 @@ export function GlivelaControl({
             />
           </div>
           <div className="gl-tab-body" hidden={page !== "accounts"}>
+            {singleHopGuide ? (
+              <p className="gl-message" role="note">
+                单跳由同一台入口接入和出网。在现有账户点「查看订阅状态」核对已授权入口；需要授权其他入口时，点「新增账户」并勾选对应入口。
+              </p>
+            ) : null}
             <AccountWorkspace
               inventory={inventory}
               active={page === "accounts"}
@@ -1064,6 +1162,7 @@ export function GlivelaControl({
               onRefreshInventory={manualRefresh}
               onOpenNodes={() => navigateTo("nodes")}
               onOpenRoutes={() => navigateTo("routes")}
+              onOpenSubscriptionStatus={focusAccountSubscription}
               onViewRoute={(routeId, accountId) => {
                 const matched = recentDelivery?.routes.find((r) => r.routeId === routeId);
                 const live = inventory.routes.find((r) => r.id === routeId);
@@ -1102,6 +1201,9 @@ export function GlivelaControl({
               onCreateRoute={openRouteEditor}
               onCreateTwoHop={() => openRouteEditor(undefined, true)}
               onCreateAccount={openAccountPrerequisite}
+              routeAttention={routeAttention}
+              routeListRequest={routeListRequest}
+              onOpenRouteDetail={openRouteDetail}
             />
           </div>
           <div className="gl-tab-body gl-settings-body" hidden={page !== "quality"}>
@@ -1114,7 +1216,7 @@ export function GlivelaControl({
                 出现无法连接、延迟飙升或订阅异常时，请先定位具体线路查看已知状态、TCP 探活、路径 MTU 与点对点测速，而不是直接停用节点。
               </p>
               <div className="gl-diag-summary-strip">
-                <span>异常/待核验启用线路：{diagnosticSummary.attentionRoutes.length} 条</span>
+                <span>异常或待核验（线路开关已开启）：{routeAttention.size} 条</span>
                 <span>未就绪节点角色：{diagnosticSummary.notReadyNodes} 个</span>
                 <span>临时停用节点角色：{diagnosticSummary.pausedNodes} 个</span>
               </div>
@@ -1134,7 +1236,7 @@ export function GlivelaControl({
                       <Button
                         type="button"
                         variant="outline"
-                        onClick={() => focusSavedRoute(item.route.id, item.label, item.route.accountId, item.route.entryId, item.route.egressId)}
+                        onClick={() => focusSavedRoute(item.route.id, item.label, item.route.accountId, item.route.entryId, item.landingId ?? item.route.egressId)}
                       >
                         定位线路详情
                       </Button>
@@ -1149,12 +1251,15 @@ export function GlivelaControl({
                 </p>
               )}
               <div className="gl-overview-actions mt-3">
+                {routeAttention.size > 0 ? (
+                  <Button type="button" onClick={() => openRouteList("attention")}>
+                    查看全部需关注线路（{routeAttention.size} 条）
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
-                  onClick={() => {
-                    navigateTo("routes");
-                    setRoutesView("list");
-                  }}
+                  variant={routeAttention.size > 0 ? "outline" : "default"}
+                  onClick={() => openRouteList("all")}
                 >
                   前往线路列表（探活 / 测速 / MTU）
                 </Button>
@@ -1174,6 +1279,10 @@ export function GlivelaControl({
             </div>
           </div>
           <div className="gl-tab-body gl-settings-body" hidden={page !== "settings"}>
+            <p className="gl-context-copy mb-3">
+              此处用于维护入口的 REALITY 目标与 SNI，以及退役节点。
+              如果只是定位断线，先在「诊断」查看线路状态和现有探活结果。
+            </p>
             <RealityTarget endpoints={inventory.endpoints} names={names} regions={regions} disabled={disabled} />
             <details className="gl-maintenance">
               <summary>维护与卸载</summary>
@@ -1211,12 +1320,12 @@ export function GlivelaControl({
                           ? resolvedRouteCanvasPreset.contextTitle
                           : routeDialogMode === "canvas"
                             ? "新建线路画布"
-                            : "新增线路（经典表单）"
+                            : "新增转发线路"
                         : "临时停用与恢复验证"}
                   </SheetTitle>
                   <SheetDescription>
                     {dialog === "account"
-                      ? "至少勾选 1 个活跃入口以授权基础凭证，可在创建前设置额度与到期时间。"
+                      ? "选择至少一个入口以授权单跳代理。同一台入口接入和出网，账户创建后可查看订阅。"
                       : dialog === "route"
                         ? routeDialogMode === "quick-add" && resolvedRouteCanvasPreset
                           ? resolvedRouteCanvasPreset.addPoolExit
@@ -1225,7 +1334,7 @@ export function GlivelaControl({
                               ? "选择要加入的入口节点，复用当前中转池一键补齐目标出口线路。"
                               : "选择要加入的入口节点，确认后建立到所选出口的双跳代理。"
                           : routeDialogMode === "canvas"
-                            ? "请核对入口组、转发方式与固定出口，确认后顺序保存。"
+                            ? "单跳通过账户授权入口。新增转发线路时，按所选路径填写入口和出口。"
                             : "只选择已登记并授权的传输关系。"
                         : "保留配置、身份、授权和账本。"}
                   </SheetDescription>
@@ -1236,6 +1345,7 @@ export function GlivelaControl({
                       inventory={inventory}
                       names={names}
                       regions={regions}
+                      now={latency.now}
                       disabled={disabled}
                       save={saveDialog}
                       onOpenNodes={() => {
@@ -1314,9 +1424,12 @@ export function GlivelaControl({
                           );
                         }}
                         onCreateAccount={openAccountPrerequisite}
-                        onClose={() => {
+                        onOpenSingleHop={openSingleHop}
+                        onClose={closeDialog}
+                        onFinish={() => {
                           closeDialog();
-                          setPage("routes");
+                          navigateTo("routes");
+                          setRoutesView("list");
                         }}
                         onSwitchToClassicForm={() => {
                           setRouteCanvasPreset(null);

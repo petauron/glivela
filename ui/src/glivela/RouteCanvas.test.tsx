@@ -796,7 +796,7 @@ describe("route-canvas-model validation and save reconciliation", () => {
 });
 
 describe("RouteCanvas UI & Sheet interactions", () => {
-  it("starts blank with only 新建入口组, keeps Esc during drag from closing Sheet, preserves touch scroll on card body, and shows reuse only after done", async () => {
+  it("starts blank with only 批量转发 · 双跳或三跳, keeps Esc during drag from closing Sheet, preserves touch scroll on card body, and shows reuse only after done", async () => {
     const inv = baseInventory();
     const names = namesOf(inv);
     const writes: unknown[] = [];
@@ -884,13 +884,13 @@ describe("RouteCanvas UI & Sheet interactions", () => {
         root.render(<Harness />);
       });
 
-      // Blank canvas starts with ONLY 新建入口组 and zero writes
+      // Blank canvas starts with ONLY 批量转发 · 双跳或三跳 and zero writes
       expect(document.body.querySelector('[data-canvas-empty="true"]')).not.toBeNull();
       expect(writes).toHaveLength(0);
       expect(document.body.textContent).not.toContain("复用此入口组新建另一条走法");
 
       const startBtn = [...document.body.querySelectorAll("button")].find((b) =>
-        b.textContent?.includes("新建入口组"),
+        b.textContent?.includes("批量转发 · 双跳或三跳"),
       ) as HTMLButtonElement;
       await act(async () => startBtn.click());
 
@@ -976,7 +976,7 @@ describe("RouteCanvas UI & Sheet interactions", () => {
 
       // Classic form switch guards non-empty canvas draft before discarding
       const classicBtn = [...document.body.querySelectorAll("button")].find((b) =>
-        b.textContent?.includes("切换到经典表单"),
+        b.textContent?.includes("切换到单条转发表单"),
       ) as HTMLButtonElement;
       await act(async () => classicBtn.click());
       expect(div.querySelector('[data-testid="mode-state"]')?.textContent).toBe("canvas");
@@ -1085,7 +1085,7 @@ describe("RouteCanvas UI & Sheet interactions", () => {
     try {
       await act(async () => root1.render(<PartialHarness failSecond={false} />));
       const startBtn = [...document.body.querySelectorAll("button")].find((b) =>
-        b.textContent?.includes("新建入口组"),
+        b.textContent?.includes("批量转发 · 双跳或三跳"),
       ) as HTMLButtonElement;
       await act(async () => startBtn.click());
       const addA = document.body.querySelector('button[aria-label="加入入口组 Entry A"]') as HTMLButtonElement;
@@ -1106,7 +1106,7 @@ describe("RouteCanvas UI & Sheet interactions", () => {
     try {
       await act(async () => root2.render(<PartialHarness failSecond={true} />));
       const startBtn = [...document.body.querySelectorAll("button")].find((b) =>
-        b.textContent?.includes("新建入口组"),
+        b.textContent?.includes("批量转发 · 双跳或三跳"),
       ) as HTMLButtonElement;
       await act(async () => startBtn.click());
       await act(async () => (document.body.querySelector('button[aria-label="加入入口组 Entry A"]') as HTMLButtonElement).click());
@@ -1240,7 +1240,7 @@ describe("RouteCanvas UI & Sheet interactions", () => {
       try {
         await act(async () => root.render(<RecoveryHarness />));
         await act(async () =>
-          ([...div.querySelectorAll("button")].find((b) => b.textContent?.includes("新建入口组")) as HTMLButtonElement).click(),
+          ([...div.querySelectorAll("button")].find((b) => b.textContent?.includes("批量转发 · 双跳或三跳")) as HTMLButtonElement).click(),
         );
         await act(async () => (div.querySelector('button[aria-label="加入入口组 Entry A"]') as HTMLButtonElement).click());
         await act(async () =>
@@ -1552,14 +1552,14 @@ describe("RouteCanvas UI & Sheet interactions", () => {
 
       // Blank canvas offers single-route simple form shortcut and switches immediately when untouched
       const simpleBtn = [...div.querySelectorAll("button")].find((b) =>
-        b.textContent?.includes("单条常规转发（简单表单）"),
+        b.textContent?.includes("单条转发 · 指定出口"),
       ) as HTMLButtonElement;
       expect(simpleBtn).toBeDefined();
       await act(async () => simpleBtn.click());
       expect(onSwitchToClassic).toHaveBeenCalledTimes(1);
 
       // Start canvas -> add Entry A (which has no direct peers) -> step 3 offers actionable switch to 3-hop relay
-      const startBtn = [...div.querySelectorAll("button")].find((b) => b.textContent?.includes("新建入口组")) as HTMLButtonElement;
+      const startBtn = [...div.querySelectorAll("button")].find((b) => b.textContent?.includes("批量转发 · 双跳或三跳")) as HTMLButtonElement;
       await act(async () => startBtn.click());
       const addEntryBtn = div.querySelector('button[aria-label="加入入口组 Entry A"]') as HTMLButtonElement;
       await act(async () => addEntryBtn.click());

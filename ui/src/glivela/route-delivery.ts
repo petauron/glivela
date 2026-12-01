@@ -1,5 +1,10 @@
 import { amount, formatNodeWithFlag, isSuspensionActive, used } from "./control-format";
-import type { Account, Inventory, Route } from "./control-types";
+import type { Account, Inventory, RelayPoolView, Route } from "./control-types";
+
+export type RouteAttention = {
+  reason: string;
+  landingId?: string;
+};
 
 export type DeliveredRouteRef = {
   routeId: string;
@@ -49,6 +54,7 @@ export type RouteDeliveryStage = {
   label: string;
   tone: "good" | "warning" | "bad" | "muted";
   detail: string;
+  landingId?: string;
 };
 
 export type RouteSubscriptionPublishCheck = {
@@ -134,6 +140,15 @@ export function evaluateRouteDeliveryStage(
   return evaluateLiveRouteStage(inventory, route, now);
 }
 
+export function pooledRouteAwaitingAdmission(
+  route: Route,
+  pool?: RelayPoolView,
+): boolean {
+  // A missing runtime receipt can also mean the node is offline.
+  return route.state === "reconciling" &&
+    (pool?.members.some((member) => !member.drained && !member.nodeSuspended) ?? false);
+}
+
 export function evaluateLiveRouteStage(
   inventory: Inventory,
   route: Route,
@@ -164,30 +179,52 @@ export function evaluateLiveRouteStage(
       detail: "配置已保存，但账户额度或到期策略限制了该线路，暂不会进入订阅。",
     };
   }
-  const paused = (id: string) => isSuspensionActive(inventory.availability?.nodes[id], now);
-  if (
-    route.state === "temporarily-suspended" ||
-    paused(route.entryId) ||
-    paused(route.egressId) ||
-    (route.ipv4EgressId ? paused(route.ipv4EgressId) : false) ||
-    (route.relayId ? paused(route.relayId) : false)
-  ) {
+  const activeGroup = route.landingGroup?.active ? route.landingGroup : undefined;
+  const paused = (id?: string) => Boolean(id && isSuspensionActive(inventory.availability?.nodes[id], now));
+  const entryOrRelayPaused = paused(route.entryId) || paused(route.relayId);
+  const primaryPaused = !activeGroup?.primaryGroupId && paused(route.egressId);
+  const ipv4Paused = !activeGroup?.ipv4GroupId && paused(route.ipv4EgressId);
+  if (route.state === "temporarily-suspended" || entryOrRelayPaused || primaryPaused || ipv4Paused) {
     return {
       kind: "blocked",
       label: "相关节点临时暂停",
       tone: "warning",
       detail: "配置已保存，但入口、中转或落地处于临时暂停状态，恢复验证前不会进入订阅。",
+      landingId: ipv4Paused && !primaryPaused && !entryOrRelayPaused ? route.ipv4EgressId : undefined,
+    };
+  }
+  const entryReady = inventory.runtimes.some((node) => node.id === route.entryId && node.runtimeReady);
+  if (activeGroup) {
+    if (!activeGroup.applied) {
+      return {
+        kind: "waiting",
+        label: "落地组待应用",
+        tone: "warning",
+        detail: "等待入口应用当前落地组配置。",
+      };
+    }
+    if (!entryReady || route.state !== "verified" ||
+        (activeGroup.primaryGroupId && !activeGroup.primaryReadyIds.length) ||
+        (activeGroup.ipv4GroupId && !activeGroup.ipv4ReadyIds.length)) {
+      return {
+        kind: "waiting",
+        label: "落地组待核验",
+        tone: "warning",
+        detail: "等待入口和所选落地组确认当前路径；通过后可在账户订阅中核对。",
+      };
+    }
+    return {
+      kind: "verified",
+      label: "落地组路径已核验",
+      tone: "good",
+      detail: "控制端已核验当前落地组路径；请在账户订阅中核对，并在客户端试连。",
     };
   }
   if (route.relayPoolId) {
     const admitted = route.activeRelayIds ? route.activeRelayIds.length : route.activeRelays ?? 0;
     const pool = (inventory.relayPools ?? []).find((p) => p.id === route.relayPoolId);
-    const entryReady = inventory.runtimes.some((node) => node.id === route.entryId && node.runtimeReady);
     if (admitted === 0) {
-      const hasSyncingMember = Boolean(
-        pool && pool.members.some((member) => !member.drained && !member.nodeSuspended && !member.runtimeReady),
-      );
-      if (pool && pool.members.length > 0 && (!entryReady || hasSyncingMember || route.state === "reconciling")) {
+      if (pooledRouteAwaitingAdmission(route, pool)) {
         return {
           kind: "waiting",
           label: "暂未出现可用候选（等待节点同步 / 待核验）",
@@ -218,7 +255,6 @@ export function evaluateLiveRouteStage(
     };
   }
 
-  const entryReady = inventory.runtimes.some((node) => node.id === route.entryId && node.runtimeReady);
   const egressReady = inventory.runtimes.some((node) => node.id === route.egressId && node.runtimeReady);
   const relayReady = !route.relayId || inventory.runtimes.some((node) => node.id === route.relayId && node.runtimeReady);
   if (!entryReady || !egressReady || !relayReady || route.state !== "verified") {
