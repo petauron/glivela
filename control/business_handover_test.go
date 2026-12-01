@@ -90,9 +90,18 @@ func TestExistingQuotaBusinessAdoptionPreservesNodesAndCounters(t *testing.T) {
 	if err := os.WriteFile(keyPath, key, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := current.loadBusiness(keyPath, true); err != nil {
+	migrated := filepath.Join(dir, "migrated")
+	if err := MigrateBusinessSQLite(dir, keyPath, migrated); err != nil {
 		t.Fatal(err)
 	}
+	current, err = OpenStore(filepath.Join(migrated, "nodes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := current.LoadBusiness(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	defer current.Close()
 	for cert, node := range current.nodes {
 		old := s.nodes[cert]
 		old.EntryQuota = nil

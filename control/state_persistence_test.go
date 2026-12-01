@@ -33,7 +33,7 @@ func TestSteadyStateExchangeCoalescesNodesCommitsAndPreservesTransitions(t *test
 	businessAfterFirst := businessBytes(t, s)
 
 	// Steady-state healthy heartbeat with newer timestamps and traffic delta must
-	// persist business.json immediately while coalescing nodes.json writes.
+	// persist business counters immediately while coalescing nodes.json writes.
 	t2 := t1.Add(2 * time.Second)
 	obs2 := obs1.clone()
 	obs2.EntryHealth.SampledAt = t2
@@ -55,7 +55,7 @@ func TestSteadyStateExchangeCoalescesNodesCommitsAndPreservesTransitions(t *test
 		t.Fatal("steady-state heartbeat rewrote nodes.json on disk")
 	}
 	if bytes.Equal(businessAfterFirst, businessBytes(t, s)) {
-		t.Fatal("traffic delta was not durably written to business.json")
+		t.Fatal("traffic delta was not committed to SQLite")
 	}
 
 	// BackupController must flush dirty heartbeats before reading nodes.json.
@@ -302,7 +302,7 @@ func TestBackupControllerFlushesDirtyNodesBeforeAvailabilitySnapshot(t *testing.
 		t.Fatal(err)
 	}
 	destination := filepath.Join(parent, "restored")
-	if err := restoreControllerBackup(paths[0], s.business.keyPath, destination, true); err != nil {
+	if err := RestoreControllerBackup(paths[0], s.business.keyPath, destination); err != nil {
 		t.Fatal("RestoreControllerBackup rejected flushed availability/nodes snapshot:", err)
 	}
 	restored, err := OpenStore(filepath.Join(destination, "nodes.json"))

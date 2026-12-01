@@ -63,9 +63,13 @@ func TestBusinessAdoptionRetainsDataAndDoesNotReplayStaging(t *testing.T) {
 	if err != nil || !bytes.Equal(active, retry) {
 		t.Fatal("adoption retry resealed or rewrote owned data", err)
 	}
-	if err := s.loadBusiness(keyPath, true); err != nil {
+	if err := InstallBusinessSQLite(directory, keyPath); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.LoadBusiness(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
 	view := s.Business()
 	if view.State != "owned" || view.SnapshotID != "snapshot-example" || view.Accounts[0].Account != original.Plan.Accounts[0].Account || len(s.nodes) != 0 {
 		t.Fatal("data ownership manufactured runtime health or changed accounts")
@@ -135,7 +139,10 @@ func TestOwnedBusinessNeverFallsBackToPendingRecovery(t *testing.T) {
 			if err := AdoptStagedBusiness(directory, "snapshot-example", ownershipFixture(m), key); err != nil {
 				t.Fatal(err)
 			}
-			path := filepath.Join(directory, "business.json")
+			if err := InstallBusinessSQLite(directory, keyPath); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(directory, businessSQLiteFile)
 			switch fault {
 			case "lost-owned-file":
 				if err := os.Remove(path); err != nil {
@@ -167,20 +174,16 @@ func TestOwnedBusinessNeverFallsBackToPendingRecovery(t *testing.T) {
 			case "missing-key":
 				keyPath = ""
 			case "unauthenticated-ownership":
-				raw, err := os.ReadFile(path)
+				intent, err := readBusinessAdoptionIntent(directory)
 				if err != nil {
 					t.Fatal(err)
 				}
-				var object map[string]json.RawMessage
-				if json.Unmarshal(raw, &object) != nil {
-					t.Fatal("bad fixture")
-				}
-				object["ownership"] = json.RawMessage(`{"accepted":true}`)
-				raw, err = json.Marshal(object)
+				intent.CaptureSHA256 = glivela.Identity("replaced-capture")
+				raw, err := json.Marshal(intent)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(path, raw, 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(directory, "business.adoption.json"), raw, 0600); err != nil {
 					t.Fatal(err)
 				}
 			case "missing-ownership":
@@ -192,7 +195,7 @@ func TestOwnedBusinessNeverFallsBackToPendingRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if s.loadBusiness(keyPath, true) == nil || s.business != nil {
+			if s.LoadBusiness(keyPath) == nil || s.business != nil {
 				t.Fatal("damaged ownership fell back to valid recovery data")
 			}
 		})

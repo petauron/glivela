@@ -7,21 +7,19 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
 
 func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
-	source, desired, certificate, _ := subscriptionFixture(t, false)
+	source, desired, certificate, _ := legacySubscriptionFixture(t)
 	reportRuntime(t, source, certificate, desired)
 	directory := filepath.Dir(source.path)
-	// The shared test Store uses state.json. Use the normal controller's
-	// nodes.json entry point when constructing the migration source.
-	source.path = filepath.Join(directory, "nodes.json")
 	if err := source.commit(source.nodes); err != nil {
 		t.Fatal(err)
 	}
-	legacy := businessBytes(t, source)
+	legacy := legacyBusinessBytes(t, source)
 	archivePath := businessArchivePathForTest(t, directory)
 	archive, err := os.ReadFile(archivePath)
 	if err != nil {
@@ -41,7 +39,7 @@ func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
 	if err := MigrateBusinessSQLite(directory, keyPath, candidateDirectory); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(legacy, businessBytes(t, source)) {
+	if !bytes.Equal(legacy, legacyBusinessBytes(t, source)) {
 		t.Fatal("migration changed the source")
 	}
 	archiveAfter, err := os.ReadFile(archivePath)
@@ -100,6 +98,38 @@ func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The old slot must authenticate before it can be replaced, even though
+	// the current controller cannot restore a legacy backup directly.
+	legacyFiles := map[string]json.RawMessage{
+		"business.json": legacy, businessArchiveFile: archive,
+	}
+	for _, name := range []string{"nodes.json", "business.adoption.json"} {
+		raw, err := os.ReadFile(filepath.Join(directory, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacyFiles[name] = raw
+	}
+	legacyBackup, err := json.Marshal(controllerBackup{Version: 1, CreatedAt: now, Files: legacyFiles})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := readBusinessKey(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := controllerBackupCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed := cipher.Seal(nil, nil, legacyBackup, []byte(controllerBackupContext))
+	legacySlot := filepath.Join(candidateDirectory, "controller-backup-"+strconv.FormatInt(later.UTC().Unix()/3600%2, 10)+".gcm")
+	if err := os.WriteFile(legacySlot, sealed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreControllerBackup(legacySlot, keyPath, filepath.Join(directory, "legacy-restore")); err == nil {
+		t.Fatal("runtime restored a legacy backup")
+	}
 	if err := candidate.BackupController(later); err != nil {
 		t.Fatal(err)
 	}
@@ -108,10 +138,6 @@ func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
 		t.Fatal("missing SQLite backup", err)
 	}
 	raw, err := privateBackupBytes(matches[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := readBusinessKey(keyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +168,7 @@ func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
 }
 
 func TestSQLiteBusinessRejectsMissingAndModifiedRecords(t *testing.T) {
-	source, _, _, _ := subscriptionFixture(t, false)
+	source, _, _, _ := legacySubscriptionFixture(t)
 	directory := filepath.Dir(source.path)
 	target := filepath.Join(directory, "sqlite-tampered")
 	keyPath := source.business.keyPath

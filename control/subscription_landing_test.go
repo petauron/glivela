@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -18,7 +17,7 @@ func TestSubscriptionLandingPresentationPreservesPoliciesAndReloads(t *testing.T
 	s, _, _, _ := subscriptionFixture(t, true)
 
 	ctx := context.Background()
-	originalBusiness, _ := os.ReadFile(filepath.Join(filepath.Dir(s.path), "business.json"))
+	originalBusiness := businessBytes(t, s)
 	originalNodes, _ := os.ReadFile(s.path)
 	before := getSubscription(t, s, "/sub/example-token?format=mihomo", "")
 	if before.Code != 200 || !strings.Contains(before.Body.String(), "落地｜") {
@@ -60,7 +59,7 @@ func TestSubscriptionLandingPresentationPreservesPoliciesAndReloads(t *testing.T
 	if got, err := s.SubscriptionLanding(ctx, "landing-example", nil, nil); err != nil || got != value {
 		t.Fatal("name update lost landing metadata", err)
 	}
-	business, _ := os.ReadFile(filepath.Join(filepath.Dir(s.path), "business.json"))
+	business := businessBytes(t, s)
 	nodes, _ := os.ReadFile(s.path)
 	if !bytes.Equal(business, originalBusiness) || !bytes.Equal(nodes, originalNodes) {
 		t.Fatal("presentation changed business or node policies")
@@ -69,7 +68,7 @@ func TestSubscriptionLandingPresentationPreservesPoliciesAndReloads(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = loaded.loadBusiness(s.business.keyPath, true); err != nil {
+	if err = loaded.LoadBusiness(s.business.keyPath); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(loaded.subscriptionLandings, s.subscriptionLandings) || !reflect.DeepEqual(loaded.subscriptionNames, s.subscriptionNames) {

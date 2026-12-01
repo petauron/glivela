@@ -64,7 +64,7 @@ func TestManagedRouteUDPLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = reloaded.loadBusiness(filepath.Join(filepath.Dir(s.path), "business.key"), true); err != nil {
+	if err = reloaded.LoadBusiness(filepath.Join(filepath.Dir(s.path), "business.key")); err != nil {
 		t.Fatal(err)
 	}
 	if !reloaded.nodes[landingCert].Desired.Landing.Sources[0].UDPOverTCP {

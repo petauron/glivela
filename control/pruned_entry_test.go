@@ -67,7 +67,7 @@ func TestPruneRetiredEntryPreservesLedgerAndSurvivingNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = loaded.loadBusiness(s.business.keyPath, true); err != nil {
+	if err = loaded.LoadBusiness(s.business.keyPath); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(loaded.business.material, after) || len(loaded.Business().Endpoints) != 0 {
@@ -148,7 +148,7 @@ func TestPruneRetiredEntryRecoversPartialProjectionWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := loaded.loadBusiness(s.business.keyPath, true); err != nil {
+	if err := loaded.LoadBusiness(s.business.keyPath); err != nil {
 		t.Fatal(err)
 	}
 	if _, found := loaded.nodes[c.CertificateID]; found {
@@ -224,7 +224,7 @@ func TestPruneRetiredEntryPreservesDeferredSourceInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = loaded.loadBusiness(s.business.keyPath, true); err != nil {
+	if err = loaded.LoadBusiness(s.business.keyPath); err != nil {
 		t.Fatal(err)
 	}
 	if !loaded.deferredEntries(loaded.nodes[landingCert], time.Now())[c.ID] {

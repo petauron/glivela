@@ -974,7 +974,7 @@ func TestSocketCutoverTwoHopTransportExchangeAndCrashRecovery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := reloaded.loadBusiness(keyPath, true); err != nil {
+				if err := reloaded.LoadBusiness(keyPath); err != nil {
 					t.Fatalf("startup recovery after %s failed: %v", boundary, err)
 				}
 				// Real Exchange on target during listener-pending must succeed for two-hop-transport!
@@ -1023,7 +1023,7 @@ func TestSocketCutoverTwoHopTransportExchangeAndCrashRecovery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := reloaded.loadBusiness(keyPath, true); err != nil {
+				if err := reloaded.LoadBusiness(keyPath); err != nil {
 					t.Fatalf("startup recovery after %s failed: %v", boundary, err)
 				}
 				if !strings.Contains(reloaded.nodes[entryCert].Desired.Entry.Peers[0].Transport.Key, ":") {
@@ -1076,7 +1076,7 @@ func TestSocketCutoverTwoHopTransportExchangeAndCrashRecovery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := reloaded.loadBusiness(keyPath, true); err != nil {
+				if err := reloaded.LoadBusiness(keyPath); err != nil {
 					t.Fatalf("startup recovery after %s failed: %v", boundary, err)
 				}
 				if len(reloaded.nodes[targetCert].Desired.Landing.EIHListeners) != 0 || len(reloaded.business.material.TwoHopEIHBindings) != 0 {
@@ -1691,7 +1691,7 @@ func TestSocketCutoverDisableLastRouteSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStore failed after disabling last cut-over EIH route: %v", err)
 	}
-	if err := reloaded.loadBusiness(keyPath, true); err != nil {
+	if err := reloaded.LoadBusiness(keyPath); err != nil {
 		t.Fatalf("LoadBusiness failed after disabling last cut-over EIH route: %v", err)
 	}
 	if reloaded.nodes[targetCert].RouteEntries["entry-example"].EIHAddress != "9.9.9.9" {

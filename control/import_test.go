@@ -67,14 +67,14 @@ func TestControllerBackupRestoreRetainsDataAndRequiresFreshHealth(t *testing.T) 
 		t.Fatal(err)
 	}
 	destination := filepath.Join(parent, "restored")
-	if err := restoreControllerBackup(paths[0], s.business.keyPath, destination, true); err != nil {
+	if err := RestoreControllerBackup(paths[0], s.business.keyPath, destination); err != nil {
 		t.Fatal("restore failed", err)
 	}
 	loaded, err := OpenStore(filepath.Join(destination, "nodes.json"))
 	if err != nil {
 		t.Fatal("restored nodes cannot reload", err)
 	}
-	if err := loaded.loadBusiness(s.business.keyPath, true); err != nil || !reflect.DeepEqual(loaded.business.material, s.business.material) {
+	if err := loaded.LoadBusiness(s.business.keyPath); err != nil || !reflect.DeepEqual(loaded.business.material, s.business.material) {
 		t.Fatal("restored identity/configuration/counters/history changed", err)
 	}
 	for certificate, node := range loaded.nodes {

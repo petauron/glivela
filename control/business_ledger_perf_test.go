@@ -132,7 +132,7 @@ func TestOwnedLedgerResourceComparison(t *testing.T) {
 	afterIO := ioStat()
 	seconds := func(v syscall.Timeval) float64 { return float64(v.Sec) + float64(v.Usec)/1e6 }
 	cpu := seconds(after.Utime) + seconds(after.Stime) - seconds(before.Utime) - seconds(before.Stime)
-	live, err := os.Stat(filepath.Join(filepath.Dir(s.path), "business.json"))
+	live, err := os.Stat(filepath.Join(filepath.Dir(s.path), businessSQLiteFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestOwnedLedgerResourceComparison(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = loaded.loadBusiness(s.business.keyPath, true); err != nil {
+	if err = loaded.LoadBusiness(s.business.keyPath); err != nil {
 		t.Fatal(err)
 	}
 	want, _ := json.Marshal(s.business.material)

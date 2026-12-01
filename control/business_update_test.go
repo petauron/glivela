@@ -23,8 +23,8 @@ import (
 
 func businessBytes(t *testing.T, s *Store) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(s.path), "business.json"))
-	if err != nil {
+	var raw []byte
+	if err := s.business.sqlite.db.QueryRow("SELECT payload FROM business_manifest WHERE id=1").Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	return raw
@@ -44,6 +44,7 @@ func TestOwnedResetCatchupRetainsSiteTimezoneAndDoesNotReplayCounters(t *testing
 	m.ResetSchedules["account-example"] = glivela.ImportResetSchedule{NextResetAt: "2026-10-01T00:00:00Z"}
 	s, _, certificate, _ := ownedSubscriptionFixture(t, m, d, false)
 	now := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	sourceIdentity := bytes.Clone(s.business.material.RetainedSource)
 	oldRaw := s.business.material.TrafficCounters["credential-example"]
 	if err := s.observeBusinessTrafficLocked(s.nodes[certificate], nil, now); err != nil {
 		t.Fatal(err)
@@ -53,7 +54,7 @@ func TestOwnedResetCatchupRetainsSiteTimezoneAndDoesNotReplayCounters(t *testing
 		t.Fatal("offline cycle catchup lost its recorded boundary or site timezone")
 	}
 	counter := after.TrafficCounters["credential-example"]
-	if counter.UploadBytes != 0 || counter.DownloadBytes != 0 || counter.RawUploadBytes != oldRaw.RawUploadBytes || counter.RawDownloadBytes != oldRaw.RawDownloadBytes || !reflect.DeepEqual(after.RetainedSource, m.RetainedSource) || !reflect.DeepEqual(after.References, m.References) {
+	if counter.UploadBytes != 0 || counter.DownloadBytes != 0 || counter.RawUploadBytes != oldRaw.RawUploadBytes || counter.RawDownloadBytes != oldRaw.RawDownloadBytes || !bytes.Equal(after.RetainedSource, sourceIdentity) || !reflect.DeepEqual(after.References, m.References) {
 		t.Fatal("reset changed raw watermarks, names or history")
 	}
 	written := businessBytes(t, s)
@@ -125,7 +126,7 @@ func TestOwnedAccountPlanUpdatePreservesDataAndReconcilesOnlyAffectedEntry(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := loaded.loadBusiness(s.business.keyPath, true); err != nil {
+	if err := loaded.LoadBusiness(s.business.keyPath); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(loaded.business.material, s.business.material) || loaded.nodes[cert].Desired.Revision != reenabled.Revision {
@@ -169,7 +170,7 @@ func TestAccountSaveSurvivesNodeProjectionWriteFailureWithoutSnapshotReplay(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := loaded.loadBusiness(s.business.keyPath, true); err != nil {
+	if err := loaded.LoadBusiness(s.business.keyPath); err != nil {
 		t.Fatal(err)
 	}
 	if loaded.nodes[cert].Desired.Revision != d.Revision+1 || loaded.nodes[cert].Desired.Entry.Credentials[0].Credential.Enabled {
@@ -223,7 +224,7 @@ func TestAccountPlanUpdateRejectsStaleConcurrentAndUnownedWrites(t *testing.T) {
 		t.Fatal("concurrent stale plans both committed", success)
 	}
 	staged, key, _ := stagedBusinessStore(t)
-	if err := staged.loadBusiness(key, true); err != nil {
+	if err := staged.LoadBusiness(key); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := staged.UpdateAccountPlan(context.Background(), "account-example", 7, plan); err == nil {
@@ -234,7 +235,10 @@ func TestAccountPlanUpdateRejectsStaleConcurrentAndUnownedWrites(t *testing.T) {
 func TestChangedOwnedStorageFencesBusinessAndDoesNotOverwrite(t *testing.T) {
 	s, d, cert, _ := subscriptionFixture(t, false)
 	reportRuntime(t, s, cert, d)
-	path := filepath.Join(filepath.Dir(s.path), "business.json")
+	path := filepath.Join(filepath.Dir(s.path), businessSQLiteFile)
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte("corrupt anonymous fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +256,8 @@ func TestChangedOwnedStorageFencesBusinessAndDoesNotOverwrite(t *testing.T) {
 	if _, err := s.Exchange(context.Background(), cert, nil); err == nil {
 		t.Fatal("uncertain storage still issued desired configuration")
 	}
-	if string(businessBytes(t, s)) != "corrupt anonymous fixture" {
+	raw, err := os.ReadFile(path)
+	if err != nil || string(raw) != "corrupt anonymous fixture" {
 		t.Fatal("unknown owned state silently repaired from old memory/staging")
 	}
 }
@@ -478,7 +483,7 @@ func TestOwnedRouteToClientManagedLanding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reloaded.loadBusiness(filepath.Join(filepath.Dir(s.path), "business.key"), true); err != nil {
+	if err := reloaded.LoadBusiness(filepath.Join(filepath.Dir(s.path), "business.key")); err != nil {
 		t.Fatal("new grant did not survive controller reload:", err)
 	}
 }

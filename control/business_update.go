@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"math"
 	"net"
@@ -15,8 +14,6 @@ import (
 
 	glivela "github.com/petauron/glivela"
 )
-
-const businessArchiveReverifyInterval = 10 * time.Minute
 
 type AccountChangeResult struct {
 	AccountID       string   `json:"accountId"`
@@ -79,122 +76,16 @@ func (s *Store) UpdateAccountPlan(ctx context.Context, id string, expected uint6
 	return s.accountChangeResult(id, time.Now()), nil
 }
 
-// Account edits and traffic observations share the same authenticated source
-// commit. Projections can be rebuilt after a partial write; no second ledger
-// or cross-file transaction is introduced.
+// Account edits and accounting observations commit through the same SQLite store.
 func (s *Store) saveOwnedBusinessLocked(next glivela.ImportMaterial) error {
-	return s.saveOwnedBusiness(next, false, time.Now().UTC())
-}
-
-func (s *Store) saveOwnedBusinessTrafficLocked(next glivela.ImportMaterial, now time.Time) error {
-	return s.saveOwnedBusiness(next, true, now)
-}
-
-func (s *Store) saveOwnedBusiness(next glivela.ImportMaterial, accountingOnly bool, now time.Time) error {
-	business := s.business
-	invalid := errors.New("control: owned business write refused")
-	if business == nil || business.faulted || next.Ownership == nil || next.ServerTransportVersion != glivela.CurrentServerTransportVersion {
-		return invalid
-	}
-	if business.sqlite != nil {
-		return s.saveSQLiteBusiness(next, accountingOnly)
-	}
-	previousSHA := business.fileSHA256
-	defer func() {
-		if business.faulted || business.fileSHA256 != previousSHA {
-			s.signalBusinessChangeLocked()
-		}
-	}()
-	key, err := readBusinessKey(business.keyPath)
-	if err != nil {
-		return invalid
-	}
-	defer clear(key)
-	directory := filepath.Dir(s.path)
-	// Reject any externally changed bytes, key or adoption identity before a
-	// write. Re-decoding the already authenticated archive on every cumulative
-	// traffic sample would block all node receipts behind historical JSON work.
-	disk, err := readBusinessCheckpointFile(directory, "business.json")
-	intent, intentErr := readBusinessAdoptionIntent(directory)
-	if err != nil || sha256.Sum256(disk) != business.fileSHA256 || sha256.Sum256(key) != business.keySHA256 || intentErr != nil || intent.SnapshotID != business.snapshotID || intent.SourceSHA256 != business.material.SourceSHA256 || intent.CaptureSHA256 != business.material.Ownership.CaptureSHA256 {
-		business.faulted = true
-		return errors.New("control: owned business storage changed; explicit recovery required")
-	}
-	if sha256.Sum256(next.RetainedSource) != business.sourceSHA256 || !bytes.Equal(next.RetainedSource, business.material.RetainedSource) {
-		business.faulted = true
-		return errors.New("control: immutable business archive changed; explicit offline operation required")
-	}
-	cacheFresh := accountingOnly &&
-		business.archiveSHA256 != "" &&
-		!business.archiveVerifiedAt.IsZero() &&
-		!now.Before(business.archiveVerifiedAt) &&
-		now.Sub(business.archiveVerifiedAt) < businessArchiveReverifyInterval
-	var archiveSHA string
-	var legacy bool
-	var verifiedStamp archiveFileStamp
-	usedCache := false
-	if cacheFresh {
-		if state, envErr := checkpointEnvelope(disk); envErr == nil &&
-			state.SnapshotID == business.snapshotID &&
-			state.Version == 2 &&
-			state.ArchiveSHA256 == business.archiveSHA256 {
-			if stamp, statErr := statLedgerArchive(directory, state.ArchiveSHA256); statErr == nil && stamp == business.archiveStamp {
-				archiveSHA = state.ArchiveSHA256
-				usedCache = true
-			}
-		}
-	}
-	if !usedCache {
-		var prepErr error
-		archiveSHA, legacy, verifiedStamp, prepErr = prepareOwnedLedgerArchive(directory, disk, business.snapshotID)
-		if prepErr != nil {
-			business.faulted = true
-			return prepErr
-		}
-		business.archiveVerifies++
-	}
-	if legacy || !reflect.DeepEqual(next, business.material) {
-		sealed, err := glivela.SealImportLedger(next, key, business.snapshotID, archiveSHA)
-		if err != nil {
-			return invalid
-		}
-		raw, err := json.Marshal(stagedImport{Version: 2, SnapshotID: business.snapshotID, Sealed: sealed, ArchiveSHA256: archiveSHA})
-		if err != nil {
-			return invalid
-		}
-		writeErr := replacePrivate(directory, "business.json", raw)
-		// A rename may succeed before directory sync fails. Confirm the exact
-		// fully validated, authenticated ciphertext we just generated, without
-		// decrypting/decoding the same archive again under the store mutex.
-		observed, readErr := readBusinessCheckpointFile(directory, "business.json")
-		observedSHA := sha256.Sum256(observed)
-		expectedSHA := sha256.Sum256(raw)
-		if readErr == nil && observedSHA == expectedSHA {
-			business.material = next
-			business.fileSHA256 = expectedSHA
-		} else if readErr != nil || observedSHA != business.fileSHA256 {
-			business.faulted = true
-		}
-		if writeErr != nil {
-			return writeErr
-		}
-		if business.faulted || !reflect.DeepEqual(business.material, next) {
-			return errors.New("control: owned business write was not confirmed")
-		}
-	}
-	if err := syncBusinessDirectory(directory); err != nil {
-		return err
-	}
-	if !usedCache {
-		business.archiveSHA256 = archiveSHA
-		business.archiveStamp = verifiedStamp
-		business.archiveVerifiedAt = now
-	}
-	return nil
+	return s.saveSQLiteBusiness(next, false)
 }
 
 func (s *Store) saveSQLiteBusiness(next glivela.ImportMaterial, accountingOnly bool) error {
 	business := s.business
+	if business == nil || business.sqlite == nil || business.faulted || next.Ownership == nil || next.ServerTransportVersion != glivela.CurrentServerTransportVersion {
+		return errors.New("control: owned business write refused")
+	}
 	database := business.sqlite
 	key, err := readBusinessKey(business.keyPath)
 	defer clear(key)

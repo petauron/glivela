@@ -70,7 +70,7 @@ func store(t *testing.T) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := OpenStore(filepath.Join(dir, "state.json"))
+	s, err := OpenStore(filepath.Join(dir, "nodes.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
