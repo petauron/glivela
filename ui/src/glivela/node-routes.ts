@@ -27,7 +27,12 @@ export function relatedRoutesForHost(inventory: Inventory, runtimes: readonly Ru
     const binding = route.landingGroup;
     const addLanding = (leg: string, fixedId?: string, groupId?: string, readyIds?: string[]) => {
       if (!fixedId) return;
-      if ((!binding?.active || !groupId) && ids.has(fixedId)) roles.add(`${leg}固定出口`);
+      if (ids.has(fixedId)) {
+        const fixedStatus = binding?.active && groupId
+          ? binding.applied ? "（历史配置）" : "（切换待应用）"
+          : "";
+        roles.add(`${leg}固定出口${fixedStatus}`);
+      }
       if (!groupId) return;
       for (const member of landingMembers.get(groupId) ?? []) {
         const status = !binding?.active ? "待切换" : readyIds?.includes(member.nodeId) ? "路径可用" : "配置候选";

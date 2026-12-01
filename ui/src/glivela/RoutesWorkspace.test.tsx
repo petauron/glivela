@@ -389,7 +389,7 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(list.textContent).not.toContain("清除节点筛选");
   });
 
-  it("replaces only the bound exit leg and distinguishes staged, ready and drained candidates", () => {
+  it("distinguishes original fixed legs from active group paths and labels relay member status", () => {
     const inv = unifiedInventory();
     const primary = inv.runtimes.find((node) => node.id === "landing-jp")!;
     const v4 = inv.runtimes.find((node) => node.id === "landing-sg")!;
@@ -406,13 +406,16 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(roles(relay).get(poolRoute.id)).toEqual(["中转池成员（已准入）"]);
 
     split.landingGroup.active = true;
-    expect(roles(primary).has(split.id)).toBe(false);
+    split.landingGroup.applied = false;
+    expect(roles(primary).get(split.id)).toEqual(["主固定出口（切换待应用）"]);
+    split.landingGroup.applied = true;
+    expect(roles(primary).get(split.id)).toEqual(["主固定出口（历史配置）"]);
     expect(roles(v4).get(split.id)).toEqual(["IPv4 固定出口"]);
     expect(roles(relay).get(split.id)).toEqual(["主落地组成员（路径可用）"]);
     split.landingGroup.primaryGroupId = undefined;
     split.landingGroup.ipv4GroupId = "group";
     expect(roles(primary).get(split.id)).toEqual(["主固定出口"]);
-    expect(roles(v4).has(split.id)).toBe(false);
+    expect(roles(v4).get(split.id)).toEqual(["IPv4 固定出口（历史配置）"]);
     expect(roles(relay).get(split.id)).toEqual(["IPv4 落地组成员（配置候选）"]);
     inv.relayPools![0].members[0].drained = true;
     expect(roles(relay).get(poolRoute.id)).toEqual(["中转池成员（已排空）"]);
