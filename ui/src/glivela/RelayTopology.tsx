@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { SelectControl } from "@/components/SelectControl";
 import { LatencyCell, type RouteLatency } from "./RouteLatency";
 import { NodeLabel } from "./NodeLabel";
+import { TopologyChainOverview } from "./TopologyChainOverview";
 import {
   buildEndpointNodeMap,
   formatNodeWithFlag,
@@ -30,6 +31,7 @@ import { buildCorridorAddEntryPreset, type RouteCanvasPreset } from "./route-can
 import { poolExitAccounts } from "./corridor-quick-add-model";
 import {
   buildCorridorTopologyLayout,
+  CORRIDOR_LANDING_MEMBER_ROW_HEIGHT,
   estimateSvgTextWidth,
   findPoolAtSvgPoint,
   formatRevisionReceipt,
@@ -911,6 +913,17 @@ export function RelayTopology({
 
   // Visual focus uses pinned click selection first, then hover preview
   const visualFocus = selection ?? hovered;
+  const selectedChain = useMemo(() => {
+    if (selection?.kind !== "landing" || !selection.corridorId) return undefined;
+    const corridor = corridors.find((item) => item.id === selection.corridorId);
+    const exit = corridor?.exits.find((item) => item.landingId === selection.id);
+    if (!corridor || !exit) return undefined;
+    const routeIds = new Set(exit.routeIds);
+    const paths = corridor.paths.filter((path) =>
+      path.arrowEnd ? path.landingIds.includes(exit.landingId) : path.routeIds.some((id) => routeIds.has(id)),
+    );
+    return { corridorId: corridor.id, routeIds, pathIds: new Set(paths.map((path) => path.id)) };
+  }, [corridors, selection]);
 
   const isPathMatched = useCallback(
     (p: CorridorPathEdge): boolean => {
@@ -924,6 +937,7 @@ export function RelayTopology({
             );
           }
           case "landing": {
+            if (selectedChain) return selectedChain.pathIds.has(p.id);
             const partnerEntry = dualEntryByLanding.get(visualFocus.id);
             return (
               p.landingIds.includes(visualFocus.id) ||
@@ -977,7 +991,7 @@ export function RelayTopology({
       if (filter === "direct") return p.kind === "direct";
       return true;
     },
-    [dualEntryByLanding, dualLandingByEntry, filter, hostIndex, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges, visualFocus],
+    [dualEntryByLanding, dualLandingByEntry, filter, hostIndex, selectedChain, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges, visualFocus],
   );
 
   const matchedCorridorSet = useMemo(() => {
@@ -994,7 +1008,9 @@ export function RelayTopology({
           for (const e of p.entryIds) entryMatch.add(e);
         }
         if (p.hubId) hubMatch.add(p.hubId);
-        for (const l of p.landingIds) landingMatch.add(l);
+        if (!selectedChain || p.arrowEnd) {
+          for (const l of p.landingIds) landingMatch.add(l);
+        }
       }
     }
     if (visualFocus?.kind === "entry") {
@@ -1006,7 +1022,7 @@ export function RelayTopology({
       }
     } else if (visualFocus?.kind === "landing") {
       landingMatch.add(visualFocus.id);
-      const partner = dualEntryByLanding.get(visualFocus.id);
+      const partner = selectedChain ? undefined : dualEntryByLanding.get(visualFocus.id);
       if (partner) entryMatch.add(partner);
     } else if (visualFocus?.kind === "pool") {
       hubMatch.add(visualFocus.id);
@@ -1019,15 +1035,15 @@ export function RelayTopology({
       hubMatch.add(visualFocus.poolId);
     }
     return { entryMatch, hubMatch, landingMatch };
-  }, [corridors, dualEntryByLanding, dualLandingByEntry, isPathMatched, visualFocus]);
+  }, [corridors, dualEntryByLanding, dualLandingByEntry, isPathMatched, selectedChain, visualFocus]);
 
   const selectedHostId = useMemo(() => {
-    if (!selection) return null;
+    if (!selection || selectedChain) return null;
     if (selection.kind === "entry" || selection.kind === "landing") return hostIndex.hostIdOf(selection.id);
     if (selection.kind === "legacy-relay") return hostIndex.hostIdOf(normalizeLegacyRelayId(selection.id));
     if (selection.kind === "member") return hostIndex.hostIdOf(selection.nodeId);
     return null;
-  }, [hostIndex, selection]);
+  }, [hostIndex, selectedChain, selection]);
 
   const isFilteringOrFocused = Boolean(visualFocus) || filter !== "all";
 
@@ -1109,13 +1125,14 @@ export function RelayTopology({
       const hostId = hostIndex.hostIdOf(selection.id);
       const group = hostIndex.groupById.get(hostId);
       const rt = hostIndex.runtimesById.get(selection.id) ?? group?.landingRuntime;
-      const partnerEntry = group?.entryRuntime;
-      const directIn = topologyModel.twoHopEdges.filter((e) => e.landingId === selection.id);
+      const partnerEntry = selectedChain ? undefined : group?.entryRuntime;
+      const matchesChain = (routeId: string) => !selectedChain || selectedChain.routeIds.has(routeId);
+      const directIn = topologyModel.twoHopEdges.filter((e) => e.landingId === selection.id && matchesChain(e.route.id));
       const directOut = partnerEntry ? topologyModel.twoHopEdges.filter((e) => e.entryId === partnerEntry.id) : [];
-      const relayIn = topologyModel.legacyEdges.filter((e) => e.landingId === selection.id);
+      const relayIn = topologyModel.legacyEdges.filter((e) => e.landingId === selection.id && matchesChain(e.route.id));
       const relayOut = partnerEntry ? topologyModel.legacyEdges.filter((e) => e.entryId === partnerEntry.id) : [];
-      const relayThrough = topologyModel.legacyEdges.filter((e) => hostIndex.hostIdOf(e.relayNodeId) === hostId);
-      const pooledIn = topologyModel.allFullPaths.filter((p) => p.egressId === selection.id);
+      const relayThrough = selectedChain ? [] : topologyModel.legacyEdges.filter((e) => hostIndex.hostIdOf(e.relayNodeId) === hostId);
+      const pooledIn = topologyModel.allFullPaths.filter((p) => p.egressId === selection.id && matchesChain(p.route.id));
       const pooledOut = partnerEntry ? topologyModel.allFullPaths.filter((p) => p.entryId === partnerEntry.id) : [];
       const directRoutes = dedupeById([...directIn, ...directOut]);
       const relayRoutes = dedupeById([...relayIn, ...relayOut]);
@@ -1132,7 +1149,7 @@ export function RelayTopology({
       ]).size;
       const totalIn = directIn.length + relayIn.length + new Set(pooledIn.map((p) => p.route.id)).size;
       return {
-        heading: `固定出口：${name}`,
+        heading: focusedGroup ? `落地组 · ${name}` : `固定出口：${name}`,
         badge: status.label,
         badgeTone: status.tone as "good" | "warning" | "bad" | "muted",
         summary:
@@ -1247,7 +1264,7 @@ export function RelayTopology({
       };
     }
     return null;
-  }, [allInventoryPools, hostIndex, inventory.availability, inventory.routes, inventory.runtimes, nodeTitle, now, privacy, selection, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges]);
+  }, [allInventoryPools, focusedGroup, hostIndex, inventory.availability, inventory.routes, inventory.runtimes, nodeTitle, now, privacy, selectedChain, selection, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges]);
 
   // Execute Overview -> Topology focus transfer, falling back to topology <h2> if target is missing
   useEffect(() => {
@@ -1267,7 +1284,7 @@ export function RelayTopology({
       return `入口 ${nodeTitle(hovered.id)}：点击可固定查看完整转发路线与状态。`;
     }
     if (hovered?.kind === "landing") {
-      return `固定出口 ${nodeTitle(hovered.id)}：点击可固定查看所有来源入口与状态。`;
+      return `落地 ${nodeTitle(hovered.id)}，点击查看详情。`;
     }
     if (hovered?.kind === "legacy-relay") {
       return `固定中转枢纽 ${nodeTitle(normalizeLegacyRelayId(hovered.id))}：点击可查看同机落地和经此中转的路径。`;
@@ -1639,6 +1656,7 @@ export function RelayTopology({
             </p>
           </div>
         ) : (
+          <div className="gl-corridor-content">
           <div ref={canvasRef} className="gl-topology-canvas gl-corridor-canvas">
             <svg
               ref={svgRef}
@@ -1701,7 +1719,7 @@ export function RelayTopology({
                     : []),
                   ...c.exits.map((ex) => {
                     const compactExitRef = Boolean(ex.isHostRef && !ex.sameHostDirectOut);
-                    const refH = 48;
+                    const refH = 48 + (ex.landingMembers?.length ?? 0) * CORRIDOR_LANDING_MEMBER_ROW_HEIGHT;
                     const refY = Math.round(ex.y + (ex.height - refH) / 2);
                     return (
                       <clipPath key={`clip-${ex.key}`} id={`${svgId}-clip-${ex.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`}>
@@ -2010,7 +2028,8 @@ export function RelayTopology({
                     const directSelected = selection?.kind === "entry" && selection.id === entry.entryId;
                     const sameHostSelected = Boolean(selectedHostId && entry.hostId === selectedHostId);
                     const selected = directSelected || sameHostSelected;
-                    const matched = !isFilteringOrFocused || matchedCorridorSet.entryMatch.has(entry.entryId);
+                    const matchesChain = !selectedChain || selectedChain.corridorId === corridor.id;
+                    const matched = !isFilteringOrFocused || matchesChain && matchedCorridorSet.entryMatch.has(entry.entryId);
                     const clipId = `${svgId}-clip-${entry.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
                     const singleLine = !entry.sublabel;
                     const entryDisplayName = nodeTitle(entry.hostId, entry.name);
@@ -2165,7 +2184,8 @@ export function RelayTopology({
                     const selected = isPool
                       ? selection?.kind === "pool" && selection.id === hub.id
                       : selection?.kind === "legacy-relay" && normalizeLegacyRelayId(selection.id) === hub.id;
-                    const matched = !isFilteringOrFocused || matchedCorridorSet.hubMatch.has(hub.id);
+                    const matchesChain = !selectedChain || selectedChain.corridorId === corridor.id;
+                    const matched = !isFilteringOrFocused || matchesChain && matchedCorridorSet.hubMatch.has(hub.id);
                     const clipId = `${svgId}-clip-hub-${hub.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
                     const selPayload: Exclude<TopologySelection, null> = isPool
                       ? { kind: "pool", id: hub.id }
@@ -2455,16 +2475,20 @@ export function RelayTopology({
                     );
                   })() : null}
 
-                  {/* Right Fixed Exit Cards (primary card or compact same-node reference) */}
+                  {/* Right Landing Cards (primary card or compact same-node reference) */}
                   {corridor.exits.map((ex: CorridorExitCard) => {
-                    const directSelected = selection?.kind === "landing" && selection.id === ex.landingId;
+                    const matchesChain = !selectedChain || selectedChain.corridorId === corridor.id;
+                    const directSelected = matchesChain && selection?.kind === "landing" && selection.id === ex.landingId;
                     const sameHostSelected = Boolean(
-                      !ex.sameHostDirectOut && selectedHostId && ex.hostId === selectedHostId,
+                      matchesChain && !ex.sameHostDirectOut && selectedHostId && ex.hostId === selectedHostId,
                     );
                     const selected = directSelected || sameHostSelected;
-                    const matched = !isFilteringOrFocused || matchedCorridorSet.landingMatch.has(ex.landingId);
+                    const matched = !isFilteringOrFocused || matchesChain && matchedCorridorSet.landingMatch.has(ex.landingId);
                     const clipId = `${svgId}-clip-${ex.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
-                    const badgeW = Math.min(132, Math.max(66, Math.ceil(estimateSvgTextWidth(ex.badgeText, 10.5) + 18)));
+                    const badgeText = ex.landingMembers === undefined
+                      ? ex.badgeText
+                      : `${ex.badgeText} · ${ex.landingMembers.length} 台`;
+                    const badgeW = Math.min(132, Math.max(66, Math.ceil(estimateSvgTextWidth(badgeText, 10.5) + 18)));
                     const secW = ex.secondaryBadge
                       ? Math.min(144, Math.max(58, Math.ceil(estimateSvgTextWidth(ex.secondaryBadge, 10.5) + 18)))
                       : 0;
@@ -2479,11 +2503,21 @@ export function RelayTopology({
                     const exitHandleY = ex.y + 8;
                     const exitDisplayName = nodeTitle(ex.hostId, ex.name);
                     const cy = ex.y + ex.height / 2;
-                    const refH = 48;
+                    const memberRows = ex.landingMembers?.map((member, index) => ({
+                      nodeId: member.nodeId,
+                      name: nodeTitle(member.nodeId),
+                      status: `${index === 0 ? "主用" : "备用"} · ${member.ready ? "就绪" : "未就绪"}`,
+                      tone: member.ready ? "good" : "muted",
+                    }));
+                    const membersHeight = (memberRows?.length ?? 0) * CORRIDOR_LANDING_MEMBER_ROW_HEIGHT;
+                    const baseHeight = ex.height - membersHeight;
+                    const refH = 48 + membersHeight;
                     const refY = Math.round(cy - refH / 2);
+                    const membersTop = compactExitRef ? refY + 48 : ex.y + baseHeight;
+                    const membersDescriptionId = `${clipId}-members`;
                     const refTagText = "同节点";
                     const refTagW = Math.min(116, Math.max(48, Math.ceil(estimateSvgTextWidth(refTagText, 10) + 16)));
-                    const refSubText = `${ex.badgeText}${ex.secondaryBadge ? ` · ${ex.secondaryBadge}` : ""}`;
+                    const refSubText = `${badgeText}${ex.secondaryBadge ? ` · ${ex.secondaryBadge}` : ""}`;
                     return (
                       <g
                         key={ex.key}
@@ -2501,7 +2535,8 @@ export function RelayTopology({
                         role="button"
                         tabIndex={0}
                         aria-pressed={directSelected}
-                        aria-label={`固定出口 ${ex.name}${isRef ? "（同节点引用）" : ""} · ${ex.badgeText}`}
+                        aria-label={`${exitDisplayName}${isRef ? "（同节点引用）" : ""} · ${badgeText}`}
+                        aria-describedby={memberRows?.length ? membersDescriptionId : undefined}
                         onMouseEnter={() => setHovered({ kind: "landing", id: ex.landingId })}
                         onMouseLeave={() => setHovered((prev) => (prev?.kind === "landing" && prev.id === ex.landingId ? null : prev))}
                         onClick={(ev) => {
@@ -2510,7 +2545,10 @@ export function RelayTopology({
                         }}
                         onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection({ kind: "landing", id: ex.landingId }))}
                       >
-                        <title>{ex.sameHostDirectOut ? `${exitDisplayName}（${ex.badgeText} · 同节点引用）` : isRef ? `${exitDisplayName}（同节点引用 · ${refSubText}）` : exitDisplayName}</title>
+                        <title>{ex.sameHostDirectOut ? `${exitDisplayName}（${badgeText} · 同节点引用）` : isRef ? `${exitDisplayName}（同节点引用 · ${refSubText}）` : exitDisplayName}</title>
+                        {memberRows?.length ? (
+                          <desc id={membersDescriptionId}>{memberRows.map((member) => `${member.name} ${member.status}`).join("，")}</desc>
+                        ) : null}
                         {compactExitRef ? (
                           <>
                             <rect
@@ -2575,7 +2613,7 @@ export function RelayTopology({
                             />
                             <rect x={ex.x + 12} y={ex.y + 11} width={badgeW} height={20} rx={10} className="gl-corridor-exit-badge" data-tone={ex.tone} />
                             <text x={ex.x + 12 + badgeW / 2} y={ex.y + 25} textAnchor="middle" className="gl-corridor-exit-badge-text" data-tone={ex.tone}>
-                              {ex.badgeText}
+                              {badgeText}
                             </text>
                             {ex.secondaryBadge ? (
                               <>
@@ -2632,7 +2670,7 @@ export function RelayTopology({
                             <text x={ex.x + 12} y={ex.y + 69} className="gl-corridor-node-sub">
                               {truncateSvgText(ex.subtitle, ex.width - 24, 11)}
                             </text>
-                            {ex.height >= 96 ? (
+                            {baseHeight >= 96 ? (
                               <text x={ex.x + 12} y={ex.y + 87} className="gl-corridor-exit-meta" data-tone={ex.ready ? "good" : "muted"}>
                                 {truncateSvgText(ex.metaText, ex.width - 24, 11)}
                               </text>
@@ -2669,6 +2707,21 @@ export function RelayTopology({
                             ) : null}
                           </>
                         )}
+                        {memberRows?.map((member, index) => {
+                          const y = membersTop + index * CORRIDOR_LANDING_MEMBER_ROW_HEIGHT;
+                          return (
+                            <g key={member.nodeId} className="gl-corridor-landing-member">
+                              <title>{`${member.name} · ${member.status}`}</title>
+                              <rect x={ex.x + 12} y={y} width={ex.width - 24} height={20} rx={5} className="gl-corridor-member-box" />
+                              <text x={ex.x + 20} y={y + 14} className="gl-corridor-member-name">
+                                {truncateSvgText(member.name, ex.width - 124, 11.5)}
+                              </text>
+                              <text x={ex.x + ex.width - 20} y={y + 14} textAnchor="end" className="gl-corridor-member-status" data-tone={member.tone}>
+                                {member.status}
+                              </text>
+                            </g>
+                          );
+                        })}
                       </g>
                     );
                   })}
@@ -2708,6 +2761,8 @@ export function RelayTopology({
                 );
               })() : null}
             </svg>
+          </div>
+          <TopologyChainOverview corridors={corridors} selection={selection} onSelect={toggleSelection} />
           </div>
         )}
 
@@ -2838,14 +2893,17 @@ export function RelayTopology({
 
           <p className="gl-context-copy">{focusContent.summary}</p>
           {focusedGroup ? (
-            <ol className="gl-landing-group-members" aria-label="落地组成员顺序">
-              {focusedGroup.members.map((member, index) => (
-                <li key={member.nodeId}>
-                  <NodeLabel name={nodeName(member.nodeId)} regionCode={nodeRegion(member.nodeId)} />
-                  <span className="gl-secondary">{index === 0 ? "主用" : "备用"} · {focusedGroup.availableMemberIds.includes(member.nodeId) ? "节点就绪" : "节点未就绪"}</span>
-                </li>
-              ))}
-            </ol>
+            <div className="gl-corridor-focus-list">
+              <h4>落地机 · {focusedGroup.members.length} 台 · {focusedGroup.availableMemberIds.length} 台就绪</h4>
+              <ol className="gl-landing-group-members" aria-label="落地组成员顺序">
+                {focusedGroup.members.map((member, index) => (
+                  <li key={member.nodeId}>
+                    <NodeLabel name={nodeName(member.nodeId)} regionCode={nodeRegion(member.nodeId)} />
+                    <span className="gl-secondary">{index === 0 ? "主用" : "备用"} · {focusedGroup.availableMemberIds.includes(member.nodeId) ? "节点就绪" : "节点未就绪"}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
           ) : null}
 
           {focusContent.directRoutes.length > 0 ? (

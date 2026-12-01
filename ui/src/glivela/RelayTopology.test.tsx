@@ -280,6 +280,139 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     expect(div.querySelector('.gl-corridor-dock-chip[data-node-id="syn-e19"]')).toBeNull();
   });
 
+  it("shows landing members inline and focuses just the chain selected in the overview", async () => {
+    const now = Date.parse("2026-11-29T00:00:00Z");
+    const inv = buildSyntheticCorridorInventory();
+    const [originalRoute] = inv.routes;
+    const [pool] = inv.relayPools!;
+    const group = {
+      id: "syn-landing-group",
+      name: "合成落地组",
+      revision: "1",
+      members: ["syn-l-tw", "syn-l-jp"].map((nodeId) => ({ nodeId, certificateId: "a".repeat(64) })),
+      availableMemberIds: ["syn-l-tw"],
+    };
+    const landingGroup: Route["landingGroup"] = {
+      revision: "1",
+      active: true,
+      applied: true,
+      primaryGroupId: group.id,
+      primaryReadyIds: ["syn-l-tw"],
+      ipv4ReadyIds: [],
+    };
+    const threeHop: Route = {
+      ...originalRoute,
+      id: "syn-route-via-pool",
+      egressId: "syn-l-jp",
+      landingGroup,
+      relayPoolId: pool.id,
+      activeRelays: 1,
+      activeRelayIds: ["syn-l-hk"],
+    };
+    const otherGroup = {
+      ...group,
+      id: "syn-other-landing-group",
+      name: "合成另一落地组",
+      members: [{ nodeId: "syn-l-sb1", certificateId: "a".repeat(64) }],
+      availableMemberIds: ["syn-l-sb1"],
+    };
+    const otherThreeHop: Route = {
+      ...threeHop,
+      id: "syn-route-to-other-group",
+      egressId: "syn-l-sb1",
+      landingGroup: { ...landingGroup, primaryGroupId: otherGroup.id, primaryReadyIds: ["syn-l-sb1"] },
+    };
+    inv.landingGroups = [group, otherGroup];
+    inv.relayPools = [{ ...pool, name: "合成中转池", routeIds: [threeHop.id, otherThreeHop.id] }];
+    const direct = { ...originalRoute, egressId: "syn-l-la", landingGroup };
+    const split = { ...direct, id: "syn-route-with-ipv4-split", entryId: "syn-e2", ipv4EgressId: "syn-l-sv" };
+    inv.routes = [direct, split, threeHop, otherThreeHop];
+    inv.observatoryPaths = [{
+      entryId: threeHop.entryId,
+      grantId: threeHop.id,
+      poolId: group.id,
+      relayNodeId: "syn-l-hk",
+      egressId: "syn-l-tw",
+      outboundTag: "synthetic-path",
+      alive: true,
+      delayMs: 25,
+      sampledAt: new Date(now).toISOString(),
+    }];
+    const routeTraffic = new Map<string, RouteLiveTraffic>([
+      [direct.id, { state: "active", uploadBytesPerSec: 1024, downloadBytesPerSec: 0, sampledAt: new Date(now).toISOString(), windowMs: 15_000 }],
+      [split.id, { state: "active", uploadBytesPerSec: 4096, downloadBytesPerSec: 0, sampledAt: new Date(now).toISOString(), windowMs: 15_000 }],
+      [threeHop.id, { state: "active", uploadBytesPerSec: 2048, downloadBytesPerSec: 0, sampledAt: new Date(now).toISOString(), windowMs: 15_000 }],
+    ]);
+
+    await act(async () => {
+      root.render(
+        <RelayTopology
+          inventory={inv}
+          names={new Map(inv.nodes.map((node) => [node.id, node.name]))}
+          latencies={new Map()}
+          now={now}
+          latencyFailed={false}
+          routeTraffic={routeTraffic}
+          active
+        />,
+      );
+    });
+
+    const cards = [...div.querySelectorAll(`[data-node-kind="landing"][data-node-id="${group.id}"]`)];
+    expect(cards.map((card) => card.closest(".gl-corridor-band")?.getAttribute("data-corridor-kind")).sort()).toEqual([
+      "direct",
+      "pool",
+    ]);
+    for (const card of cards) {
+      expect([...card.querySelectorAll("text")].map((text) => text.textContent).join(" ")).toContain("落地 · 2 台");
+      expect(card.getAttribute("aria-label")).toContain("落地 · 2 台");
+      const inlineMembers = [...card.querySelectorAll(".gl-corridor-landing-member")];
+      expect(inlineMembers).toHaveLength(2);
+      expect(inlineMembers[0].textContent).toContain("合成台北出口");
+      expect(inlineMembers[0].querySelector(".gl-corridor-member-status")?.textContent).toBe("主用 · 就绪");
+      expect(inlineMembers[1].textContent).toContain("合成东京出口");
+      expect(inlineMembers[1].querySelector(".gl-corridor-member-status")?.textContent).toBe("备用 · 未就绪");
+    }
+    expect(div.textContent).toContain("转发至 2 个落地目标");
+    expect(div.textContent).not.toContain("池化固定出口");
+
+    const pooledLanding = cards.find((card) => card.closest('[data-corridor-kind="pool"]'))!;
+    const neighboringLanding = div.querySelector(`[data-corridor-kind="pool"] [data-node-kind="landing"][data-node-id="${otherGroup.id}"]`)!;
+    const [first, second] = [pooledLanding, neighboringLanding].map((card) => {
+      const rect = card.querySelector("rect")!;
+      const top = Number(rect.getAttribute("y"));
+      return { top, bottom: top + Number(rect.getAttribute("height")) };
+    }).sort((a, b) => a.top - b.top);
+    expect(first.bottom).toBeLessThan(second.top);
+    await act(async () => pooledLanding.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+
+    const details = div.querySelector('[aria-label="所选节点与路径详情"]');
+    expect(details?.querySelector("h3")?.textContent).toBe("落地组 · 合成落地组");
+    expect(details?.textContent).toContain("落地机 · 2 台 · 1 台就绪");
+    const members = details?.querySelectorAll('[aria-label="落地组成员顺序"] li');
+    expect(members).toHaveLength(2);
+    expect(members?.[0].textContent).toContain("合成台北出口");
+    expect(members?.[0].textContent).toContain("节点就绪");
+    expect(members?.[1].textContent).toContain("合成东京出口");
+    expect(members?.[1].textContent).toContain("节点未就绪");
+
+    const overview = div.querySelector('aside[aria-label="链路一览"]')!;
+    const overviewButtons = [...overview.querySelectorAll("button")];
+    expect(overviewButtons).toHaveLength(4);
+    const directBranch = overviewButtons.find((button) => button.textContent?.includes("双跳直达 → 合成落地组"))!;
+    expect(directBranch.textContent).toContain("↑ 1.0 KB/s");
+    expect(directBranch.textContent).toContain("1 条分流按整线计量");
+    const pooledBranch = overviewButtons.find((button) => button.textContent?.includes("合成中转池 → 合成落地组"))!;
+    expect(pooledBranch.textContent).toContain("探测 25ms");
+    expect(pooledBranch.textContent).toContain("↑ 2.0 KB/s");
+    await act(async () => pooledBranch.click());
+    expect(pooledBranch.getAttribute("aria-pressed")).toBe("true");
+    expect(neighboringLanding.getAttribute("data-dimmed")).toBe("true");
+    expect(div.querySelector(`[data-path-id="corridor-direct-out-${group.id}"]`)?.getAttribute("data-dimmed")).toBe("true");
+    expect(div.querySelector(`[data-path-id="corridor-pool-out-${pool.id}-${otherGroup.id}"]`)?.getAttribute("data-dimmed")).toBe("true");
+    expect(div.querySelector(`[data-path-id="corridor-pool-out-${pool.id}-${group.id}"]`)?.getAttribute("data-highlighted")).toBe("true");
+  });
+
   it("renders one primary card and one compact interactive same-node reference when the same physical host acts as both entry and exit across corridors", async () => {
     const now = Date.parse("2026-11-29T00:00:00Z");
     const inv: Inventory = {
