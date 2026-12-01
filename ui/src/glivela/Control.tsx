@@ -28,7 +28,7 @@ import { CorridorQuickAdd } from "./CorridorQuickAdd";
 import { canUseCorridorQuickAdd } from "./corridor-quick-add-model";
 import type { RouteCanvasPreset } from "./route-canvas-model";
 import { RelayPoolWorkspace, type RouteWorkspaceView } from "./RelayPoolWorkspace";
-import { findTwoHopLatency, indexTwoHopLatencies, relayHostAddressesByNode, summarizePooledRoute, type RelayAddressAgent } from "./relay-pool-model";
+import { degradedLandingGroups, findTwoHopLatency, indexTwoHopLatencies, relayHostAddressesByNode, summarizePooledRoute, type RelayAddressAgent } from "./relay-pool-model";
 import { AvailabilityEditor, CreateAccount, CreateRoute } from "./ControlForms";
 import { IPQuality, useIPQuality } from "./IPQuality";
 import {
@@ -395,7 +395,7 @@ export function GlivelaControl({
       if (mountedRef.current && feedbackEpoch.current === actionEpoch) {
         if (refreshErrMsg) {
           setNotice(baseNotice);
-          setRefreshWarning(`配置已由控制端确认保存，但列表状态暂未更新（${refreshErrMsg}）。请点击「刷新状态」同步，不会重复写入。`);
+          setRefreshWarning(refreshErrMsg);
         } else {
           setNotice(baseNotice);
           setRefreshWarning("");
@@ -595,9 +595,7 @@ export function GlivelaControl({
     const next: RecentRouteDelivery = { ...delivery, seq };
     setRecentDelivery(next);
     if (delivery.refreshPending && delivery.refreshError) {
-      setRefreshWarning(
-        `配置已由控制端确认保存，但列表状态暂未更新（${delivery.refreshError}）。请点击「刷新状态」同步，不会重复写入。`,
-      );
+      setRefreshWarning(delivery.refreshError);
     }
     return next;
   }, []);
@@ -716,13 +714,13 @@ export function GlivelaControl({
       (rt) => !isSuspensionActive(inventory.availability?.nodes[rt.id], latency.now) && !rt.runtimeReady,
     ).length;
     const sampleIndex = indexTwoHopLatencies(latency.values);
-    const landingGroups = new Map((inventory.landingGroups ?? []).map((group) => [group.id, group.name]));
+    const landingGroups = new Map((inventory.landingGroups ?? []).map((group) => [group.id, group]));
     for (const route of inventory.routes) {
       if (!route.enabled) continue;
       const stage = evaluateLiveRouteStage(inventory, route, latency.now);
       const groupId = route.landingGroup?.active ? route.landingGroup.primaryGroupId : undefined;
       const egressLabel = groupId
-        ? privacy.landingGroupName(groupId, landingGroups.get(groupId))
+        ? privacy.landingGroupName(groupId, landingGroups.get(groupId)?.name)
         : formatNodeWithFlag(names.get(route.egressId) ?? route.egressId, regions.get(route.egressId));
       const entryLabel = formatNodeWithFlag(names.get(route.entryId) ?? route.entryId, regions.get(route.entryId));
       const labelForLanding = (landingId?: string) => landingId && landingId === route.ipv4EgressId
@@ -731,6 +729,18 @@ export function GlivelaControl({
       if (stage.kind === "blocked" || stage.kind === "waiting") {
         attentionRoutes.push({
           route, label: labelForLanding(stage.landingId), landingId: stage.landingId, reason: stage.label, tone: stage.tone,
+        });
+        continue;
+      }
+      const degraded = stage.kind === "verified" ? degradedLandingGroups(route, landingGroups) : [];
+      if (degraded.length) {
+        const destinations = degraded.map((group) => privacy.landingGroupName(group.id, group.name));
+        attentionRoutes.push({
+          route,
+          label: `${entryLabel} → ${destinations.join("、")}`,
+          landingId: degraded.length === 1 ? degraded[0].id : undefined,
+          reason: "主用落地暂无可用路径，备用可用",
+          tone: "warning",
         });
         continue;
       }
@@ -929,7 +939,13 @@ export function GlivelaControl({
       ) : null}
       {refreshWarning ? (
         <div className="gl-message gl-refresh-warning" role="status">
-          <span>{privacy.sanitizeMessage(refreshWarning)}</span>
+          <div>
+            <span>已保存，列表未更新。</span>
+            <details className="gl-context-details">
+              <summary>刷新失败详情</summary>
+              <p>{privacy.sanitizeMessage(refreshWarning)}</p>
+            </details>
+          </div>
           <Button type="button" variant="outline" disabled={busy || refreshing} onClick={() => void manualRefresh()}>
             <RefreshCw />
             刷新状态
@@ -1234,8 +1250,8 @@ export function GlivelaControl({
               ) : (
                 <p className="gl-context-copy">
                   {inventory.routes.length === 0
-                    ? "当前尚未配置转发线路；若入口直连异常，请前往「节点」页检查入口运行回执与网络优化。"
-                    : "当前未检测到明确的阻断或连续不可达线路；可前往「线路列表」选择具体线路查看探活记录、测试路径 MTU 或发起测速。"}
+                    ? "还没有转发线路。入口直连异常可先查看节点状态。"
+                    : "暂无线路需要关注。"}
                 </p>
               )}
               <div className="gl-overview-actions mt-3">
@@ -1249,7 +1265,7 @@ export function GlivelaControl({
                   variant={routeAttention.size > 0 ? "outline" : "default"}
                   onClick={() => openRouteList("all")}
                 >
-                  前往线路列表（探活 / 测速 / MTU）
+                  查看线路
                 </Button>
                 <Button type="button" variant="outline" onClick={() => navigateTo("nodes")}>
                   查看节点状态与网络优化

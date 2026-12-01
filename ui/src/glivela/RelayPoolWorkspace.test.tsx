@@ -2466,7 +2466,7 @@ it("renders dedicated configured relay pools section for all states, keeps pools
     expect(mixedCard.textContent).toContain("查看原因");
     await act(async () => (mixedCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
     expect(mixedCard.textContent).toContain("1 条线路没有可用中转（已阻断，不会改走直连）");
-    expect(mixedCard.textContent).toContain("1 条线路测速异常");
+    expect(mixedCard.textContent).toContain("1 条线路探活失败");
     expect(mixedCard.textContent).toContain("1 条已绑定线路处于停用状态");
     expect(mixedCard.textContent).toContain("候选：中转一");
     const nextSteps = mixedCard.querySelectorAll(".gl-overview-next-step, .gl-overview-next-step-box");
@@ -2475,23 +2475,23 @@ it("renders dedicated configured relay pools section for all states, keeps pools
     expect(mixedCard.textContent).not.toContain("全部阻断");
     expect(mixedCard.textContent).not.toContain("全部失败");
 
-    // 2. Probe-only failure pool says "测速异常", NOT business unavailable, with probe-specific next step
+    // 2. Probe-only failure pool says "探活失败", NOT business unavailable, with probe-specific next step
     const probeCard = poolsSec.querySelector('[data-pool-id="pool-probe-fail-only"]') as HTMLElement;
     expect(probeCard.getAttribute("data-pool-status")).toBe("active");
-    expect(probeCard.textContent).toContain("测速异常");
+    expect(probeCard.textContent).toContain("探活失败");
     expect(probeCard.textContent).not.toContain("暂无可用中转");
     await act(async () => (probeCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
-    expect(probeCard.textContent).toContain("先核对测速异常的线路");
+    expect(probeCard.textContent).toContain("查看探活失败的线路");
 
     // 3. All-disabled pool says "已绑定，线路已停用", NOT running/normal
     const disabledCard = poolsSec.querySelector('[data-pool-id="pool-all-disabled"]') as HTMLElement;
     expect(disabledCard.textContent).toContain("已绑定，线路已停用");
-    expect(disabledCard.textContent).not.toContain("测速正常");
+    expect(disabledCard.textContent).not.toContain("探活通过");
 
-    // 4. Stale pool says "已接入 · 测速已过期" and adds NO redundant action hint (normal/non-fault)
+    // 4. Stale pool says "已接入 · 探活结果已过期" and adds NO redundant action hint (normal/non-fault)
     const staleCard = poolsSec.querySelector('[data-pool-id="pool-stale-only"]') as HTMLElement;
     expect(staleCard.getAttribute("data-pool-status")).toBe("active");
-    expect(staleCard.textContent).toContain("已接入 · 测速已过期");
+    expect(staleCard.textContent).toContain("已接入 · 探活结果已过期");
     await act(async () => (staleCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
     expect(staleCard.querySelector(".gl-overview-next-step, .gl-overview-next-step-box")).toBeNull();
 

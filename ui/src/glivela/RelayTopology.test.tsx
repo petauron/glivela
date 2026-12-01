@@ -360,6 +360,16 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
       alive: false,
       delayMs: 0,
       sampledAt: new Date(now).toISOString(),
+    }, {
+      entryId: direct.entryId,
+      grantId: direct.id,
+      poolId: group.id,
+      relayNodeId: "",
+      egressId: "syn-l-tw",
+      outboundTag: "synthetic-direct-path",
+      alive: true,
+      delayMs: 41,
+      sampledAt: new Date(now).toISOString(),
     }];
     const routeTraffic = new Map<string, RouteLiveTraffic>([
       [direct.id, { state: "active", uploadBytesPerSec: 1024, downloadBytesPerSec: 0, sampledAt: new Date(now).toISOString(), windowMs: 15_000 }],
@@ -367,6 +377,7 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
       [threeHop.id, { state: "active", uploadBytesPerSec: 2048, downloadBytesPerSec: 0, sampledAt: new Date(now).toISOString(), windowMs: 15_000 }],
     ]);
 
+    const openRouteDetail = vi.fn();
     const renderTopology = (inventory: Inventory) => root.render(
       <RelayTopology
         inventory={inventory}
@@ -375,6 +386,8 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
         now={now}
         latencyFailed={false}
         routeTraffic={routeTraffic}
+        routeAttention={new Map([[otherThreeHop.id, { reason: "合成探活失败" }]])}
+        onOpenRouteDetail={openRouteDetail}
         active
       />,
     );
@@ -419,10 +432,11 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     expect(members?.[1].textContent).toContain("节点未就绪");
 
     const overview = div.querySelector('aside[aria-label="链路一览"]')!;
-    const overviewButtons = [...overview.querySelectorAll("button")];
+    const overviewButtons = [...overview.querySelectorAll<HTMLButtonElement>(".gl-corridor-overview-row")];
     expect(overviewButtons).toHaveLength(4);
     const directBranch = overviewButtons.find((button) => button.textContent?.includes("双跳直达 → 合成落地组"))!;
     expect(directBranch.textContent).toContain("↑ 1.0 KB/s");
+    expect(directBranch.textContent).toContain("端到端 41ms");
     expect(directBranch.textContent).toContain("1 条分流按整线计量");
     const pooledBranch = overviewButtons.find((button) => button.textContent?.includes("合成中转池 → 合成落地组"))!;
     expect(pooledBranch.textContent).toContain("探测 25ms");
@@ -435,6 +449,9 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     expect(div.querySelector(`[data-path-id="corridor-direct-out-${group.id}"]`)?.getAttribute("data-dimmed")).toBe("true");
     expect(div.querySelector(`[data-path-id="corridor-pool-out-${pool.id}-${otherGroup.id}"]`)?.getAttribute("data-dimmed")).toBe("true");
     expect(div.querySelector(`[data-path-id="corridor-pool-out-${pool.id}-${group.id}"]`)?.getAttribute("data-highlighted")).toBe("true");
+    const openSelectedRoute = overview.querySelector<HTMLButtonElement>('[aria-label="相关线路"] button')!;
+    await act(async () => openSelectedRoute.click());
+    expect(openRouteDetail).toHaveBeenCalledWith(threeHop, group.id);
 
     await act(async () => pooledLanding.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     expect(pooledBranch.getAttribute("aria-pressed")).toBe("false");
@@ -448,6 +465,18 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     }));
     expect(div.querySelector('[aria-label="所选节点与路径详情"]')).toBeNull();
     expect(div.querySelector(`[data-path-id="corridor-direct-out-${group.id}"]`)?.getAttribute("data-dimmed")).toBeNull();
+
+    const twoHopFilter = [...div.querySelectorAll("button")].find((button) => button.textContent?.trim().startsWith("双跳代理（"))!;
+    await act(async () => twoHopFilter.click());
+    expect(overview.textContent).not.toContain("合成中转池 →");
+    const onlyAttention = overview.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => onlyAttention.click());
+    expect(onlyAttention.checked).toBe(true);
+    expect(overview.textContent).toContain("没有需关注的链路。");
+    const pooledFilter = [...div.querySelectorAll("button")].find((button) => button.textContent?.trim().startsWith("三跳代理（"))!;
+    await act(async () => pooledFilter.click());
+    expect(overview.textContent).toContain("合成中转池 → 合成另一落地组");
+    expect(overview.textContent).not.toContain("双跳直达");
   });
 
   it("renders one primary card and one compact interactive same-node reference when the same physical host acts as both entry and exit across corridors", async () => {

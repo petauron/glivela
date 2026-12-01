@@ -13,6 +13,7 @@ import type {
   EntryObservatoryPathView,
   EntryRelayConfig,
   Inventory,
+  LandingGroup,
   ObservatoryConfig,
   RelayPoolMember,
   RelayPoolMemberView,
@@ -213,6 +214,7 @@ export type TopologyTwoHopEdge = {
   checkedAt?: string;
   latency?: RouteLatency;
   latencyProbeKey?: string;
+  groupProbeDelays?: number[];
   corridorY: number;
   corridorLeftX: number;
   corridorRightX: number;
@@ -1049,14 +1051,54 @@ export function evaluateObservatorySample(
   };
 }
 
+export function landingGroupPathSamples(
+  paths: readonly EntryObservatoryPathView[] | undefined,
+  route: Route,
+  group: LandingGroup,
+): EntryObservatoryPathView[] {
+  const binding = route.landingGroup;
+  if (!binding?.applied || (binding.primaryGroupId !== group.id && binding.ipv4GroupId !== group.id) || !paths?.length) return [];
+  const members = new Set(group.members.map((member) => member.nodeId));
+  return paths.filter((path) =>
+    path.entryId === route.entryId &&
+    path.grantId === route.id &&
+    path.poolId === group.id &&
+    members.has(path.egressId) &&
+    Boolean(path.relayNodeId) === Boolean(route.relayPoolId),
+  );
+}
+
+export function degradedLandingGroups(
+  route: Route,
+  groups: ReadonlyMap<string, LandingGroup>,
+): LandingGroup[] {
+  const binding = route.landingGroup;
+  if (!binding?.active || !binding.applied) return [];
+  const degraded: LandingGroup[] = [];
+  for (const [groupId, readyIds] of [
+    [binding.primaryGroupId, binding.primaryReadyIds],
+    [binding.ipv4GroupId, binding.ipv4ReadyIds],
+  ] as const) {
+    const group = groupId ? groups.get(groupId) : undefined;
+    const primary = group?.members[0];
+    if (group && primary && !readyIds.includes(primary.nodeId) &&
+        group.members.some((member) => readyIds.includes(member.nodeId))) {
+      degraded.push(group);
+    }
+  }
+  return degraded;
+}
+
 export function findRouteObservatorySample(
   paths: EntryObservatoryPathView[] | undefined,
   route: Route,
   relayNodeId: string,
+  group?: LandingGroup,
 ): EntryObservatoryPathView | undefined {
   if (!paths?.length || !route.relayPoolId) return undefined;
   if (route.landingGroup?.active && route.landingGroup.primaryGroupId) {
-    const samples = paths.filter((path) => path.grantId === route.id && path.poolId === route.landingGroup?.primaryGroupId && path.relayNodeId === relayNodeId);
+    const samples = group ? landingGroupPathSamples(paths, route, group)
+      .filter((path) => path.relayNodeId === relayNodeId) : [];
     return samples.find((path) => path.alive) ?? samples[0];
   }
   const exact = paths.find(
@@ -1086,6 +1128,12 @@ export function summarizePooledRoute(
   latencyIndex?: TwoHopLatencyIndex,
 ): PooledRouteSummary {
   const pool = (inventory.relayPools ?? []).find((item) => item.id === route.relayPoolId);
+  const group = route.landingGroup?.active
+    ? inventory.landingGroups?.find((item) => item.id === route.landingGroup?.primaryGroupId)
+    : undefined;
+  const samples = group
+    ? inventory.observatoryPaths?.filter((path) => !isSuspensionActive(inventory.availability?.nodes[path.egressId], now))
+    : inventory.observatoryPaths;
   const runtimesById = new Map(inventory.runtimes.map((rt) => [rt.id, rt]));
   const entryRt = runtimesById.get(route.entryId);
   const landingRt = runtimesById.get(route.egressId);
@@ -1095,7 +1143,7 @@ export function summarizePooledRoute(
   if (pool) {
     pool.members.forEach((member, index) => {
       const relayRt = runtimesById.get(member.nodeId);
-      const sample = findRouteObservatorySample(inventory.observatoryPaths, route, member.nodeId);
+      const sample = findRouteObservatorySample(samples, route, member.nodeId, group);
       const telemetry = evaluateObservatorySample(sample, route.entryId, inventory.entryRelayConfigs, now);
       const nodeSuspended = member.nodeSuspended || isSuspensionActive(inventory.availability?.nodes[member.nodeId], now);
       const admitted =
@@ -1232,6 +1280,16 @@ export function buildTopologyModel(params: {
   const runtimesById = new Map(inventory.runtimes.map((rt) => [rt.id, rt]));
   const poolsAll = inventory.relayPools ?? [];
   const routesRaw = inventory.routes.filter((r) => !entryFilter || r.entryId === entryFilter);
+  const landingGroups = new Map((inventory.landingGroups ?? []).map((group) => [group.id, group]));
+  const pathsByRoute = new Map<string, EntryObservatoryPathView[]>();
+  if (landingGroups.size) {
+    for (const path of inventory.observatoryPaths ?? []) {
+      if (!path.grantId || !landingGroups.has(path.poolId)) continue;
+      const bucket = pathsByRoute.get(path.grantId);
+      if (bucket) bucket.push(path);
+      else pathsByRoute.set(path.grantId, [path]);
+    }
+  }
 
   const latencyIndex = indexTwoHopLatencies(latencies);
   const summaryByRouteId = new Map<string, PooledRouteSummary>();
@@ -1607,6 +1665,16 @@ export function buildTopologyModel(params: {
       route.state === "temporarily-suspended" ||
       isSuspensionActive(inventory.availability?.nodes[route.entryId], now) ||
       isSuspensionActive(inventory.availability?.nodes[landingNode.id], now);
+    const binding = route.landingGroup;
+    const group = binding?.active ? landingGroups.get(landingNode.id) : undefined;
+    const groupReadyIds = isIpv4Split ? binding?.ipv4ReadyIds : binding?.primaryReadyIds;
+    const groupProbeDelays = group && route.enabled && route.state === "verified" && entryNode.runtime?.runtimeReady && !suspended
+      ? landingGroupPathSamples(pathsByRoute.get(route.id), route, group)
+        .filter((path) => path.alive && groupReadyIds?.includes(path.egressId) &&
+          !isSuspensionActive(inventory.availability?.nodes[path.egressId], now) &&
+          Number.isFinite(path.delayMs) && path.delayMs >= 0 && now - Date.parse(path.sampledAt) <= 60_000)
+        .map((path) => path.delayMs)
+      : undefined;
     twoHopEdges.push({
       id: `twohop:${route.id}:${landingNode.id}`,
       route,
@@ -1621,6 +1689,7 @@ export function buildTopologyModel(params: {
       latencyMs: lat?.latencyMs,
       checkedAt: lat?.checkedAt,
       latency: lat,
+      groupProbeDelays,
       latencyProbeKey: lat ? latencyKey(lat.entryId, lat.landingId, lat.port, lat.source, lat.address) : undefined,
       corridorY,
       corridorLeftX: edgeCorridorLeftX,
@@ -3134,6 +3203,8 @@ function formatCorridorMsRange(values: readonly number[]): string {
 }
 
 function formatCorridorLatencyRange(edges: readonly TopologyTwoHopEdge[]): string {
+  const groupDelays = edges.flatMap((edge) => edge.groupProbeDelays ?? []);
+  if (groupDelays.length) return `端到端 ${formatCorridorMsRange(groupDelays)}`;
   const vals = edges
     .map((e) => e.latencyMs)
     .filter((v): v is number => v !== undefined && Number.isFinite(v));

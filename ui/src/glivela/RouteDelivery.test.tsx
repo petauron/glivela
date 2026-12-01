@@ -723,7 +723,7 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
     await flushMicrotasks();
     expect(routeWrites).toBe(2);
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-    expect(container.textContent).toContain("配置已由控制端确认保存，但列表状态暂未更新");
+    expect(container.textContent).toContain("已保存，列表未更新。");
     expect(container.querySelector(".gl-delivery-banner")).not.toBeNull();
     expect(container.querySelector(".gl-delivery-missing-bar")).not.toBeNull();
 
@@ -1293,7 +1293,7 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
 
     const inspector = container3.querySelector<HTMLElement>('aside[aria-label="线路详情"]')!;
     expect(inspector?.dataset.routeId).toBe("route-existing-1");
-    expect(inspector.textContent).toContain("当前已知原因");
+    expect(inspector.textContent).toContain("排查线索");
     expect(inspector.textContent).toContain("最近 3 次 TCP 探活均不可达");
     expect(inspector.textContent).toContain("仅影响账户「研发账户」订阅中入口「入口 A」");
     expect(inspector.textContent).toContain("仅停用账户「研发账户」的这条转发线路");
