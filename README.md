@@ -114,7 +114,7 @@ An exit is also called a landing node in the panel.
 
 ### Retired client-side chains
 
-Client-side chains (`POST /v1/admin/client-chains`, `dialer-proxy` / `chain=` subscription output, and the UI chain mode) have been retired. Subscriptions publish only direct native entries and server-forwarded routes (including server-owned two-hop, three-hop, and provider-LAN transports under `ServerTransports`). Historical ledger tombstones remain read-only compatible on controller load.
+Client-side chains (`POST /v1/admin/client-chains`, `dialer-proxy` / `chain=` subscription output, and the UI chain mode) have been retired. Subscriptions publish direct native entries, server-owned two-hop routes, and three-hop relay pool routes. Dedicated two-hop transports can still use provider-LAN links. Historical records remain readable in the encrypted ledger.
 
 ## Managed ingress DNS resources
 

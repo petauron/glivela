@@ -18,98 +18,31 @@ func (s *Store) boundServerTransport(entry Node, target Node, peer glivela.Route
 	if s.business == nil {
 		return glivela.ServerTransport{}, false
 	}
-	return boundServerTransportIn(s.nodes, s.business.material, entry, target, peer)
-}
-
-func isPendingLegacyThreeHop(m glivela.ImportMaterial, transportID string) bool {
-	if transportID == "" {
-		return false
-	}
-	for _, pr := range m.PooledRoutes {
-		if !m.DeletedRoutes[pr.GrantID] && pr.PendingLegacyCutover && pr.LegacyTransportID == transportID {
-			return true
-		}
-	}
-	return false
-}
-
-// isRetainedLegacyThreeHop reports whether a migrated legacy single-relay
-// ServerTransport must remain projected on relay/landing until either its
-// explicit cutover is triggered OR every cut-over entry referencing it has
-// reported a fresh applied receipt for its new RelayPool configuration.
-func isRetainedLegacyThreeHop(nodes map[string]Node, m glivela.ImportMaterial, transportID string, now time.Time) bool {
-	if transportID == "" {
-		return false
-	}
-	if isPendingLegacyThreeHop(m, transportID) {
-		return true
-	}
-	for _, pr := range m.PooledRoutes {
-		if m.DeletedRoutes[pr.GrantID] || !pr.RetiringLegacyTransport || pr.LegacyTransportID != transportID {
-			continue
-		}
-		entryApplied := false
-		for _, n := range nodes {
-			if n.ID != pr.EntryID || n.Desired.Entry == nil {
-				continue
-			}
-			hasLegacyPeer := slices.ContainsFunc(n.Desired.Entry.Peers, func(p glivela.RoutePeer) bool {
-				return p.Relay != nil && p.Transport.ClientListenerID == transportID
-			})
-			hasPooledGrant := slices.ContainsFunc(n.Desired.Entry.Grants, func(g glivela.RouteGrant) bool {
-				return g.ID == pr.GrantID && g.RelayPoolID == pr.RelayPoolID && g.ClientChainID == ""
-			})
-			if !hasLegacyPeer && hasPooledGrant && runtimeFresh(n, now) {
-				entryApplied = true
-			}
-			break
-		}
-		if !entryApplied {
-			return true
-		}
-	}
-	return false
+	return boundServerTransportIn(s.business.material, entry, target, peer)
 }
 
 // Runtime authorization consults only server-owned resources. Client
 // publication records and shared client-credential maps have no authority here.
-// Three-hop forwarding is served through RelayPools in v2; legacy single-relay
-// transports remain readable only while awaiting explicit cutover or entry receipt.
-func serverTransportIdentity(nodes map[string]Node, m glivela.ImportMaterial, r glivela.ServerTransport, entry, target Node, peer glivela.RoutePeer) (glivela.ServerTransport, bool) {
+func serverTransportIdentity(r glivela.ServerTransport, entry, target Node, peer glivela.RoutePeer) (glivela.ServerTransport, bool) {
 	if r.Validate() != nil || r.EntryID != entry.ID || r.EgressID != target.ID || r.EntryCertificateID != entry.CertificateID || r.LandingCertificateID != target.CertificateID || !reflect.DeepEqual(r.Peer, peer) || entry.Desired.Entry == nil || target.Desired.Landing == nil || peer.Address != target.Desired.Landing.Address {
 		return glivela.ServerTransport{}, false
 	}
 	if r.Peer.Relay != nil || r.RelayListener != nil {
-		if m.ServerTransportVersion == glivela.CurrentServerTransportVersion && !isRetainedLegacyThreeHop(nodes, m, r.ID, time.Now().UTC()) {
-			return glivela.ServerTransport{}, false
-		}
-		if r.Peer.Relay == nil || r.RelayListener == nil {
-			return glivela.ServerTransport{}, false
-		}
-		relay, ok := nodes[r.Peer.Relay.CertificateID]
-		if !ok || relay.ID != r.Peer.Relay.NodeID || relay.Desired.Landing == nil {
-			return glivela.ServerTransport{}, false
-		}
+		return glivela.ServerTransport{}, false
 	}
 	return r, true
 }
 
-func boundServerTransportIn(nodes map[string]Node, m glivela.ImportMaterial, entry, target Node, peer glivela.RoutePeer) (glivela.ServerTransport, bool) {
+func boundServerTransportIn(m glivela.ImportMaterial, entry, target Node, peer glivela.RoutePeer) (glivela.ServerTransport, bool) {
 	r, found := m.ServerTransports[peer.Transport.ClientListenerID]
 	if !found {
 		return glivela.ServerTransport{}, false
 	}
-	if _, ok := serverTransportIdentity(nodes, m, r, entry, target, peer); !ok || entry.Desired.EntryNetwork == nil {
+	if _, ok := serverTransportIdentity(r, entry, target, peer); !ok || entry.Desired.EntryNetwork == nil {
 		return glivela.ServerTransport{}, false
 	}
 	if !slices.ContainsFunc(entry.Desired.EntryNetwork.Peers, func(p EntryPeer) bool { return p.PeerKey() == peer.PeerKey() && p.ExpectedExit == r.ExpectedExit }) {
 		return glivela.ServerTransport{}, false
-	}
-	if r.Peer.Relay != nil {
-		relay := nodes[r.Peer.Relay.CertificateID]
-		if relay.Desired.Landing == nil || !slices.Contains(relay.Desired.Landing.ClientListeners, *r.RelayListener) {
-			return glivela.ServerTransport{}, false
-		}
 	}
 	if strings.Contains(r.Peer.Transport.Key, ":") {
 		serverKey, userKey, ok := strings.Cut(r.Peer.Transport.Key, ":")
@@ -145,20 +78,19 @@ func (s *Store) configuredServerTransport(entry, target Node, peer glivela.Route
 	if s.business == nil {
 		return glivela.ServerTransport{}, false
 	}
-	return configuredServerTransportIn(s.nodes, s.business.material, entry, target, peer)
+	return configuredServerTransportIn(s.business.material, entry, target, peer)
 }
 
-func configuredServerTransportIn(nodes map[string]Node, material glivela.ImportMaterial, entry, target Node, peer glivela.RoutePeer) (glivela.ServerTransport, bool) {
+func configuredServerTransportIn(material glivela.ImportMaterial, entry, target Node, peer glivela.RoutePeer) (glivela.ServerTransport, bool) {
 	r, ok := material.ServerTransports[peer.Transport.ClientListenerID]
 	if !ok || entry.Desired.EntryNetwork == nil || !slices.ContainsFunc(entry.Desired.EntryNetwork.Peers, func(p EntryPeer) bool { return p.PeerKey() == peer.PeerKey() && p.ExpectedExit == r.ExpectedExit }) {
 		return glivela.ServerTransport{}, false
 	}
-	return serverTransportIdentity(nodes, material, r, entry, target, peer)
+	return serverTransportIdentity(r, entry, target, peer)
 }
 
 // Validate ownership before projection can interpret a missing/mismatched peer
-// as permission to withdraw sockets. Two-hop ServerTransports and any pending
-// legacy three-hop cutover bindings are checked here.
+// as permission to withdraw sockets from a dedicated two-hop transport.
 func validateServerTransportBindings(nodes map[string]Node, material glivela.ImportMaterial) error {
 	if material.ServerTransportVersion == 0 {
 		return nil
@@ -176,12 +108,8 @@ func validateServerTransportBindings(nodes map[string]Node, material glivela.Imp
 			if entryRetired(material, peer.EgressID) {
 				continue
 			}
-			if peer.Relay != nil && !isPendingLegacyThreeHop(material, peer.Transport.ClientListenerID) {
-				// Retired single-relay peers after explicit cutover are cleared by projectRelayPools.
-				continue
-			}
 			if peer.Transport.ClientListenerID != "" {
-				if _, ok := configuredServerTransportIn(nodes, material, entry, byID[peer.EgressID], peer); !ok {
+				if _, ok := configuredServerTransportIn(material, entry, byID[peer.EgressID], peer); !ok {
 					return bad
 				}
 			}
@@ -189,13 +117,13 @@ func validateServerTransportBindings(nodes map[string]Node, material glivela.Imp
 	}
 	for _, r := range material.ServerTransports {
 		entry, target := byID[r.EntryID], byID[r.EgressID]
-		if _, ok := serverTransportIdentity(nodes, material, r, entry, target, r.Peer); !ok {
+		if _, ok := serverTransportIdentity(r, entry, target, r.Peer); !ok {
 			return bad
 		}
 		present := false
 		for _, peer := range entry.Desired.Entry.Peers {
 			if peer.PeerKey() == r.Peer.PeerKey() {
-				if _, ok := configuredServerTransportIn(nodes, material, entry, target, peer); !ok || !reflect.DeepEqual(peer, r.Peer) {
+				if _, ok := configuredServerTransportIn(material, entry, target, peer); !ok || !reflect.DeepEqual(peer, r.Peer) {
 					return bad
 				}
 				present = true
@@ -207,7 +135,7 @@ func validateServerTransportBindings(nodes map[string]Node, material glivela.Imp
 		for _, account := range material.Plan.Accounts {
 			for _, g := range account.Grants {
 				if !material.DeletedRoutes[g.ID] && !material.LandingGroupBindings[g.ID].Replaces(g, r.EgressID) &&
-					g.RelayPoolID == "" && g.AccountID == r.AccountID && g.EntryID == r.EntryID && g.EgressID == r.EgressID && g.ClientChainID == r.Peer.ClientChainID && g.Enabled {
+					g.RelayPoolID == "" && g.AccountID == r.AccountID && g.EntryID == r.EntryID && g.EgressID == r.EgressID && g.ClientChainID == "" && g.Enabled {
 					return bad
 				}
 			}
@@ -221,7 +149,7 @@ func serverOwnsListener(m glivela.ImportMaterial, id string) bool {
 	return ok
 }
 
-func appendServerListeners(nodes map[string]Node, m glivela.ImportMaterial, wanted map[string][]landing.ClientListener, r glivela.ServerTransport, now time.Time, cutovers map[string]SocketCutover) error {
+func appendServerListeners(nodes map[string]Node, wanted map[string][]landing.ClientListener, r glivela.ServerTransport, cutovers map[string]SocketCutover) error {
 	bad := errors.New("control: owned server listener identity differs")
 	targetFound, entryFound := false, false
 	var targetNode Node
@@ -237,27 +165,10 @@ func appendServerListeners(nodes map[string]Node, m glivela.ImportMaterial, want
 		return bad
 	}
 	if r.Peer.Relay != nil || r.RelayListener != nil {
-		if m.ServerTransportVersion == glivela.CurrentServerTransportVersion && !isRetainedLegacyThreeHop(nodes, m, r.ID, now) {
-			return bad
-		}
-		if r.Peer.Relay == nil || r.RelayListener == nil {
-			return bad
-		}
-		relay, ok := nodes[r.Peer.Relay.CertificateID]
-		if !ok || relay.ID != r.Peer.Relay.NodeID || relay.Desired.Landing == nil {
-			return bad
-		}
-		relayAddr := relay.Desired.Landing.Transport.PublicAddress
-		if r.RelayListener.Transport == "ipv6-ss2022" || r.RelayListener.Interface != "" {
-			relayAddr = r.RelayListener.Address
-		}
-		if r.RelayListener.Port != glivela.RelayPoolPort || !cutoverOwnsSocket(cutovers, relay.ID, relayAddr) {
-			wanted[relay.ID] = append(wanted[relay.ID], *r.RelayListener)
-		}
+		return bad
 	}
 	if strings.Contains(r.Peer.Transport.Key, ":") {
-		// Cut-over landing EIH sockets are rendered via Plan.EIHListeners, while
-		// any legacy RelayListener above remains projected until retired.
+		// Cut-over landing EIH sockets use Plan.EIHListeners.
 		return nil
 	}
 	targetAddr := targetNode.Desired.Landing.Transport.PublicAddress
@@ -299,15 +210,7 @@ func orderedTransportListeners(current, candidates []landing.ClientListener) ([]
 	return out, nil
 }
 
-func serverTransportUsed(nodes map[string]Node, m glivela.ImportMaterial, r glivela.ServerTransport, grants map[string]glivela.RouteGrant, now time.Time) bool {
-	if r.Peer.Relay != nil && isRetainedLegacyThreeHop(nodes, m, r.ID, now) {
-		for _, g := range grants {
-			if !m.DeletedRoutes[g.ID] && g.AccountID == r.AccountID && g.EntryID == r.EntryID && g.EgressID == r.EgressID && g.Enabled && g.Route.Enabled && (g.RelayPoolID == "" && g.ClientChainID == r.Peer.ClientChainID || g.RelayPoolID != "" && m.PooledRoutes[g.ID].LegacyTransportID == r.ID) {
-				return true
-			}
-		}
-		return false
-	}
+func serverTransportUsed(nodes map[string]Node, m glivela.ImportMaterial, r glivela.ServerTransport, grants map[string]glivela.RouteGrant) bool {
 	for _, node := range nodes {
 		if node.ID != r.EntryID || node.Desired.Entry == nil {
 			continue
@@ -318,7 +221,7 @@ func serverTransportUsed(nodes map[string]Node, m glivela.ImportMaterial, r gliv
 		for _, current := range node.Desired.Entry.Grants {
 			g, ok := grants[current.ID]
 			if ok && !m.DeletedRoutes[g.ID] && !m.LandingGroupBindings[g.ID].Retires(g, r.EgressID) &&
-				g.RelayPoolID == "" && g.AccountID == r.AccountID && g.EntryID == r.EntryID && g.EgressID == r.EgressID && g.ClientChainID == r.Peer.ClientChainID && g.Enabled && g.Route.Enabled {
+				g.RelayPoolID == "" && g.AccountID == r.AccountID && g.EntryID == r.EntryID && g.EgressID == r.EgressID && g.ClientChainID == "" && g.Enabled && g.Route.Enabled {
 				return true
 			}
 		}
@@ -336,14 +239,14 @@ func projectServerLandings(nodes map[string]Node, m glivela.ImportMaterial, now 
 	}
 	wanted := map[string][]landing.ClientListener{}
 	for _, resource := range m.ServerTransports {
-		if !serverTransportUsed(nodes, m, resource, serverGrants, now) {
+		if !serverTransportUsed(nodes, m, resource, serverGrants) {
 			continue
 		}
-		if err := appendServerListeners(nodes, m, wanted, resource, now, cutovers); err != nil {
+		if err := appendServerListeners(nodes, wanted, resource, cutovers); err != nil {
 			return false, err
 		}
 	}
-	udpListeners, udpSources, err := routeUDPLandings(nodes, m, serverGrants, now, cutovers)
+	udpListeners, udpSources, err := routeUDPLandings(nodes, m, serverGrants, cutovers)
 	if err != nil {
 		return false, err
 	}
@@ -430,7 +333,7 @@ func retireFixedLandingSources(plan *landing.Plan, target Node, nodes map[string
 
 // Datagrams reuse existing SS2022 TCP ownership. This grants neither a new
 // source nor a public UDP socket, and never changes transport keys or ports.
-func routeUDPLandings(nodes map[string]Node, m glivela.ImportMaterial, grants map[string]glivela.RouteGrant, now time.Time, cutovers map[string]SocketCutover) (map[string][]string, map[string][]string, error) {
+func routeUDPLandings(nodes map[string]Node, m glivela.ImportMaterial, grants map[string]glivela.RouteGrant, cutovers map[string]SocketCutover) (map[string][]string, map[string][]string, error) {
 	listeners, sources := map[string][]string{}, map[string][]string{}
 	byID := map[string]Node{}
 	for _, n := range nodes {
@@ -441,22 +344,6 @@ func routeUDPLandings(nodes map[string]Node, m glivela.ImportMaterial, grants ma
 			continue
 		}
 		if g.RelayPoolID != "" {
-			// Retain live UDP permission on a single-user legacy three-hop
-			// listener while the cut-over entry has not yet confirmed receipt.
-			if pr, ok := m.PooledRoutes[g.ID]; ok && pr.RetiringLegacyTransport && isRetainedLegacyThreeHop(nodes, m, pr.LegacyTransportID, now) {
-				if r, hasR := m.ServerTransports[pr.LegacyTransportID]; hasR && !strings.Contains(r.Peer.Transport.Key, ":") {
-					target := byID[r.EgressID]
-					if target.Desired.Landing != nil {
-						targetAddr := target.Desired.Landing.Transport.PublicAddress
-						if r.Listener.Transport == "ipv6-ss2022" || r.Listener.Interface != "" {
-							targetAddr = r.Listener.Address
-						}
-						if !(r.Listener.Port == glivela.RelayPoolPort && cutoverOwnsSocket(cutovers, r.EgressID, targetAddr)) {
-							listeners[r.EgressID] = append(listeners[r.EgressID], r.Listener.ID)
-						}
-					}
-				}
-			}
 			continue
 		}
 		entry := byID[g.EntryID]
@@ -482,15 +369,13 @@ func routeUDPLandings(nodes map[string]Node, m glivela.ImportMaterial, grants ma
 				return nil, nil, errors.New("control: UDP-over-TCP requires an enrolled SS2022 landing")
 			}
 			if strings.Contains(p.Transport.Key, ":") {
-				continue // Cut-over two-hop or legacy-landing EIH UDP policy is owned by TwoHopEIHBindings.
+				continue // TwoHopEIHBindings own EIH UDP policy for the cut-over two-hop route.
 			}
-			// Check the final landing socket (p.Transport), NOT p.DialTransport()
-			// which points to the relay hop on legacy three-hop peers.
 			if p.Transport.ListenerPort() == glivela.RelayPoolPort && cutoverOwnsSocket(cutovers, target.ID, p.Transport.Endpoint(p.Address)) {
 				continue // Active Option A cutover owns this socket's EIH listener and UDP grant.
 			}
 			if p.Transport.ClientListenerID != "" {
-				r, ok := configuredServerTransportIn(nodes, m, entry, target, p)
+				r, ok := configuredServerTransportIn(m, entry, target, p)
 				if !ok || r.AccountID != g.AccountID {
 					return nil, nil, errors.New("control: UDP listener ownership differs")
 				}

@@ -182,16 +182,16 @@ export function evaluateLiveRouteStage(
   }
   const activeGroup = route.landingGroup?.active ? route.landingGroup : undefined;
   const paused = (id?: string) => Boolean(id && isSuspensionActive(inventory.availability?.nodes[id], now));
-  const entryOrRelayPaused = paused(route.entryId) || paused(route.relayId);
+  const entryPaused = paused(route.entryId);
   const primaryPaused = !activeGroup?.primaryGroupId && paused(route.egressId);
   const ipv4Paused = !activeGroup?.ipv4GroupId && paused(route.ipv4EgressId);
-  if (route.state === "temporarily-suspended" || entryOrRelayPaused || primaryPaused || ipv4Paused) {
+  if (route.state === "temporarily-suspended" || entryPaused || primaryPaused || ipv4Paused) {
     return {
       kind: "blocked",
       label: "相关节点临时暂停",
       tone: "warning",
       detail: "入口、中转或落地处于临时暂停状态。请核对节点的停用与恢复状态。",
-      landingId: ipv4Paused && !primaryPaused && !entryOrRelayPaused ? route.ipv4EgressId : undefined,
+      landingId: ipv4Paused && !primaryPaused && !entryPaused ? route.ipv4EgressId : undefined,
     };
   }
   const entryReady = inventory.runtimes.some((node) => node.id === route.entryId && node.runtimeReady);
@@ -257,8 +257,7 @@ export function evaluateLiveRouteStage(
   }
 
   const egressReady = inventory.runtimes.some((node) => node.id === route.egressId && node.runtimeReady);
-  const relayReady = !route.relayId || inventory.runtimes.some((node) => node.id === route.relayId && node.runtimeReady);
-  if (!entryReady || !egressReady || !relayReady || route.state !== "verified") {
+  if (!entryReady || !egressReady || route.state !== "verified") {
     return {
       kind: "waiting",
       label: "还在等待节点同步 / 待核验",

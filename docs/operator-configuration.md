@@ -79,7 +79,7 @@ Retain the configured table and this file while recovery resources still exist.
 
 ## Retired client-side chains
 
-Client-side chains (`POST /v1/admin/client-chains`, shared client landings, and `dialer-proxy` Mihomo subscriptions) have been retired. Existing server-owned transports (`ServerTransports`) independently project their two-hop, three-hop, and private-LAN listeners without reading client-chain records. Historical tombstones in encrypted ledgers and `subscription-names.json` remain read-only compatible on reload.
+Client-side chains (`POST /v1/admin/client-chains`, shared client landings, and `dialer-proxy` Mihomo subscriptions) have been retired. Dedicated server-owned two-hop transports (`ServerTransports`) support private-LAN listeners. Three-hop forwarding uses relay pools. Historical names and retired chain records remain readable for existing checkpoints.
 
 ## IPv6-only entry DNS
 

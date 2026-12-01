@@ -121,32 +121,27 @@ type RouteTrafficSample struct {
 }
 
 type BusinessRoute struct {
-	LandingGroup            *LandingGroupBindingView `json:"landingGroup,omitempty"`
-	UDP                     bool                     `json:"udp"`
-	ClientChainID           string                   `json:"clientChainId,omitempty"`
-	RelayPoolID             string                   `json:"relayPoolId,omitempty"`
-	PendingRelayPoolID      string                   `json:"pendingRelayPoolId,omitempty"`
-	PendingLegacyCutover    bool                     `json:"pendingLegacyCutover,omitempty"`
-	RetiringLegacyTransport bool                     `json:"retiringLegacyTransport,omitempty"`
-	RelayID                 string                   `json:"relayId,omitempty"`
-	ActiveRelays            int                      `json:"activeRelays,omitempty"`
-	ActiveRelayIDs          []string                 `json:"activeRelayIds,omitempty"`
-	LandingAddress          string                   `json:"landingAddress,omitempty"`
-	ExpectedExit            string                   `json:"expectedExit,omitempty"`
-	EgressIP                string                   `json:"egressIp,omitempty"`
-	IngressFamily           string                   `json:"ingressFamily,omitempty"`
-	Name                    string                   `json:"name,omitempty"`
-	Port                    int                      `json:"port"`
-	IPv4Port                int                      `json:"ipv4Port,omitempty"`
-	ID                      string                   `json:"id"`
-	AccountID               string                   `json:"accountId"`
-	EntryID                 string                   `json:"entryId"`
-	EgressID                string                   `json:"egressId"`
-	IPv4EgressID            string                   `json:"ipv4EgressId,omitempty"`
-	Enabled                 bool                     `json:"enabled"`
-	HideNative              bool                     `json:"hideNative"`
-	State                   string                   `json:"state"`
-	TrafficSample           *RouteTrafficSample      `json:"trafficSample,omitempty"`
+	LandingGroup   *LandingGroupBindingView `json:"landingGroup,omitempty"`
+	UDP            bool                     `json:"udp"`
+	RelayPoolID    string                   `json:"relayPoolId,omitempty"`
+	ActiveRelays   int                      `json:"activeRelays,omitempty"`
+	ActiveRelayIDs []string                 `json:"activeRelayIds,omitempty"`
+	LandingAddress string                   `json:"landingAddress,omitempty"`
+	ExpectedExit   string                   `json:"expectedExit,omitempty"`
+	EgressIP       string                   `json:"egressIp,omitempty"`
+	IngressFamily  string                   `json:"ingressFamily,omitempty"`
+	Name           string                   `json:"name,omitempty"`
+	Port           int                      `json:"port"`
+	IPv4Port       int                      `json:"ipv4Port,omitempty"`
+	ID             string                   `json:"id"`
+	AccountID      string                   `json:"accountId"`
+	EntryID        string                   `json:"entryId"`
+	EgressID       string                   `json:"egressId"`
+	IPv4EgressID   string                   `json:"ipv4EgressId,omitempty"`
+	Enabled        bool                     `json:"enabled"`
+	HideNative     bool                     `json:"hideNative"`
+	State          string                   `json:"state"`
+	TrafficSample  *RouteTrafficSample      `json:"trafficSample,omitempty"`
 }
 
 type BusinessRuntime struct {
@@ -234,25 +229,17 @@ func (s *Store) LoadBusiness(keyPath string) error {
 	if err != nil {
 		return err
 	}
-	// Resolve the old ownership model before any runtime authorization or
-	// publication.
-	if material.Ownership != nil {
-		now := time.Now().UTC()
-		migrated, changed, migrationErr := migrateServerTransports(s.nodes, material)
-		if migrationErr != nil {
-			return migrationErr
+	if owned {
+		if err := validateSupportedForwarding(material, s.nodes); err != nil {
+			return err
 		}
-		if changed {
-			if _, _, projectionErr := projectBusinessEntriesWithOptions(s.nodes, migrated, now, func(id string) bool { return s.suspended(id, now) }, s.socketCutovers); projectionErr != nil {
-				return errors.New("control: server ownership migration would change a runtime")
+		// Schema 0/1 checkpoints with no legacy forwarding need only the
+		// version marker. Validate the resulting projection before saving it.
+		if material.ServerTransportVersion != glivela.CurrentServerTransportVersion {
+			material.ServerTransportVersion = glivela.CurrentServerTransportVersion
+			if err := material.Validate(); err != nil {
+				return errRetiredForwarding
 			}
-			s.business = &businessState{snapshotID: snapshot, material: material, keyPath: keyPath, fileSHA256: fileSHA, keySHA256: sha256.Sum256(key), sourceSHA256: sha256.Sum256(material.RetainedSource)}
-			if err := s.saveOwnedBusinessLocked(migrated); err != nil {
-				s.business = nil
-				return err
-			}
-			material, fileSHA = s.business.material, s.business.fileSHA256
-			s.business = nil
 		}
 	}
 	if material.Ownership != nil {
@@ -263,14 +250,6 @@ func (s *Store) LoadBusiness(keyPath string) error {
 			return err
 		}
 		material, fileSHA = s.business.material, s.business.fileSHA256
-		if retireCompletedLegacyThreeHops(&material, s.nodes, now) {
-			gcUnreferencedRelayPoolCredentials(&material, s.nodes, s.socketCutovers)
-			if err := s.saveOwnedBusinessLocked(material); err != nil {
-				s.business = nil
-				return err
-			}
-			material, fileSHA = s.business.material, s.business.fileSHA256
-		}
 		s.business = nil
 		projected, changed, err := projectBusinessEntriesWithOptions(s.nodes, material, now, func(id string) bool { return s.suspended(id, now) }, s.socketCutovers)
 		if err != nil {
@@ -387,13 +366,10 @@ func (s *Store) Business() BusinessInventory {
 	m := s.business.material
 	for _, r := range m.ServerTransports {
 		viewResource := ServerTransportView{ID: r.ID, Name: r.Name, AccountID: r.AccountID, EntryID: r.EntryID, EgressID: r.EgressID, Port: r.Listener.Port, RouteIDs: []string{}}
-		if r.Peer.Relay != nil {
-			viewResource.RelayID = r.Peer.Relay.NodeID
-		}
 		for _, a := range m.Plan.Accounts {
 			for _, g := range a.Grants {
 				if !m.DeletedRoutes[g.ID] && !m.LandingGroupBindings[g.ID].Retires(g, r.EgressID) &&
-					g.RelayPoolID == "" && g.EntryID == r.EntryID && g.EgressID == r.EgressID && g.AccountID == r.AccountID && g.ClientChainID == r.Peer.ClientChainID {
+					g.RelayPoolID == "" && g.EntryID == r.EntryID && g.EgressID == r.EgressID && g.AccountID == r.AccountID && g.ClientChainID == "" {
 					viewResource.RouteIDs = append(viewResource.RouteIDs, g.ID)
 				}
 			}
@@ -533,7 +509,6 @@ func (s *Store) Business() BusinessInventory {
 				state = "temporarily-suspended"
 			}
 			port, ipv4Port, activeRelays := 0, 0, 0
-			var relayID string
 			var activeRelayIDs []string
 			var trafficSample *RouteTrafficSample
 			if verifiedTrafficByEntry != nil && grant.Enabled && state != "disabled" && state != "policy-disabled" && state != "temporarily-suspended" {
@@ -585,56 +560,42 @@ func (s *Store) Business() BusinessInventory {
 				for _, peer := range entry.Desired.Entry.Peers {
 					if peer.PeerKey() == grant.PeerKey() && !binding.Replaces(grant, grant.EgressID) {
 						port = peer.Port
-						if peer.Relay != nil {
-							relayID = peer.Relay.NodeID
-						}
 					}
 					if peer.EgressID == grant.IPv4EgressID && !binding.Replaces(grant, grant.IPv4EgressID) {
 						ipv4Port = peer.Port
 					}
 				}
 			}
-			var pendingRelayPoolID, landingAddress, expectedExit, egressIP, ingressFamily, routeName string
-			var pendingLegacyCutover, retiringLegacyTransport bool
+			var landingAddress, expectedExit, egressIP, ingressFamily, routeName string
 			if pr, hasPR := m.PooledRoutes[grant.ID]; hasPR {
 				landingAddress = pr.LandingAddress
 				expectedExit = pr.ExpectedExit
 				egressIP = pr.EgressIP
 				ingressFamily = pr.IngressFamily
 				routeName = pr.Name
-				pendingLegacyCutover = pr.PendingLegacyCutover
-				retiringLegacyTransport = pr.RetiringLegacyTransport
-				if pr.PendingLegacyCutover {
-					pendingRelayPoolID = pr.RelayPoolID
-				}
 			}
 			view.Routes = append(view.Routes, BusinessRoute{
-				LandingGroup:            landingGroup,
-				UDP:                     grant.UDP,
-				ClientChainID:           grant.ClientChainID,
-				RelayPoolID:             grant.RelayPoolID,
-				PendingRelayPoolID:      pendingRelayPoolID,
-				PendingLegacyCutover:    pendingLegacyCutover,
-				RetiringLegacyTransport: retiringLegacyTransport,
-				RelayID:                 relayID,
-				ActiveRelays:            activeRelays,
-				ActiveRelayIDs:          activeRelayIDs,
-				LandingAddress:          landingAddress,
-				ExpectedExit:            expectedExit,
-				EgressIP:                egressIP,
-				IngressFamily:           ingressFamily,
-				Name:                    routeName,
-				Port:                    port,
-				IPv4Port:                ipv4Port,
-				ID:                      grant.ID,
-				AccountID:               grant.AccountID,
-				EntryID:                 grant.EntryID,
-				EgressID:                grant.EgressID,
-				IPv4EgressID:            grant.IPv4EgressID,
-				Enabled:                 grant.Enabled,
-				HideNative:              grant.HideNative,
-				State:                   state,
-				TrafficSample:           trafficSample,
+				LandingGroup:   landingGroup,
+				UDP:            grant.UDP,
+				RelayPoolID:    grant.RelayPoolID,
+				ActiveRelays:   activeRelays,
+				ActiveRelayIDs: activeRelayIDs,
+				LandingAddress: landingAddress,
+				ExpectedExit:   expectedExit,
+				EgressIP:       egressIP,
+				IngressFamily:  ingressFamily,
+				Name:           routeName,
+				Port:           port,
+				IPv4Port:       ipv4Port,
+				ID:             grant.ID,
+				AccountID:      grant.AccountID,
+				EntryID:        grant.EntryID,
+				EgressID:       grant.EgressID,
+				IPv4EgressID:   grant.IPv4EgressID,
+				Enabled:        grant.Enabled,
+				HideNative:     grant.HideNative,
+				State:          state,
+				TrafficSample:  trafficSample,
 			})
 		}
 	}

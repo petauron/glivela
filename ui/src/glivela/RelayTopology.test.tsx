@@ -47,21 +47,6 @@ function buildSyntheticCorridorInventory(): Inventory {
       hideNative: false,
       state: "verified",
     });
-    for (const lid of ["syn-l-sg", "syn-l-tw", "syn-l-jp"]) {
-      routes.push({
-        id: `rt-${seq++}`,
-        accountId: "acct-1",
-        entryId: eid,
-        relayId: "syn-l-hk",
-        egressId: lid,
-        pendingRelayPoolId: "pool-planned-unbound",
-        pendingLegacyCutover: true,
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      });
-    }
   }
   routes.push({
     id: `rt-${seq++}`,
@@ -189,7 +174,7 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders 29 physical hosts across split fixed-relay and direct corridors with single right trunk arrows, observable pending cutover, asymmetric same-host focus, and deduplicated idle hosts", async () => {
+  it("renders 29 physical hosts across direct corridors with single trunk arrows and deduplicated idle hosts", async () => {
     const now = Date.parse("2026-11-29T00:00:00Z");
     const inv = buildSyntheticCorridorInventory();
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
@@ -209,9 +194,8 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
 
     // Accurate physical-host KPI counts, simplified direct wording, and observable pending cutover without active unbound pool corridor
     expect(div.textContent).toContain("29 台主机");
-    expect(div.textContent).toContain("22 台已连线 · 7 台未连线");
+    expect(div.textContent).toContain("19 台已连线 · 10 台未连线");
     expect(div.textContent).toContain("16 条双跳代理");
-    expect(div.textContent).toContain("18 条固定中转");
     expect(div.textContent).toContain("0 条三跳代理");
     expect(div.textContent).not.toContain("个角色");
     expect(div.textContent).not.toContain("双角色");
@@ -220,16 +204,13 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     expect(div.textContent).not.toContain("不经三跳中转");
     expect(div.textContent).not.toContain("模拟流量");
     expect(div.textContent).not.toContain("待迁移");
-    expect(div.textContent).toContain("18 条待切换");
-    expect(div.textContent).toContain("0 条接入");
     expect(div.querySelector('[data-pool-id="pool-planned-unbound"]')).toBeNull();
     // Zero drag handles when no active bound pools exist on canvas
     expect(div.querySelectorAll("[data-drag-handle]")).toHaveLength(0);
 
-    // 4 independent corridors: 1 fixed-relay + 3 direct (including separate same-host HK direct-out corridor)
+    // One independent corridor per direct exit
     const bands = [...div.querySelectorAll(".gl-corridor-band")];
     expect(bands.map((b) => b.getAttribute("data-corridor-kind"))).toEqual([
-      "fixed-relay",
       "direct",
       "direct",
       "direct",
@@ -243,41 +224,9 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
       expect(arrows[0].getAttribute("data-path-segment")).toBe("trunk");
     }
 
-    // Direct-out landing on HK is a same-node reference in its own direct corridor:
-    // selecting it highlights ONLY the direct-out corridor, NOT fixed-relay transit paths!
-    const selfDirectCard = div.querySelector(
-      '[data-node-kind="landing"][data-node-id="syn-l-hk"][data-same-host-direct="true"]',
-    ) as SVGGElement;
-    expect(selfDirectCard).not.toBeNull();
-    expect(selfDirectCard.getAttribute("data-host-id")).toBe("syn-l-hk");
-    expect(selfDirectCard.getAttribute("data-host-ref")).toBe("true");
-    expect(selfDirectCard.textContent).toContain("合成香港中转枢纽");
-    await act(async () => selfDirectCard.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    expect(
-      div.querySelector('[data-path-id="corridor-direct-out-syn-l-hk"]')?.getAttribute("data-dimmed"),
-    ).toBeNull();
-    expect(
-      div.querySelector('[data-path-id="corridor-relay-out-syn-l-hk-syn-l-jp"]')?.getAttribute("data-dimmed"),
-    ).toBe("true");
-
-    // Selecting middle fixed-relay hub highlights BOTH fixed-relay transit AND same-host direct-out corridor
-    const relayHub = div.querySelector('[data-node-kind="legacy-relay"][data-node-id="syn-l-hk"]') as SVGGElement;
-    await act(async () => relayHub.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    expect(
-      div.querySelector('[data-path-id="corridor-direct-out-syn-l-hk"]')?.getAttribute("data-dimmed"),
-    ).toBeNull();
-    expect(
-      div.querySelector('[data-path-id="corridor-relay-out-syn-l-hk-syn-l-jp"]')?.getAttribute("data-dimmed"),
-    ).toBeNull();
-    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定中转枢纽：合成香港中转枢纽");
-    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("双跳代理（7 条）");
-    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定中转线路（18 条）");
-
-    // Physical host SG is active in the corridor and is NOT duplicated as an idle bottom-dock chip
     const idleDockChips = div.querySelectorAll(".gl-corridor-dock-chip");
-    expect(idleDockChips).toHaveLength(7);
-    expect(div.querySelector('.gl-corridor-dock-chip[data-host-id="syn-l-sg"]')).toBeNull();
-    expect(div.querySelector('.gl-corridor-dock-chip[data-node-id="syn-e19"]')).toBeNull();
+    expect(idleDockChips).toHaveLength(10);
+    expect(div.querySelectorAll('.gl-corridor-dock-chip[data-host-id="syn-l-sg"]')).toHaveLength(1);
   });
 
   it("shows landing members inline and focuses just the chain selected in the overview", async () => {
@@ -555,12 +504,12 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     expect(focusText).toContain("双跳代理（2 条）");
   });
 
-  it("handles Overview legacy-relay:<id> focusRequest accurately and falls back to h2 when target is missing", async () => {
+  it("handles overview landing focus and falls back to h2 when target is missing", async () => {
     const now = Date.parse("2026-11-29T00:00:00Z");
     const inv = buildSyntheticCorridorInventory();
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
 
-    // 1. Overview sends { kind: "legacy-relay", id: "legacy-relay:syn-l-hk" }
+    // Apply the selected landing from the overview.
     await act(async () => {
       root.render(
         <RelayTopology
@@ -570,15 +519,15 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
           now={now}
           latencyFailed={false}
           active
-          focusRequest={{ seq: 1, selection: { kind: "legacy-relay", id: "legacy-relay:syn-l-hk" } }}
+          focusRequest={{ seq: 1, selection: { kind: "landing", id: "syn-l-hk" } }}
         />,
       );
     });
-    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定中转枢纽：合成香港中转枢纽");
-    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定中转线路（18 条）");
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("固定出口：合成香港中转枢纽");
+    expect(div.querySelector(".gl-topology-focus-card")?.textContent).toContain("双跳代理（7 条）");
     expect(document.activeElement?.tagName).toBe("H3");
     expect(
-      div.querySelector('[data-node-kind="legacy-relay"][data-node-id="syn-l-hk"]')?.getAttribute("data-selected"),
+      div.querySelector('[data-node-kind="landing"][data-node-id="syn-l-hk"]')?.getAttribute("data-selected"),
     ).toBe("true");
 
     // 2. Missing target falls back cleanly to topology <h2>
@@ -1205,22 +1154,6 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
       initialStep: "entry-group",
     });
 
-    // Keyboard Enter on fixed-relay corridor "＋ 添加入口" emits deterministic pending-pool preset (never silent direct)
-    const relayAddBtn = div.querySelector(
-      '[data-corridor-action="add-entry"][data-corridor-id="corridor-relay-syn-l-hk"]',
-    ) as SVGGElement;
-    expect(relayAddBtn).not.toBeNull();
-    await act(async () => relayAddBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-    expect(receivedPresets).toHaveLength(2);
-    expect(receivedPresets[1]).toMatchObject({
-      corridorId: "corridor-relay-syn-l-hk",
-      corridorKind: "fixed-relay",
-      relayMode: "existing-pool",
-      existingPoolId: "pool-planned-unbound",
-      initialStep: "entry-group",
-    });
-    expect(receivedPresets[1].egressId).toBeUndefined();
-
     // Read-only disabled mode disables corridor add-entry buttons and ignores activation
     await act(async () => {
       root.render(
@@ -1241,6 +1174,6 @@ describe("RelayTopology (Horizontal Corridor Flow)", () => {
     ) as SVGGElement;
     expect(disabledBtn.getAttribute("aria-disabled")).toBe("true");
     await act(async () => disabledBtn.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    expect(receivedPresets).toHaveLength(2);
+    expect(receivedPresets).toHaveLength(1);
   });
 });

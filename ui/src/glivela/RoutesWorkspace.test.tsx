@@ -265,19 +265,6 @@ function unifiedInventory(overrides?: Partial<Inventory>): Inventory {
         hideNative: false,
         state: "verified",
       },
-      {
-        id: "rt-legacy-pending",
-        accountId: "acct-1",
-        entryId: "entry-a",
-        relayId: "relay-hk",
-        egressId: "landing-jp",
-        pendingRelayPoolId: "pool-hk",
-        pendingLegacyCutover: true,
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
     ],
   };
   return { ...base, ...overrides };
@@ -362,7 +349,7 @@ describe("Unified Routes Workspace (#250)", () => {
       const node = container.querySelector<HTMLButtonElement>('tr[data-node-id="relay-hk"] .gl-node-name')!;
       if (node.getAttribute("aria-expanded") !== "true") await act(async () => node.click());
       const drawer = document.querySelector(".gl-node-drawer")!;
-      await act(async () => findButtonByText(drawer, "查看关联线路（3）").click());
+      await act(async () => findButtonByText(drawer, "查看关联线路（2）").click());
       await flush();
       expect(document.querySelector(".gl-node-drawer")).toBeNull();
     };
@@ -371,7 +358,6 @@ describe("Unified Routes Workspace (#250)", () => {
     const routeRow = (id: string) => list.querySelector(`tr[data-route-id="${id}"]`);
     expect(routeRow("rt-pool-1")?.textContent).toContain("中转池成员（配置候选）");
     expect(routeRow("rt-direct-1")?.textContent).toContain("关联角色 · 入口");
-    expect(routeRow("rt-legacy-pending")?.textContent).toMatch(/固定中转.*待切换中转池成员/);
     expect(routeRow(unrelated.id)).toBeNull();
     const tabs = container.querySelector('[aria-label="线路视图"]')!;
     await act(async () => findButtonByText(tabs, "线路概览").click());
@@ -611,7 +597,7 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(container.querySelector<HTMLElement>('aside[aria-label="线路详情"]')?.dataset.routeId).toBe("rt-direct-1");
   });
 
-  it("preserves overview「在拓扑图中查看」&「查看切换准备」focus, aborts pending inspectCutover and closes portal sheets on leaving「线路」", async () => {
+  it("preserves overviewtopology focus, aborts pending inspectCutover and closes portal sheets on leaving「线路」", async () => {
     const server = unifiedInventory();
     const inspectSignals: AbortSignal[] = [];
 
@@ -647,14 +633,8 @@ describe("Unified Routes Workspace (#250)", () => {
     await flush();
     expect(findButtonByText(container.querySelector('[aria-label="线路视图"]')!, "拓扑图").getAttribute("aria-pressed")).toBe("true");
 
-    // Back to overview -> expand pool card ->「查看切换准备」switches to 高级管理 cutover tab & focuses it
-    await act(async () => findButtonByText(container.querySelector('[aria-label="线路视图"]')!, "线路概览").click());
-    await flush();
-    const poolCard2 = container.querySelector<HTMLElement>('[data-pool-id="pool-hk"]')!;
-    await act(async () => poolCard2.querySelector<HTMLButtonElement>("button.gl-overview-card-trigger")!.click());
-    await act(async () => findButtonByText(poolCard2, "查看切换准备").click());
-    await flush();
-    expect(document.activeElement?.textContent).toContain("端口 24000 切窗与迁移");
+    await act(async () => findButtonByText(container.querySelector('[aria-label="线路视图"]')!, "高级管理").click());
+    await act(async () => findButtonByText(container, "端口 24000 切窗").click());
 
     // Start cutover inspect (hangs), then leave「线路」-> inspect aborted & pending cleared so returning can re-inspect
     await act(async () => findButtonByText(container, "检查占用与影响范围").click());
@@ -931,7 +911,7 @@ describe("Unified Routes Workspace (#250)", () => {
     const container = mount(<GlivelaControl standalone initialPage="routes" initialRoutesView="list" />);
     await flush();
 
-    // Path clarity across pooled 3-hop, direct 2-hop, and legacy 3-hop rows
+    // Path clarity across pooled and direct rows
     const poolRow = container.querySelector<HTMLElement>('tr[data-route-id="rt-pool-1"]')!;
     expect(poolRow.querySelector(".gl-route-path-line")?.textContent).toContain("上海入口");
     expect(poolRow.querySelector(".gl-route-path-line")?.textContent).toContain("中转池 · 香港共享池");
@@ -939,8 +919,6 @@ describe("Unified Routes Workspace (#250)", () => {
     const directRow = container.querySelector<HTMLElement>('tr[data-route-id="rt-direct-1"]')!;
     expect(directRow.querySelector(".gl-route-path-line")?.textContent).toContain("广州入口");
     expect(directRow.querySelector(".gl-route-path-line")?.textContent).toContain("新加坡出口");
-    const legacyRow = container.querySelector<HTMLElement>('tr[data-route-id="rt-legacy-pending"]')!;
-    expect(legacyRow.querySelector(".gl-route-path-line")?.textContent).toContain("香港中转");
 
     // Existing-row「管理落地」opens inspector for that exact route and focuses the landing-group editor
     const landingBtn = poolRow.querySelector<HTMLButtonElement>("button.gl-route-landing-trigger")!;
@@ -1005,7 +983,7 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(container.querySelectorAll('.gl-routes tbody tr:not(.gl-route-group)')).toHaveLength(1);
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="清除搜索"]')!.click());
     expect(searchInput.value).toBe("");
-    expect(container.querySelectorAll('.gl-routes tbody tr:not(.gl-route-group)')).toHaveLength(3);
+    expect(container.querySelectorAll('.gl-routes tbody tr:not(.gl-route-group)')).toHaveLength(2);
 
     // Escape closes the route inspector and returns focus to the triggering row button
     await act(async () => {
@@ -1038,7 +1016,6 @@ describe("Unified Routes Workspace (#250)", () => {
       routes: [
         { ...base.routes[0], enabled: false },
         base.routes[1],
-        base.routes[2],
         {
           id: "rt-prepared",
           accountId: "acct-1",
@@ -1096,15 +1073,9 @@ describe("Unified Routes Workspace (#250)", () => {
     const container = mount(<GlivelaControl standalone initialPage="routes" initialRoutesView="list" />);
     await flush();
 
-    // 1. Unsupported pendingLegacyCutover route shows truthful restriction and cutover jump
-    await act(async () => container.querySelector<HTMLButtonElement>('tr[data-route-id="rt-legacy-pending"] button.gl-route-landing-trigger')!.click());
-    let panel = container.querySelector<HTMLElement>("section.gl-route-landing-panel")!;
-    expect(panel.textContent).toContain("旧三跳待切换阶段");
-    expect(findButtonByText(panel, "查看旧三跳切换")).toBeTruthy();
-
     // 2. Entry without landingGroupCapable shows truthful version restriction
     await act(async () => container.querySelector<HTMLButtonElement>('tr[data-route-id="rt-direct-1"] button.gl-route-landing-trigger')!.click());
-    panel = container.querySelector<HTMLElement>("section.gl-route-landing-panel")!;
+    let panel = container.querySelector<HTMLElement>("section.gl-route-landing-panel")!;
     expect(panel.textContent).toContain("入口需要支持落地组的运行版本。");
 
     // 3. Disabled route on capable entry keeps「准备落地组」disabled with clear hint

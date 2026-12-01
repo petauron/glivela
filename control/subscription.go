@@ -326,15 +326,7 @@ func (s *Store) subscriptionAccountLocked(ctx context.Context, accountID string,
 			if issued := s.subscriptionNames[grant.ID]; issued != "" {
 				published.Name = issued
 			}
-		} else if grant.ClientChainID != "" {
-			resource, ok := m.ServerTransports[grant.ClientChainID]
-			if !ok || resource.AccountID != grant.AccountID {
-				return subscriptionContent{}, errSubscriptionUnverified
-			}
-			published.Name = resource.Name
-			if issued := s.subscriptionNames[resource.ID]; issued != "" {
-				published.Name = issued
-			}
+
 		}
 
 		label := s.subscriptionLandingLocked(grant.EgressID)

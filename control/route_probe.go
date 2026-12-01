@@ -60,8 +60,8 @@ func (p RouteProbe) Validate() error {
 	if err != nil || proxy.Port() == 0 || !(public || p.Transport.PublicAddress == "" && (proxy.Addr().IsPrivate() || proxy.Addr().IsLoopback() || netip.MustParsePrefix("100.64.0.0/10").Contains(proxy.Addr()))) {
 		return errors.New("control: route check requires private SOCKS endpoint")
 	}
-	if p.Relay != nil && p.Relay.ValidateServerRelay(p.Transport) != nil {
-		return errors.New("control: invalid three-hop probe")
+	if p.Relay != nil {
+		return errRetiredForwarding
 	}
 	if !validRouteTarget(p.Target) {
 		return errors.New("control: controlled HTTPS target required")

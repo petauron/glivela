@@ -163,20 +163,6 @@ function buildSyntheticInventory(accountScenario: AccountScenario): Inventory {
           hideNative: false,
           state: "verified",
         },
-        {
-          id: "seed-route-legacy-pending",
-          accountId: "acct-demo-1",
-          entryId: "entry-bj-legacy",
-          relayId: "relay-hk-1",
-          egressId: "landing-jp",
-          pendingRelayPoolId: "pool-hk-shared",
-          pendingLegacyCutover: true,
-          port: 24000,
-          enabled: true,
-          udp: false,
-          hideNative: false,
-          state: "verified",
-        },
       ];
   if (accountScenario === "multi") {
     routes.push({
@@ -485,30 +471,10 @@ function buildProductionScaleSyntheticInventory(): { inventory: Inventory; laten
       checkedAt: staleIso,
     });
   };
-  const addFixedRelay = (entryId: string, relayId: string, egressId: string) => {
-    routes.push({
-      id: `syn-route-r-${seq++}`,
-      accountId: "syn-acct-main",
-      entryId,
-      relayId,
-      egressId,
-      pendingRelayPoolId: "syn-pool-unbound",
-      pendingLegacyCutover: true,
-      port: 24000,
-      enabled: true,
-      udp: false,
-      hideNative: false,
-      state: "verified",
-    });
-  };
-
-  // 6 multi-route entries -> HK hub direct (6) + 3 fixed-relay exits (18)
+  // Six entries share the Hong Kong exit.
   for (let i = 0; i < 6; i += 1) {
     const eid = entrySpecs[i].id;
     addDirect(eid, "syn-landing-hk-hub", 0.4 + i * 0.2);
-    addFixedRelay(eid, "syn-landing-hk-hub", "syn-landing-sg");
-    addFixedRelay(eid, "syn-landing-hk-hub", "syn-landing-tw");
-    addFixedRelay(eid, "syn-landing-hk-hub", "syn-landing-jp");
   }
   // 1 direct-only entry to HK hub (1 -> total 7 direct to HK hub)
   addDirect(entrySpecs[6].id, "syn-landing-hk-hub", 1.8);

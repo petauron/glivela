@@ -290,14 +290,13 @@ export function AccountWorkspace({
     const routeKindsById = new Map(inventory.routes
       .filter((route) => route.accountId === current?.account.id)
       .map((route) => [routeSubscriptionItemId(route.id), routeTopologyKind(route)]));
-    const counts = { native: 0, "two-hop": 0, pooled: 0, "legacy-three-hop": 0, unknown: 0 };
+    const counts = { native: 0, "two-hop": 0, pooled: 0, unknown: 0 };
     for (const item of publishedItems) {
       if (item.kind === "native") counts.native += 1;
       else if (item.kind === "route") counts[routeKindsById.get(item.id) ?? "unknown"] += 1;
       else counts.unknown += 1;
     }
     const parts = [`单跳 ${counts.native}`, `双跳 ${counts["two-hop"]}`, `三跳 ${counts.pooled}`];
-    if (counts["legacy-three-hop"] > 0) parts.push(`固定中转 ${counts["legacy-three-hop"]}`);
     if (counts.unknown > 0) parts.push(`类型待确认 ${counts.unknown}`);
     return parts.join(" · ");
   }, [current?.account.id, inventory.routes, publishedItems]);

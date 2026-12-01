@@ -320,7 +320,8 @@ func RestoreControllerBackup(source, keyPath, destination string) error {
 	if decode(bytes.NewReader(value.Files["business.json"]), &staged) != nil || !glivela.ValidIdentifier(staged.SnapshotID) {
 		return errors.New("control: invalid backup business identity")
 	}
-	if _, _, err := decodeDetachedBusinessCheckpoint(value.Files["business.json"], value.Files[businessArchiveFile], key); err != nil {
+	material, _, err := decodeDetachedBusinessCheckpoint(value.Files["business.json"], value.Files[businessArchiveFile], key)
+	if err != nil {
 		return err
 	}
 	// Runtime observations are caches, not restored proof of a live process.
@@ -329,6 +330,21 @@ func RestoreControllerBackup(source, keyPath, destination string) error {
 	var nodes []Node
 	if json.Unmarshal(value.Files["nodes.json"], &nodes) != nil {
 		return errors.New("control: invalid restored node inventory")
+	}
+	byCertificate := make(map[string]Node, len(nodes))
+	for _, node := range nodes {
+		if err := validateSupportedEntry(node.Desired); err != nil {
+			return err
+		}
+		if node.TransportPrevious != nil {
+			if err := validateSupportedEntry(*node.TransportPrevious); err != nil {
+				return err
+			}
+		}
+		byCertificate[node.CertificateID] = node
+	}
+	if err := validateSupportedForwarding(material, byCertificate); err != nil {
+		return err
 	}
 	now := time.Now().UTC()
 	for i := range nodes {
