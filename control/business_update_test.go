@@ -125,7 +125,7 @@ func TestOwnedAccountPlanUpdatePreservesDataAndReconcilesOnlyAffectedEntry(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := loaded.LoadBusiness(s.business.keyPath); err != nil {
+	if err := loaded.loadBusiness(s.business.keyPath, true); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(loaded.business.material, s.business.material) || loaded.nodes[cert].Desired.Revision != reenabled.Revision {
@@ -169,7 +169,7 @@ func TestAccountSaveSurvivesNodeProjectionWriteFailureWithoutSnapshotReplay(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := loaded.LoadBusiness(s.business.keyPath); err != nil {
+	if err := loaded.loadBusiness(s.business.keyPath, true); err != nil {
 		t.Fatal(err)
 	}
 	if loaded.nodes[cert].Desired.Revision != d.Revision+1 || loaded.nodes[cert].Desired.Entry.Credentials[0].Credential.Enabled {
@@ -223,7 +223,7 @@ func TestAccountPlanUpdateRejectsStaleConcurrentAndUnownedWrites(t *testing.T) {
 		t.Fatal("concurrent stale plans both committed", success)
 	}
 	staged, key, _ := stagedBusinessStore(t)
-	if err := staged.LoadBusiness(key); err != nil {
+	if err := staged.loadBusiness(key, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := staged.UpdateAccountPlan(context.Background(), "account-example", 7, plan); err == nil {
@@ -478,7 +478,7 @@ func TestOwnedRouteToClientManagedLanding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reloaded.LoadBusiness(filepath.Join(filepath.Dir(s.path), "business.key")); err != nil {
+	if err := reloaded.loadBusiness(filepath.Join(filepath.Dir(s.path), "business.key"), true); err != nil {
 		t.Fatal("new grant did not survive controller reload:", err)
 	}
 }

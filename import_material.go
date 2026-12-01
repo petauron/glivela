@@ -410,6 +410,23 @@ func (m *ImportMaterial) cacheSource() error {
 	m.sourceCache = &importSourceCache{Digest: sha256.Sum256(m.RetainedSource), Header: h}
 	return nil
 }
+
+// CompactSourceIdentity keeps the authenticated source identity and discards
+// the historical raw import from an already verified checkpoint.
+func (m ImportMaterial) CompactSourceIdentity(snapshot string) (ImportMaterial, error) {
+	header, err := m.sourceHeader()
+	if err != nil {
+		return ImportMaterial{}, err
+	}
+	id, err := m.sourceSnapshotHeader(header)
+	if err != nil || id != snapshot {
+		return ImportMaterial{}, errors.New("glivela: source snapshot identity mismatch")
+	}
+	m.RetainedSource, err = json.Marshal(header)
+	m.sourceCache = nil
+	return m, err
+}
+
 func (m ImportMaterial) sourceSnapshot() (string, error) {
 	header, err := m.sourceHeader()
 	if err != nil {

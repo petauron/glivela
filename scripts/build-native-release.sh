@@ -92,6 +92,21 @@ write_native_package() (
   gzip -n -c "$manifest_dir/package.tar" > "$output/$archive_name"
 )
 
+append_module_licenses() {
+  while read -r module directory; do
+    if [ -z "$module" ] || [ -z "$directory" ]; then continue; fi
+    found_license=false
+    for license in LICENSE LICENSE.md LICENSE.txt LICENCE LICENCE.md COPYING COPYING.md NOTICE NOTICE.md LICENSE-3RD-PARTY.md LICENSE-SQLITE LICENSE-SQLITE_VEC; do
+      if [ -f "$directory/$license" ]; then
+        found_license=true
+        printf '\n%s / %s\n\n' "$module" "$license"
+        cat "$directory/$license"
+      fi
+    done
+    test "$found_license" = true
+  done < "$1"
+}
+
 build_arch() {
   arch="$1"
   case "$arch" in
@@ -131,6 +146,11 @@ build_arch() {
   cp LICENSE "$bundle/LICENSE.glivela"
   printf '\nAethersailor Full template (adapted routing data)\n' >> "$bundle/LICENSE.glivela"
   cat subscription_profiles/README.md subscription_profiles/LICENSE-CC-BY-SA-4.0.txt >> "$bundle/LICENSE.glivela"
+  GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go list -mod=readonly -deps \
+    -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/glivela \
+    > "$stage/runtime-deps-$arch"
+  LC_ALL=C sort -u "$stage/runtime-deps-$arch" > "$stage/runtime-modules-$arch"
+  append_module_licenses "$stage/runtime-modules-$arch" >> "$bundle/LICENSE.glivela"
   cp "ui/dist/ui-glivela-$version.js" "$bundle/glivela-ui.js"
   cp "ui/dist/ui-glivela-$version.css" "$bundle/glivela-ui.css"
   chmod 0755 "$bundle/glivela" "$bundle/xray" "$bundle/iperf3"
@@ -148,8 +168,7 @@ build_arch() {
   write_native_package "xray-v26.11.9-linux-$arch.tar.gz" 0 "$bundle" LICENSE.xray xray
   write_native_package "iperf3-v3.22-linux-$arch.tar.gz" 0 "$bundle" LICENSE.iperf3 iperf3
 
-  # The approved SQLite dependency stays in a SEPARATE, one-time offline tool.
-  # Never put this executable or its dependencies in a controller/node bundle.
+  # The historical export executable remains separate from the runtime bundle.
   offline="$stage/offline-$arch"
   mkdir "$offline"
   GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go -C tools/legacy-export build -mod=readonly -trimpath -buildvcs=false \
@@ -159,18 +178,7 @@ build_arch() {
     cd tools/legacy-export
     GOWORK=off go list -mod=readonly -m -f '{{if and .Dir (not .Main)}}{{.Path}} {{.Dir}}{{end}}' all
   ) > "$stage/offline-modules-$arch"
-  while read -r module directory; do
-    if [ -z "$module" ] || [ -z "$directory" ]; then continue; fi
-    found_license=false
-    for license in LICENSE LICENSE.md LICENSE.txt LICENCE LICENCE.md COPYING COPYING.md NOTICE NOTICE.md LICENSE-3RD-PARTY.md LICENSE-SQLITE LICENSE-SQLITE_VEC; do
-      if [ -f "$directory/$license" ]; then
-        found_license=true
-        printf '\n%s / %s\n\n' "$module" "$license"
-        cat "$directory/$license"
-      fi
-    done
-    test "$found_license" = true
-  done < "$stage/offline-modules-$arch" > "$offline/THIRD-PARTY-LICENSES"
+  append_module_licenses "$stage/offline-modules-$arch" > "$offline/THIRD-PARTY-LICENSES"
   printf '\nGo standard library / LICENSE\n\n' >> "$offline/THIRD-PARTY-LICENSES"
   cat "$go_root/LICENSE" >> "$offline/THIRD-PARTY-LICENSES"
   test -s "$offline/THIRD-PARTY-LICENSES"

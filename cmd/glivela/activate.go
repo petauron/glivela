@@ -41,6 +41,7 @@ func activateControllerCommand(args []string, output io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer store.Close()
 	if err := store.LoadBusiness(*key); err != nil {
 		return err
 	}

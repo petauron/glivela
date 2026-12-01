@@ -48,7 +48,7 @@ func TestControllerLoadsOriginalBusinessWithoutActivating(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.LoadBusiness(key); err != nil {
+	if err := s.loadBusiness(key, true); err != nil {
 		t.Fatal(err)
 	}
 	view := s.Business()
@@ -91,7 +91,7 @@ func TestControllerLoadsOriginalBusinessWithoutActivating(t *testing.T) {
 	if !bytes.Equal(observedJSON, originalJSON) {
 		t.Fatal("view mutation changed private state")
 	}
-	if s.LoadBusiness(key) == nil {
+	if s.loadBusiness(key, true) == nil {
 		t.Fatal("business state reloaded over live controller")
 	}
 	after, err := os.ReadFile(checkpoint)
@@ -103,7 +103,7 @@ func TestControllerLoadsOriginalBusinessWithoutActivating(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reopened.LoadBusiness(key); err != nil {
+	if err := reopened.loadBusiness(key, true); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(reopened.Business(), s.Business()) {
@@ -147,13 +147,13 @@ func TestControllerBusinessLoadingFailsClosed(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if s.LoadBusiness(key) == nil || s.business != nil || s.Business().State != "empty" {
+			if s.loadBusiness(key, true) == nil || s.business != nil || s.Business().State != "empty" {
 				t.Fatal("failed load exposed partial business state")
 			}
 		})
 	}
 	s := store(t)
-	if err := s.LoadBusiness(""); err != nil || s.Business().State != "empty" {
+	if err := s.loadBusiness("", true); err != nil || s.Business().State != "empty" {
 		t.Fatal("new controller without import refused", err)
 	}
 }

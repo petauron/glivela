@@ -108,6 +108,14 @@ retirement record. The receipt contains hashes and identities, not secrets.
 For an existing enrolled controller, skip `enroll-nodes` below: verify unchanged
 node certificates, full desired documents and revisions before activation.
 
+With the current controller, convert the adopted checkpoint while the controller
+is still stopped:
+
+```sh
+glivela migrate-business-sqlite -source /private/glivela-controller \
+  -storage-key /private/glivela-storage/key -install-in-place
+```
+
 Controller bootstrap still references only its independent `businessKey` file.
 When a transport-only controller was staged before the maintenance window,
 enable the adopted data using Glivela's own offline command, with the controller
@@ -137,17 +145,16 @@ the declared persistent credential files because systemd's runtime copies no
 longer exist after stopping the unit. Start the installed controller/node
 services through normal maintenance after these commands.
 
-It loads `business.json` once ownership exists and reports `owned`.
+The controller loads `business.sqlite` and reports `owned`.
 This is data ownership only, **not complete runtime migration**: imported health
 is historical, subscription publication still needs actual runtime/route
 acceptance, the old proxy business paths still require removal, and the generic
 Agent must be restored normally after that boundary change. Do not describe
 this operation as complete migration or clearing current proxy alarms.
 
-This isolated Go module is the **only** Glivela module allowed to depend on
-`modernc.org/sqlite v1.60.1`. It is not built by the native runtime distribution
-and neither controller nor node imports it. CI tests this module separately and
-checks that the runtime dependency graph contains no `modernc.org` package.
+The legacy export tool remains a separate executable. Both Go modules use the
+pure-Go SQLite driver. CI tests the tool separately and verifies the runtime
+dependency graph with CGO disabled.
 
 Build from this directory with `GOWORK=off go build -o /private/tool/location`.
 Use only an operator-prepared, private, standalone **frozen backup**, not the

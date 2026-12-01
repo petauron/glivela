@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.11.0](https://github.com/petauron/glivela/compare/v0.10.2...v0.11.0) (2026-12-01)
+
+
+### Features
+
+* add batch egress checks to the node workspace ([#316](https://github.com/petauron/glivela/issues/316)) ([fe66a37](https://github.com/petauron/glivela/commit/fe66a37e86c08489a9a60d40590bf23af5261538)), closes [#311](https://github.com/petauron/glivela/issues/311)
+* **controller:** support Center retirement hooks ([#315](https://github.com/petauron/glivela/issues/315)) ([ebea561](https://github.com/petauron/glivela/commit/ebea561d33a3e92673bc43ee5b11de3f2f0d97ef))
+* store controller business in SQLite ([7f09186](https://github.com/petauron/glivela/commit/7f091862c22254623208f9e62dc7fca05710f81b))
+* **ui:** add route path diagnostics ([#314](https://github.com/petauron/glivela/issues/314)) ([593593c](https://github.com/petauron/glivela/commit/593593cc92e5ceec06a7d99101e7cd93050860b1)), closes [#313](https://github.com/petauron/glivela/issues/313)
+* **ui:** show landing members and chain overview ([30e4d77](https://github.com/petauron/glivela/commit/30e4d775bc080dadbdc4eb4d3acce6c2115cad2e)), closes [#307](https://github.com/petauron/glivela/issues/307)
+
+
+### Bug Fixes
+
+* **ui:** distinguish subscription and forwarding status ([2c42406](https://github.com/petauron/glivela/commit/2c424063b22ce7384650fa80a6c54d6b26e9f487)), closes [#309](https://github.com/petauron/glivela/issues/309)
+
 ## [0.10.2](https://github.com/petauron/glivela/compare/v0.10.1...v0.10.2) (2026-12-01)
 
 

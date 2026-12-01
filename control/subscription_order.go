@@ -83,7 +83,7 @@ func (s *Store) ChangeSubscriptionOrder(ctx context.Context, change Subscription
 		}
 		seen[id] = true
 	}
-	merged := make([]string, 0, len(order.IDs)+len(ids))
+	merged := make([]string, 0, len(order.IDs))
 	nextVisible := 0
 	for _, id := range order.IDs {
 		if visible[id] {

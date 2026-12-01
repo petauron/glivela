@@ -22,10 +22,10 @@ does not periodically restart it or reselect its target.
 ## Hourly controller-data snapshots
 
 The controller starts its own backup loop, independent of Vastora heartbeat.
-After business adoption it captures `business.json`, `business.adoption.json`
-and `nodes.json` under the existing Store lock, verifies the on-disk business
-and node state, and encrypts the snapshot with standard AES-256-GCM using the
-independently held business key. Each successful write requires byte readback
+After the controller owns its business state it captures a consistent
+`business.sqlite` snapshot, `business.adoption.json`, `nodes.json` and applicable
+configuration under the existing Store lock. It verifies the snapshot and
+encrypts it with AES-256-GCM using the independently held business key. Each successful write requires byte readback
 and authenticated decryption. Errors are reported without exposing data/paths.
 
 Two private `controller-backup-0.gcm` / `controller-backup-1.gcm` slots rotate
@@ -48,14 +48,15 @@ glivela restore-controller-backup \
 ```
 
 The destination must not exist, and its parent must be private. The command
-authenticates the snapshot, creates only the three fixed data files, then opens
-the restored Store and checks its adopted business/key binding. It does not
+authenticates the snapshot, then opens the restored Store and checks its
+adopted business/key binding. It does not
 overwrite the active directory, change bootstrap, restart a service, claim
 current route health or automatically downgrade data. Partial destinations stay
 private for explicit inspection. After operator review, activate the restored
 directory only with the controller stopped and its configuration/identities
 retained. The running controller waits for its backup loop before releasing its
-directory lease during shutdown.
+directory lease during shutdown. See [business storage and recovery](controller-ledger-storage.md)
+for migrating from JSON and restoring older backups.
 
 ## Health is not process startup
 
@@ -142,7 +143,8 @@ configuration, enrollment, subscription tokens and traffic watermarks.
 
 An operational retirement does not itself erase encrypted migration history or
 old subscription snapshots. For an explicitly authorized no-history retirement,
-the separately distributed offline tool provides `purge-retired-history`.
+the separately distributed offline tool provides `purge-retired-history` for
+historical JSON controllers. SQLite controllers do not retain this archive.
 
 Stop both writers normally, verify the current shared recovery point, and use the
 exact retired node IDs. The controller directory lock must be available and the

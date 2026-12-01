@@ -97,7 +97,7 @@ func TestFreshEndpointKeepsAccountSubscriptionAndLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := loaded.LoadBusiness(s.business.keyPath); err != nil {
+	if err := loaded.loadBusiness(s.business.keyPath, true); err != nil {
 		t.Fatal("registered endpoint did not survive controller restart", err)
 	}
 	if !reflect.DeepEqual(loaded.business.material, s.business.material) || loaded.nodes[input.CertificateID].Desired.Entry == nil {

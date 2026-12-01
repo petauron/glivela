@@ -1,74 +1,61 @@
-# Controller ledger storage
+# Controller business storage and recovery
 
-The controller keeps one authoritative live commit record, `business.json`.
-Owned format 2 separates its encrypted mutable ledger from the immutable encrypted
-handover checkpoint in `business.archive-<ciphertext-sha256>.json`. The archive
-contains the original migration history; it is never a second current
-configuration or traffic writer.
-Import/export packages and unadopted staging checkpoints remain self-contained.
+An owned controller stores its business state in `business.sqlite`. It uses
+SQLite WAL and full synchronous commits. Accounts, endpoints, routing
+inventory and accounting have separate records. A traffic transaction commits
+usage, the last raw core sample, quota gates and reset schedules together.
+Enrollment identity and desired state still live in `nodes.json`; keep the
+entire current controller state directory when upgrading.
 
-The ledger's authenticated encryption binds its snapshot ID and the exact SHA256
-of the archive ciphertext. Startup authenticates both files and checks the existing
-storage key, adoption intent, source identity and captured ownership. Missing,
-changed or mismatched files fail closed. Each write retains the current-file,
-archive, storage-key and adoption-identity fences; the in-memory parsed source
-header is reused only after its source-byte fingerprint matches.
+Records are authenticated and encrypted with the independent `business.key`.
+The database stores an authenticated manifest covering all records. The state
+directory and files remain private. Keep the key out of backups and retain it
+separately. The adoption marker prevents a lost database from being treated as
+an empty install.
 
-Each accepted accounting change still atomically writes and synchronizes the
-live ledger before acknowledgement. Reporting intervals, counter watermarks,
-out-of-order/repeated-sample handling, resets, quotas and node identity checks are
-unchanged. This is not periodic batching. Immutable source history is neither
-removed nor compacted to obtain the reduction.
+## Moving from JSON
 
-## Forward migration and recovery
+Stop the old controller before the final copy. Keep the original directory,
+key, matching release and a tested pre-migration backup. Run the new binary
+with absolute, private paths and a destination that does not yet exist:
 
-On the first owned-state load, the controller validates the existing format-1
-checkpoint and retains those exact encrypted bytes as the archive. It synchronizes
-that private file before atomically publishing the smaller format-2 ledger.
-The storage migration does not issue node revisions or reset accounting. An
-interrupted archive-first migration keeps the original files and fails closed for
-explicit recovery. A format-1 ledger in a directory already containing an archive
-is likewise rejected: the controller cannot distinguish an interrupted first
-migration from replay of a previously committed old ledger. It never reconstructs
-state from an older pending import. Use a matching complete recovery point in a
-new directory; do not delete files to force the migration to retry.
+```sh
+glivela migrate-business-sqlite -source /path/to/stopped-state \
+  -storage-key /path/to/business.key -destination /path/to/new-state
+```
 
-The migration changes the storage format. An older controller cannot open format
-2: restoring an older program requires its matching pre-migration recovery state,
-not simply replacing the executable. Do not run legacy offline tools that accept
-only a self-contained format-1 checkpoint against the new live ledger. The updated
-`purge-retired-history` tool authenticates either format through the controller
-reader and preserves all live fields. Offline history redaction is a separate,
-explicit maintenance operation, not a normal ledger update. It writes an immutable
-replacement archive first, atomically commits the bound format-2 ledger last,
-then removes only authenticated, same-ownership superseded archive generations.
-An interruption before commit leaves the old pair readable; after commit, a retry
-cleans unused generations without rewriting accounting. Unknown archives remain
-for review. The caller must stop both writers and hold the directory lease.
+The migration verifies the legacy checkpoint with its matching key. For the
+old detached JSON format, it also authenticates the archive selected by the
+ledger digest. It retains the identity header, checks business state after
+decoding the new database, and copies enrollment and subscription state.
+The destination contains no historical archive or legacy ledger.
 
-Archive evidence, even without the live ledger or adoption intent, blocks
-transport-only startup, staging, adoption replay and fresh initialization.
-Restore a matching complete recovery point instead of recreating the ledger.
+Use an isolated copy to verify startup, subscription formats and order,
+accounting, and a backup restore before switching the live controller. Keep
+the original key and installation identity during the switch. For deployments with a fixed mounted state directory, run the final migration
+with `-install-in-place` in place of `-destination` while the old controller is
+stopped. The command verifies the full copy before atomically publishing the
+new database in the original volume. Historical files remain available for
+matching-version recovery.
 
-The built-in encrypted controller backup includes both linked files and validates
-their relationship before recovery. Backups use the logical `business.archive.json`
-slot; restore derives the physical archive filename from the authenticated digest.
-The storage key and installation identity credentials remain separately managed,
-as before. A manual stopped-state recovery
-must likewise retain the matching ledger, archive, adoption record, node state,
-storage key and installation credentials. Do not copy a changing directory and
-call it a consistent backup.
+Use the SQLite database or one of its backups to recover subsequent writes. Reopening the
+old directory with the old controller after the new controller accepts
+writes would discard those writes.
 
-## Local comparison
+## SQLite backup and restore
 
-Issue #188 uses the same opt-in `TestOwnedLedgerResourceComparison` workload on
-both the original and optimized code: synthetic 15 MiB retained history, 74
-counter records and one authenticated observation per second. It measures process
-CPU time and Linux `/proc/self/io` deltas after setup/migration, then verifies all
-counter deltas and the complete business material after reopening. It does not
-contact production or introduce a production collection-interval change.
+Use the built-in controller backup to take a consistent SQLite snapshot.
+Copying the live database file alone can omit committed data still in the
+WAL. The backup includes the adoption marker, enrollment and controller
+configuration data used by restore; it does not contain the storage key or
+any old JSON archive.
 
-Set `GLIVELA_LEDGER_COMPARE=1` only for this explicitly requested local comparison;
-normal CI skips the timed workload. The standard migration/integrity/backup tests
-run normally. Synthetic measurements show this path's relative cost, not the
-absolute CPU a production controller will use with different traffic or hardware.
+```sh
+glivela restore-controller-backup -backup /path/to/controller-backup.gcm \
+  -storage-key /path/to/business.key -destination /path/to/new-state
+```
+
+Restore verifies the backup and database in a new directory. Before serving
+restored routes the controller requires fresh observations from the enrolled
+nodes. Restore backups from the prior JSON releases using a matching old
+binary, then run the offline migration above if needed.

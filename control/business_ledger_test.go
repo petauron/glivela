@@ -44,7 +44,7 @@ func TestOwnedLedgerMigrationRetainsArchiveAndDurableTraffic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = loaded.LoadBusiness(s.business.keyPath); err != nil {
+	if err = loaded.loadBusiness(s.business.keyPath, true); err != nil {
 		t.Fatal(err)
 	}
 	if loaded.business.material.TrafficCounters["credential-example"] != current || !bytes.Equal(before.RetainedSource, loaded.business.material.RetainedSource) {
@@ -62,7 +62,7 @@ func TestOwnedLedgerMigrationRetainsArchiveAndDurableTraffic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if failed.LoadBusiness(s.business.keyPath) == nil {
+	if failed.loadBusiness(s.business.keyPath, true) == nil {
 		t.Fatal("missing immutable archive accepted")
 	}
 }
@@ -99,7 +99,7 @@ func TestOwnedLedgerInterruptedOrRolledBackMigrationFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = loaded.LoadBusiness(s.business.keyPath); err == nil {
+	if err = loaded.loadBusiness(s.business.keyPath, true); err == nil {
 		t.Fatal("old ledger replay accepted in a migrated directory")
 	}
 	still, err := os.ReadFile(filepath.Join(dir, "business.json"))
@@ -148,7 +148,7 @@ func TestOwnedLedgerRejectsMismatchedPartialMigrationBeforeProjection(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.LoadBusiness(s.business.keyPath) == nil {
+	if loaded.loadBusiness(s.business.keyPath, true) == nil {
 		t.Fatal("mismatched partial migration accepted")
 	}
 	nodesAfter, _ := os.ReadFile(s.path)
@@ -193,14 +193,14 @@ func TestOrphanArchiveCannotStartOrReinitializeOwnedState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.LoadBusiness("") == nil {
+	if loaded.loadBusiness("", true) == nil {
 		t.Fatal("orphan archive started without an accounting key")
 	}
 	key, err := os.ReadFile(s.business.keyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.LoadBusiness(s.business.keyPath) == nil {
+	if loaded.loadBusiness(s.business.keyPath, true) == nil {
 		t.Fatal("orphan archive reconstructed missing live ledger")
 	}
 	if InitializeBusiness(directory, FreshBusiness{}, key) == nil {
@@ -421,7 +421,7 @@ func TestHistoryRewritePublishesBoundV2WithoutChangingLiveLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = loaded.LoadBusiness(s.business.keyPath); err != nil {
+	if err = loaded.loadBusiness(s.business.keyPath, true); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(strip(after), strip(loaded.business.material)) {
@@ -503,7 +503,7 @@ func TestOwnedLedgerTrafficReusesVerifiedArchiveStatAndFencesChanges(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = loaded.LoadBusiness(s.business.keyPath); err != nil {
+	if err = loaded.loadBusiness(s.business.keyPath, true); err != nil {
 		t.Fatal(err)
 	}
 	if loaded.business.material.TrafficCounters["credential-example"] != s.business.material.TrafficCounters["credential-example"] {

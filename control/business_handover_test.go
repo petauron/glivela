@@ -90,7 +90,7 @@ func TestExistingQuotaBusinessAdoptionPreservesNodesAndCounters(t *testing.T) {
 	if err := os.WriteFile(keyPath, key, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := current.LoadBusiness(keyPath); err != nil {
+	if err := current.loadBusiness(keyPath, true); err != nil {
 		t.Fatal(err)
 	}
 	for cert, node := range current.nodes {
