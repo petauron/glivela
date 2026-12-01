@@ -115,7 +115,7 @@ func ownedSubscriptionFixture(t *testing.T, m glivela.ImportMaterial, d Desired,
 	if err := os.WriteFile(key, storage, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.LoadBusiness(key); err != nil {
+	if err := s.loadBusiness(key, true); err != nil {
 		t.Fatal(err)
 	}
 	entryCert, landingCert := strings.Repeat("a", 64), strings.Repeat("b", 64)
@@ -206,14 +206,14 @@ func TestSubscriptionHTTPSIdentitySurvivesControllerHandover(t *testing.T) {
 		t.Fatal(err)
 	}
 	directory := filepath.Join(parent, "restored")
-	if err := RestoreControllerBackup(paths[0], s.business.keyPath, directory); err != nil {
+	if err := restoreControllerBackup(paths[0], s.business.keyPath, directory, true); err != nil {
 		t.Fatal(err)
 	}
 	next, err := OpenStore(filepath.Join(directory, "nodes.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := next.LoadBusiness(s.business.keyPath); err != nil {
+	if err := next.loadBusiness(s.business.keyPath, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := next.ConfigureSubscriptionOrigin(origin); err != nil {

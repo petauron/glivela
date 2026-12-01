@@ -302,7 +302,7 @@ func TestBackupControllerFlushesDirtyNodesBeforeAvailabilitySnapshot(t *testing.
 		t.Fatal(err)
 	}
 	destination := filepath.Join(parent, "restored")
-	if err := RestoreControllerBackup(paths[0], s.business.keyPath, destination); err != nil {
+	if err := restoreControllerBackup(paths[0], s.business.keyPath, destination, true); err != nil {
 		t.Fatal("RestoreControllerBackup rejected flushed availability/nodes snapshot:", err)
 	}
 	restored, err := OpenStore(filepath.Join(destination, "nodes.json"))

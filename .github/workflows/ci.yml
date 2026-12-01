@@ -284,11 +284,12 @@ jobs:
           go mod verify
           go vet ./...
           go test ./... -count=1
-      - name: Keep SQLite out of runtime dependencies
+      - name: Verify the pure-Go runtime dependency graph
         run: |
-          go list -deps ./cmd/glivela > "$RUNNER_TEMP/glivela-runtime-deps"
-          if grep -q '^modernc.org/' "$RUNNER_TEMP/glivela-runtime-deps"; then
-            echo 'Offline-only dependencies leaked into the runtime'
+          CGO_ENABLED=0 go list -mod=readonly -deps ./cmd/glivela > "$RUNNER_TEMP/glivela-runtime-deps"
+          grep -qx 'modernc.org/sqlite' "$RUNNER_TEMP/glivela-runtime-deps"
+          if grep -Eq '(^github.com/petauron/glivela/tools/legacy-export|^github.com/mattn/go-sqlite3|^runtime/cgo)$' "$RUNNER_TEMP/glivela-runtime-deps"; then
+            echo 'Unexpected offline or CGO dependency in the runtime'
             exit 1
           fi
       - name: Verify native firewall in isolated network namespace

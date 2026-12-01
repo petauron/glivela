@@ -122,6 +122,7 @@ func enrollNodesCommand(args []string, output io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer store.Close()
 	if err := store.LoadBusiness(cfg.BusinessKey); err != nil {
 		return err
 	}

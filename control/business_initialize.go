@@ -91,14 +91,6 @@ func InitializeBusiness(directory string, topology FreshBusiness, storageKey []b
 		ResetSchedules: map[string]glivela.ImportResetSchedule{}, TrafficCounters: map[string]glivela.ImportTrafficCounters{},
 		Ownership: &glivela.BusinessOwnership{Origin: "native", SourceSHA256: origin, CaptureSHA256: origin, CapturedAt: time.Now().UTC().Format(time.RFC3339Nano)},
 	}
-	sealed, err := glivela.SealImportMaterial(material, storageKey, snapshot)
-	if err != nil {
-		return err
-	}
-	checkpoint, err := json.Marshal(stagedImport{Version: 1, SnapshotID: snapshot, Sealed: sealed})
-	if err != nil {
-		return err
-	}
 	intent, err := json.Marshal(businessAdoptionIntent{Version: 1, SnapshotID: snapshot, SourceSHA256: origin, CaptureSHA256: origin})
 	if err != nil {
 		return err
@@ -106,7 +98,7 @@ func InitializeBusiness(directory string, topology FreshBusiness, storageKey []b
 	if err := writeNewBusinessFile(directory, "business.adoption.json", intent); err != nil {
 		return err
 	}
-	return writeNewBusinessFile(directory, "business.json", checkpoint)
+	return createBusinessSQLite(directory, storageKey, snapshot, material)
 }
 
 // EnrollInitialEntry builds a credential-free single-hop plan from the owned

@@ -63,7 +63,7 @@ func TestBusinessAdoptionRetainsDataAndDoesNotReplayStaging(t *testing.T) {
 	if err != nil || !bytes.Equal(active, retry) {
 		t.Fatal("adoption retry resealed or rewrote owned data", err)
 	}
-	if err := s.LoadBusiness(keyPath); err != nil {
+	if err := s.loadBusiness(keyPath, true); err != nil {
 		t.Fatal(err)
 	}
 	view := s.Business()
@@ -192,7 +192,7 @@ func TestOwnedBusinessNeverFallsBackToPendingRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if s.LoadBusiness(keyPath) == nil || s.business != nil {
+			if s.loadBusiness(keyPath, true) == nil || s.business != nil {
 				t.Fatal("damaged ownership fell back to valid recovery data")
 			}
 		})

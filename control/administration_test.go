@@ -25,7 +25,7 @@ func TestManagementRouteVerificationOverMutualTLS(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	s, businessKey, _ := stagedBusinessStore(t)
-	if err := s.LoadBusiness(businessKey); err != nil {
+	if err := s.loadBusiness(businessKey, true); err != nil {
 		t.Fatal(err)
 	}
 	d := artifact(1)

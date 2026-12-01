@@ -104,9 +104,16 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate-business-sqlite" {
+		if err := migrateBusinessCommand(os.Args[2:], os.Stdout); err != nil {
+			log.Printf("Glivela SQLite migration refused: %v", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "restore-controller-backup" {
 		if err := restoreControllerCommand(os.Args[2:], os.Stdout); err != nil {
-			log.Print("Glivela controller restore not confirmed; live state unchanged, retain partial destination for inspection")
+			log.Printf("Glivela controller restore refused: %v", err)
 			os.Exit(1)
 		}
 		return
@@ -467,6 +474,7 @@ func runConfiguration(ctx context.Context, cfg configuration) error {
 	if err != nil {
 		return err
 	}
+	defer store.Close()
 	if err := store.LoadBusiness(cfg.BusinessKey); err != nil {
 		return err
 	}
