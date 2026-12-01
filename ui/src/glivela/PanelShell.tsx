@@ -5,7 +5,7 @@ export type PanelPage = "nodes" | "accounts" | "routes" | "quality" | "diagnosti
 const navigation = [
  { id:"nodes",label:"节点",icon:Server }, {id:"accounts",label:"账户与订阅",icon:UserRound},
  {id:"routes",label:"线路",icon:Layers}, {id:"quality",label:"质量与解锁",icon:ShieldCheck}, {id:"diagnostics",label:"诊断",icon:Activity},
- {id:"settings",label:"连接设置",icon:Settings2},
+ {id:"settings",label:"连接维护",icon:Settings2},
 ] as const;
 export function PanelShell({page,onNavigate,subtitle,busy,onRefresh,standalone,children,actions,privacyMasked=false,onTogglePrivacy}: {page:PanelPage;onNavigate:(page:PanelPage)=>void;subtitle?:string;busy:boolean;onRefresh:()=>void;standalone:boolean;children:ReactNode;actions?:ReactNode;privacyMasked?:boolean;onTogglePrivacy?:()=>void}) {
  const [menu,setMenu]=useState(false);

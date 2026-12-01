@@ -1714,7 +1714,7 @@ it("defaults to plain-language RouteOverview, omits unused target pools from act
     expect(allPooledCards).toHaveLength(1);
     const pooledCard = allPooledCards[0] as HTMLElement;
     expect(pooledCard.textContent).toContain("香港迁移中转池");
-    expect(pooledCard.textContent).toContain("1 条线路已接入");
+    expect(pooledCard.textContent).toContain("1 条线路已绑定");
     expect(pooledCard.textContent).toContain("18 条待切换");
     expect(pooledCard.textContent).toContain("28ms");
     expect(pooledCard.textContent).toContain("去往 模拟日本出口 1 条");
@@ -1841,8 +1841,9 @@ it("renders readiness states ahead of probe RTT, distinguishes admitted pool can
     });
 
     // Summary deduplicates cross-exit IPv4 split grant (6 unique routes, 1 split path)
-    const headCopy = div.querySelector(".gl-route-overview-head p")?.textContent ?? "";
+    const headCopy = div.querySelector('[aria-label="各类型代理数量"]')?.textContent ?? "";
     expect(headCopy).toContain("当前 6 条转发线路（含 1 条跨出口 IPv4 分流路径）");
+    expect(headCopy).toContain("双跳 2 条 · 三跳（经池）3 条 · 固定中转 1 条");
 
     // Quota policy-disabled route is NOT counted as healthy despite shared peer 10ms RTT
     const primaryCard = [...div.querySelectorAll('.gl-overview-card[data-group-kind="direct"]')].find((c) =>
@@ -1865,7 +1866,7 @@ it("renders readiness states ahead of probe RTT, distinguishes admitted pool can
       c.textContent?.includes("Compat Pool"),
     ) as HTMLElement;
     expect(compatPoolCard.textContent).toContain("有线路需要处理");
-    expect(compatPoolCard.textContent).toContain("2 个中转节点可用 · 2 条线路已接入");
+    expect(compatPoolCard.textContent).toContain("2 个中转节点可用 · 2 条线路已绑定");
     expect(compatPoolCard.textContent).toContain("去往 Pool Exit 2 条");
     expect(compatPoolCard.textContent).not.toContain("14ms");
     expect(compatPoolCard.textContent).toContain("查看线路");
@@ -1916,7 +1917,7 @@ it("renders readiness states ahead of probe RTT, distinguishes admitted pool can
       );
     });
     const droppedCard = div.querySelector('.gl-overview-card[data-group-kind="direct"]') as HTMLElement;
-    expect(droppedCard.textContent).toContain("停用/离线 1");
+    expect(droppedCard.textContent).toContain("节点未就绪或探活不可用 1");
     expect(droppedCard.textContent).not.toContain("待核验");
     await act(async () => (droppedCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
     expect(droppedCard.textContent).toContain("节点离线 / 未就绪");
@@ -2551,7 +2552,7 @@ it("renders dedicated configured relay pools section for all states, keeps pools
     });
 
     // 6. Toggling route filter "需留意" hides healthy direct card below, while NEVER hiding ANY configured pool above
-    const attentionBtn = [...div.querySelectorAll('div[aria-label="线路概览筛选"] button')].find((b) =>
+    const attentionBtn = [...div.querySelectorAll('div[aria-label="转发分组筛选（中转池单独显示）"] button')].find((b) =>
       b.textContent?.includes("需留意"),
     ) as HTMLButtonElement;
     await act(async () => attentionBtn.click());

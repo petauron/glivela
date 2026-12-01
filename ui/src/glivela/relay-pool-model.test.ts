@@ -1439,6 +1439,29 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(blockedConfigured.statusKind).toBe("unavailable");
     expect(blockedConfigured.availableMemberCount).toBe(1);
     expect(blockedConfigured.switchedRouteCount).toBe(1);
+
+    const syncingInventory = {
+      ...inv,
+      routes: inv.routes.map((route) => route.id === "rt-pool-blocked" ? { ...route, state: "reconciling" } : route),
+    };
+    const syncingTopology = buildTopologyModel({ inventory: syncingInventory, names, latencies, now, latencyFailed: false, filter: "all" });
+    const syncingPool = buildRouteOverview(syncingTopology, names, syncingInventory)
+      .groups.find((group) => group.kind === "pooled" && group.poolId === "pool-blocked-online");
+    expect(syncingPool).toMatchObject({ blockedRouteCount: 0, unverifiedRouteCount: 1 });
+
+    for (const excluded of [{ drained: true }, { nodeSuspended: true }]) {
+      const blockedInventory = {
+        ...syncingInventory,
+        relayPools: (syncingInventory.relayPools ?? []).map((pool) => pool.id === "pool-blocked-online"
+          ? { ...pool, members: pool.members.map((member) => ({ ...member, ...excluded })) }
+          : pool),
+      };
+      const blockedTopology = buildTopologyModel({ inventory: blockedInventory, names, latencies, now, latencyFailed: false, filter: "all" });
+      const excludedPool = buildRouteOverview(blockedTopology, names, blockedInventory)
+        .groups.find((group) => group.kind === "pooled" && group.poolId === "pool-blocked-online");
+      expect(excludedPool).toMatchObject({ blockedRouteCount: 1, unverifiedRouteCount: 0 });
+    }
+
     const partialConfigured = overview.configuredPools.find((p) => p.poolId === "pool-partial")!;
     expect(partialConfigured.statusKind).toBe("active");
     expect(partialConfigured.members.map((m) => [m.slot.nodeId, m.status, m.admittedByRoutes])).toEqual([

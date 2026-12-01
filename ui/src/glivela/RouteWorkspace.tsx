@@ -1,20 +1,22 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, ChevronRight, Layers, Link2, Network, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { LatencyCell, latencyKey, type RouteLatency } from "./RouteLatency";
+import { LatencyCell, type RouteLatency } from "./RouteLatency";
 import { LinkSpeed, RouteSpeedSummary, speedKey, useLinkSpeed, type SpeedBody, type SpeedList } from "./LinkSpeed";
 import { formatNodeWithFlag, isSuspensionActive, nodeRegionSearchText, routeLabels } from "./control-format";
 import { NodeLabel } from "./NodeLabel";
 import { LandingGroupRouteEditor } from "./LandingGroups";
 import type { Inventory, Route } from "./control-types";
 import { PathMTU } from "./PathMTU";
-import { accountDisplayLabel, evaluateLiveRouteStage } from "./route-delivery";
+import { accountDisplayLabel, evaluateLiveRouteStage, type RouteAttention } from "./route-delivery";
 import {
   buildRouteChangePayload,
+  findTwoHopLatency,
   formatSampleAge,
   indexTwoHopLatencies,
   routeTopologyKind,
   summarizePooledRoute,
+  type FullPathStatus,
   type PooledRouteSummary,
   type TopologySelection,
 } from "./relay-pool-model";
@@ -29,9 +31,12 @@ const proxyTypeLabels = {
 const proxyTypeLabel = (route: Route) => proxyTypeLabels[routeTopologyKind(route)];
 
 function PooledLatencyCell({ summary }: { summary: PooledRouteSummary }) {
+  if (summary.awaitingAdmission) {
+    return <span className="gl-status" data-tone="warning">等待节点确认</span>;
+  }
   if (summary.blockedByEmptyPool) {
     return (
-      <span className="gl-status" data-tone="warning" title="中转池内没有已准入的可用候选，线路按安全阻断策略暂停转发，不会回退直连。">
+      <span className="gl-status" data-tone="bad" title="中转池内没有已准入的可用候选，线路按安全阻断策略暂停转发，不会回退直连。">
         池空阻断
       </span>
     );
@@ -66,6 +71,29 @@ function PooledLatencyCell({ summary }: { summary: PooledRouteSummary }) {
   return <span className="gl-secondary">尚无观测样本</span>;
 }
 
+function relayAdmissionLabel(path: FullPathStatus, admissionKnown: boolean): string {
+  if (path.memberDrained) return "已排空";
+  if (path.nodeSuspended) return "节点临时停用";
+  if (!admissionKnown) return "未上报逐成员准入";
+  return path.admitted ? "已准入" : "未准入";
+}
+
+function relayNotAdmittedEvidence(path: FullPathStatus): string {
+  if (path.memberDrained) return "该成员已暂停接新连接。";
+  if (path.nodeSuspended) return "该中转节点处于临时停用状态。";
+  if (path.relayNodeId === path.entryId || path.relayNodeId === path.egressId) {
+    return "该成员与此线路的入口或出口使用了同一节点身份。";
+  }
+  const missing = [
+    !path.entryRuntimeReady && "入口",
+    !path.relayRuntimeReady && "中转节点",
+    !path.landingRuntimeReady && "出口",
+  ].filter(Boolean);
+  return missing.length > 0
+    ? `${missing.join("、")}尚未确认当前配置。先在「节点」核对运行和应用回执。`
+    : "控制端未提供此成员的准入原因。可在「检查中转池」核对此线路的地址族和成员配置。";
+}
+
 export function RouteWorkspace({
   inventory,
   names,
@@ -77,6 +105,8 @@ export function RouteWorkspace({
   active,
   visible = true,
   focusRouteRequest,
+  routeAttention,
+  routeListRequest,
   onFocusRouteResolved,
   onRefreshInventory,
   onOpenAccountSubscription,
@@ -98,6 +128,8 @@ export function RouteWorkspace({
   active: boolean;
   visible?: boolean;
   focusRouteRequest?: { seq: number; routeId: string; accountId?: string; entryId?: string; egressId?: string; label?: string } | null;
+  routeAttention?: ReadonlyMap<string, RouteAttention>;
+  routeListRequest?: { seq: number; filter: "all" | "attention" };
   onFocusRouteResolved?: (seq: number) => void;
   onRefreshInventory?: () => void;
   onOpenAccountSubscription?: (accountId: string, routeIds?: string[]) => void;
@@ -119,6 +151,7 @@ export function RouteWorkspace({
   const [landingFocusSeq, setLandingFocusSeq] = useState(0);
   const [landingHighlighted, setLandingHighlighted] = useState(false);
   const lastHandledFocusSeq = useRef(0);
+  const lastHandledListRequest = useRef(0);
   const lastHandledLandingFocusSeq = useRef(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const landingSectionRef = useRef<HTMLElement | null>(null);
@@ -183,21 +216,23 @@ export function RouteWorkspace({
   const accountName = (id: string) => privacy.accountName(id, accountDisplayLabel(inventory.accounts, id));
   const landingIds = (row: Route) => [...new Set([row.egressId, row.ipv4EgressId].filter((id): id is string => !!id))];
   const isThreeHop = (row: Route) => !!row.relayId || !!row.relayPoolId;
+  const latencyIndex = indexTwoHopLatencies(latency.values);
   const routeLatency = (row: Route, landingId: string) =>
-    isThreeHop(row) ? undefined : latency.values.get(latencyKey(row.entryId, landingId, landingId === row.ipv4EgressId ? row.ipv4Port ?? 0 : row.port));
+    isThreeHop(row) ? undefined : findTwoHopLatency(
+      latency.values, row, landingId, landingId === row.ipv4EgressId ? row.ipv4Port ?? 0 : row.port, latencyIndex,
+    );
   const state = (row: Route) => routeLabels[row.state] ?? "未确认";
   const paused = (id: string) => isSuspensionActive(inventory.availability?.nodes[id], latency.now);
-  const latencyIndex = indexTwoHopLatencies(latency.values);
   const pooledSummary = (row: Route) =>
     row.relayPoolId ? summarizePooledRoute(row, inventory, latency.now, latency.values, latencyIndex) : undefined;
 
   const listState = (row: Route) => {
     if (!row.enabled) return { enabled: false, detail: "线路开关已关闭。" };
     const account = inventory.accounts.find((item) => item.account.id === row.accountId);
-    if (account && !account.account.plan.enabled) return { enabled: false, detail: "账户已停用，线路开关仍为启用。" };
-    if (row.state === "policy-disabled") return { enabled: false, detail: "账户额度或策略限制了此线路，线路开关仍为启用。" };
+    if (account && !account.account.plan.enabled) return { enabled: false, label: "账户已停用", detail: "账户已停用，线路开关仍为启用。" };
+    if (row.state === "policy-disabled") return { enabled: false, label: "策略限制", detail: "账户额度或策略限制了此线路，线路开关仍为启用。" };
     if (row.state === "temporarily-suspended" || paused(row.entryId) || (!row.landingGroup?.active && landingIds(row).some(paused)) || (!!row.relayId && paused(row.relayId))) {
-      return { enabled: false, detail: "相关入口、中转或落地暂时停用，线路开关仍为启用。" };
+      return { enabled: false, label: "节点临时停用", detail: "相关入口、中转或落地暂时停用，线路开关仍为启用。" };
     }
     if (row.landingGroup?.active) {
       if (!row.landingGroup.applied) return { enabled: false, label: "待应用", detail: "等待入口应用当前落地组配置。" };
@@ -258,7 +293,7 @@ export function RouteWorkspace({
       .includes(trimmed);
   };
   const matchesFilter = (row: Route, f: string) =>
-    f === "all" || (f === "enabled" ? listState(row).enabled : !listState(row).enabled);
+    f === "all" || (f === "attention" ? Boolean(routeAttention?.has(row.id)) : f === "enabled" ? row.enabled : !row.enabled);
 
   const shown = rows.filter((row) => matchesFilter(row, filter) && matchesSearch(row, query));
   const activeLandingGroupRoutes = rows.filter((row) => row.landingGroup?.active).length;
@@ -266,10 +301,19 @@ export function RouteWorkspace({
   const groups = new Map<string, Route[]>();
   for (const row of shown) groups.set(row.entryId, [...(groups.get(row.entryId) ?? []), row]);
   const itemKey = (row: Route, landingId: string) => `server/${row.id}/${landingId}`;
-  const current = shown.find((row) => landingIds(row).some((landingId) => itemKey(row, landingId) === selected));
+  const requestedLanding = (row: Route, landingId?: string) => {
+    const ipv4 = row.ipv4EgressId;
+    if (ipv4 && landingId && (landingId === ipv4 ||
+        (row.landingGroup?.active && landingId === row.landingGroup.ipv4GroupId))) {
+      return ipv4;
+    }
+    return row.egressId;
+  };
+  const current = rows.find((row) => landingIds(row).some((landingId) => itemKey(row, landingId) === selected));
   const currentLandingId = current && landingIds(current).find((landingId) => itemKey(current, landingId) === selected);
   const currentProxyType = current ? proxyTypeLabel(current) : "";
   const currentPooled = current && !current.landingGroup?.active ? pooledSummary(current) : undefined;
+  const currentRelayAdmissionKnown = current?.activeRelayIds !== undefined || !current?.activeRelays;
   const currentDeliveryStage = current ? evaluateLiveRouteStage(inventory, current, latency.now) : undefined;
   const currentTroubleshootCauses = (() => {
     if (!current) return [] as string[];
@@ -311,6 +355,8 @@ export function RouteWorkspace({
       if (currentPooled) {
         if (currentPooled.blockedByEmptyPool) {
           causes.push(`中转池「${poolName(current.relayPoolId)}」暂无已准入的可用中转（线路已阻断，不会回退直连）。`);
+        } else if (currentPooled.awaitingAdmission) {
+          causes.push("入口或中转成员还在同步配置，当前没有已准入的候选。");
         } else {
           for (const path of currentPooled.paths) {
             if (path.telemetry.state === "unhealthy") {
@@ -348,8 +394,21 @@ export function RouteWorkspace({
   );
 
   useEffect(() => {
+    if (!visible || !routeListRequest || routeListRequest.seq === lastHandledListRequest.current) return;
+    lastHandledListRequest.current = routeListRequest.seq;
+    returnFocusRef.current = null;
+    setFilter(routeListRequest.filter);
+    setQuery("");
+    setSelected("");
+    setDeleteKey("");
+    setLandingHighlighted(false);
+    setPendingFocus(null);
+  }, [routeListRequest, visible]);
+
+  useEffect(() => {
     if (!visible || !focusRouteRequest || focusRouteRequest.seq === lastHandledFocusSeq.current) return;
     lastHandledFocusSeq.current = focusRouteRequest.seq;
+    returnFocusRef.current = null;
     setDeleteKey("");
     const target = inventory.routes.find(
       (row) =>
@@ -361,7 +420,7 @@ export function RouteWorkspace({
       if (!matchesFilter(target, filter)) setFilter("all");
       if (query && !matchesSearch(target, query)) setQuery("");
       setLandingHighlighted(false);
-      setSelected(itemKey(target, target.egressId));
+      setSelected(itemKey(target, requestedLanding(target, focusRouteRequest.egressId)));
       setPendingFocus(null);
       onFocusRouteResolved?.(focusRouteRequest.seq);
     } else {
@@ -384,7 +443,7 @@ export function RouteWorkspace({
     if (!matchesFilter(target, filter)) setFilter("all");
     if (query && !matchesSearch(target, query)) setQuery("");
     setLandingHighlighted(false);
-    setSelected(itemKey(target, target.egressId));
+    setSelected(itemKey(target, requestedLanding(target, pendingFocus.egressId)));
     const resolvedSeq = pendingFocus.seq;
     setPendingFocus(null);
     onFocusRouteResolved?.(resolvedSeq);
@@ -407,14 +466,14 @@ export function RouteWorkspace({
     }
   };
 
-  const closeInspector = () => {
+  const closeInspector = useCallback(() => {
     setDeleteKey("");
     setSelected("");
     setLandingHighlighted(false);
     const trigger = returnFocusRef.current;
     returnFocusRef.current = null;
-    if (trigger?.isConnected) trigger.focus();
-  };
+    (trigger?.isConnected ? trigger : searchInputRef.current)?.focus();
+  }, []);
 
   useEffect(() => {
     if (!visible || !current || landingFocusSeq === 0 || landingFocusSeq === lastHandledLandingFocusSeq.current) return;
@@ -430,16 +489,11 @@ export function RouteWorkspace({
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (document.querySelector('[role="dialog"], [role="listbox"]')) return;
       event.preventDefault();
-      setDeleteKey("");
-      setSelected("");
-      setLandingHighlighted(false);
-      const trigger = returnFocusRef.current;
-      returnFocusRef.current = null;
-      if (trigger?.isConnected) trigger.focus();
+      closeInspector();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isInspectorOpen]);
+  }, [closeInspector, isInspectorOpen]);
 
   const reason = (row: Route, landingId: string) => {
     if (!row.enabled) return "该线路已停用。";
@@ -507,11 +561,12 @@ export function RouteWorkspace({
               </button>
             ) : null}
           </div>
-          <div className="gl-segment" role="group" aria-label="按线路状态筛选" title="启用表示线路开关和已知限制状态，实际连通性以检测结果为准。">
+          <div className="gl-segment" role="group" aria-label="按线路状态筛选" title="按线路开关筛选；需关注包含阻断、待核验和已知探活异常。">
             {[
               ["all", "全部"],
-              ["enabled", "启用"],
-              ["disabled", "停用"],
+              ["enabled", "开关开启"],
+              ["disabled", "开关关闭"],
+              ...(routeAttention ? [["attention", `需关注（${routeAttention.size}）`]] : []),
             ].map(([id, text]) => (
               <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}>
                 {text}
@@ -588,7 +643,11 @@ export function RouteWorkspace({
                 {group.flatMap((row) =>
                   landingIds(row).map((landingId, index) => {
                     const key = itemKey(row, landingId);
-                    const status = listState(row);
+                    const status = evaluateLiveRouteStage(inventory, row, latency.now);
+                    const attention = routeAttention?.get(row.id);
+                    const attentionReason = !attention?.landingId || attention.landingId === landingId
+                      ? attention?.reason
+                      : undefined;
                     const summary = pooledSummary(row);
                     const leg = legLandingGroupInfo(row, landingId);
                     const name = groupedName(row, landingId);
@@ -614,8 +673,8 @@ export function RouteWorkspace({
                         <td>
                           <div className="gl-route-heading">
                             <div className="gl-route-title-row">
-                              <span className="gl-status" data-tone={status.tone ?? (status.enabled ? "good" : "muted")} title={status.detail}>
-                                {status.label ?? (status.enabled ? "启用" : "停用")}
+                              <span className="gl-status" data-tone={status.tone} title={status.detail}>
+                                {status.label}
                               </span>
                               <button
                                 type="button"
@@ -680,6 +739,9 @@ export function RouteWorkspace({
                               <small className="gl-route-meta" title={meta}>
                                 {meta}
                               </small>
+                            ) : null}
+                            {filter === "attention" && attentionReason && attentionReason !== status.label ? (
+                              <small className="gl-route-meta">{attentionReason}</small>
                             ) : null}
                           </div>
                         </td>
@@ -768,7 +830,7 @@ export function RouteWorkspace({
                   ? inventory.accounts.length === 0
                     ? "还没有账户"
                     : "还没有配置转发线路"
-                  : "没有匹配的线路"}
+                  : filter === "attention" && !query ? "当前没有需关注线路" : "没有匹配的线路"}
               </h3>
               {rows.length === 0 && inventory.accounts.length === 0 ? (
                 <p>请先在「账户与订阅」创建账户，再新增线路。</p>
@@ -1024,7 +1086,8 @@ export function RouteWorkspace({
                       ? "由他线隐藏"
                       : "已保留",
                 },
-                { title: "状态", value: listState(current).label ?? (listState(current).enabled ? "启用" : "停用") },
+                { title: "线路开关", value: current.enabled ? "开启" : "关闭" },
+                { title: "运行状态", value: currentDeliveryStage?.label ?? "未确认" },
               ] as Array<{ title: string; value: string; nodeId?: string }>
             ).map(({ title, value, nodeId }) => (
               <div key={title}>
@@ -1033,7 +1096,6 @@ export function RouteWorkspace({
               </div>
             ))}
           </div>
-          <p className="gl-context-copy">{listState(current).detail}</p>
           <p className="gl-context-copy">{current.udp ? "UDP 已配置，节点应用后写入订阅；请刷新订阅。" : "UDP 未启用。"} UDP 443 保持阻断。</p>
           <p className="gl-context-copy">
             {current.hideNative
@@ -1088,7 +1150,7 @@ export function RouteWorkspace({
                             #{path.memberOrder} <NodeLabel name={nodeName(path.relayNodeId)} regionCode={regions?.get(path.relayNodeId)} />
                           </strong>
                           <small className="gl-route-meta">
-                            回执：{path.admitted ? "已准入" : path.memberDrained ? "已排空" : path.nodeSuspended ? "节点停用" : "未准入"}
+                            {relayAdmissionLabel(path, currentRelayAdmissionKnown)}
                           </small>
                         </div>
                         <div className="gl-route-pool-path-metric">
@@ -1113,6 +1175,9 @@ export function RouteWorkspace({
                           </small>
                         </div>
                       </div>
+                      {!path.admitted && currentRelayAdmissionKnown ? (
+                        <p className="gl-secondary">{relayNotAdmittedEvidence(path)}</p>
+                      ) : null}
                       {path.telemetry.state === "unhealthy" && path.telemetry.lastErrorReason ? (
                         <p className="gl-inline-error">最近探活失败原因：{privacy.sanitizeMessage(path.telemetry.lastErrorReason)}</p>
                       ) : null}

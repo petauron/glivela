@@ -371,7 +371,7 @@ describe("Unified Routes Workspace (#250)", () => {
 
     const actions = container.querySelector(".gl-overview-first-setup .gl-overview-card-actions")!;
     await act(async () => findButtonByText(actions, "新增双跳线路").click());
-    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain("新增线路（经典表单）");
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain("新增转发线路");
     expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain("双跳代理");
   });
 
@@ -401,7 +401,13 @@ describe("Unified Routes Workspace (#250)", () => {
     await act(async () => findButtonByText(container, "创建首个账户").click());
     const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
     await act(async () => setInputValue(dialog.querySelector('input[placeholder="例如：家庭主账户"]')!, "首次体验"));
-    await act(async () => dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    const recommended = findButtonByText(dialog, "选择已就绪入口");
+    await act(async () => {
+      recommended.focus();
+      recommended.click();
+    });
+    expect(dialog.querySelectorAll(".gl-create-account-entries input:checked")).toHaveLength(1);
+    expect(document.activeElement).toBe(dialog.querySelector(".gl-create-account-entries input:checked"));
     await act(async () => findButtonByText(dialog, "创建账户").click());
     await flush();
 
@@ -410,6 +416,33 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(findButtonByText(subscription, "查看订阅链接")).toBeTruthy();
     expect(container.textContent).not.toContain("synthetic-first-account-token");
     expect(linkReads).toBe(0);
+
+    await act(async () => findNavButton(container, "线路").click());
+    await act(async () => findButtonByText(container.querySelector(".gl-page-actions")!, "新增线路").click());
+    await act(async () => findButtonByText(document.body, "单跳 · 一台节点").click());
+    await flush();
+    expect(container.textContent).toContain("单跳由同一台入口接入和出网");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(linkReads).toBe(0);
+
+    await act(async () => findNavButton(container, "节点").click());
+    const shortcut = findButtonByText(container.querySelector('[aria-label="常用操作"]')!, "新增线路");
+    await act(async () => {
+      shortcut.focus();
+      shortcut.click();
+    });
+    const routeDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(routeDialog).not.toBeNull();
+    expect(findNavButton(container, "节点").getAttribute("aria-current")).toBe("page");
+    const close = routeDialog.querySelector<HTMLButtonElement>('[data-slot="sheet-close"]')!;
+    await act(async () => {
+      close.focus();
+      close.click();
+    });
+    await flush();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(findNavButton(container, "节点").getAttribute("aria-current")).toBe("page");
+    expect(document.activeElement).toBe(shortcut);
   });
 
   it("preserves list search, filter, and selected detail across view switches, aborts link-speeds when leaving list, and suppresses hidden inspector overlay", async () => {
@@ -450,7 +483,7 @@ describe("Unified Routes Workspace (#250)", () => {
 
     const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="搜索线路"]')!;
     await act(async () => setInputValue(searchInput, "新加坡"));
-    const filterEnabled = findButtonByText(container.querySelector('[aria-label="按线路状态筛选"]')!, "启用");
+    const filterEnabled = findButtonByText(container.querySelector('[aria-label="按线路状态筛选"]')!, "开关开启");
     await act(async () => filterEnabled.click());
     const directRow = container.querySelector<HTMLElement>('tr[data-route-id="rt-direct-1"]')!;
     await act(async () => directRow.click());
@@ -469,7 +502,7 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(linkSpeedSignals.length).toBeGreaterThan(signalCountWhileHidden);
     expect(container.querySelector<HTMLInputElement>('input[aria-label="搜索线路"]')?.value).toBe("新加坡");
     expect(
-      findButtonByText(container.querySelector('[aria-label="按线路状态筛选"]')!, "启用").getAttribute("aria-pressed"),
+      findButtonByText(container.querySelector('[aria-label="按线路状态筛选"]')!, "开关开启").getAttribute("aria-pressed"),
     ).toBe("true");
     expect(container.querySelector<HTMLElement>('aside[aria-label="线路详情"]')?.dataset.routeId).toBe("rt-direct-1");
   });
@@ -599,7 +632,7 @@ describe("Unified Routes Workspace (#250)", () => {
 
     // From default 线路概览, click header 新增线路 -> switch to classic form -> save with post-write refresh failure
     await act(async () => findButtonByText(container.querySelector(".gl-page-actions")!, "新增线路").click());
-    await act(async () => findButtonByText(document.body, "切换到经典表单").click());
+    await act(async () => findButtonByText(document.body, "单条转发 · 指定出口").click());
     const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
     await act(async () => {
       setSelectValue(dialog.querySelector<HTMLSelectElement>('select[aria-label="账户"]')!, "acct-2");
@@ -666,12 +699,19 @@ describe("Unified Routes Workspace (#250)", () => {
 
   it("enforces readOnly prop on GlivelaControl even when inventory.state is owned without showing unowned-takeover alert, while keeping topology flow toggle enabled", async () => {
     const server = unifiedInventory({ state: "owned" });
+    const statusReads: string[] = [];
+    let credentialReads = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
         const op = String(url).split("/v1/admin/")[1];
         const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
         if (op === "business") return jsonRes(structuredClone(server));
+        if (op === "subscription-order") {
+          statusReads.push(String(body.accountId));
+          return jsonRes({ revision: "1", inventory: "synthetic", available: false, items: [] });
+        }
+        if (op === "account-subscription") credentialReads += 1;
         if (op === "link-speeds") {
           if (body.afterRevision) return waitForAbort(init?.signal);
           return jsonRes({ revision: "1", channels: [], tests: [] });
@@ -695,6 +735,19 @@ describe("Unified Routes Workspace (#250)", () => {
     await flush();
     expect(findButtonByText(container, "新增中转池").disabled).toBe(true);
     expect(findButtonByText(container, "编辑池").disabled).toBe(true);
+
+    await act(async () => findNavButton(container, "账户与订阅").click());
+    await flush();
+    const accounts = container.querySelector<HTMLElement>(".gl-tab-body:not([hidden])")!;
+    const statusButtons = [...accounts.querySelectorAll<HTMLButtonElement>(".gl-row-actions button")]
+      .filter((button) => button.textContent?.trim() === "查看订阅状态");
+    expect(statusButtons).toHaveLength(2);
+    expect(statusButtons[1].disabled).toBe(false);
+    await act(async () => statusButtons[1].click());
+    await flush();
+    expect(statusReads.at(-1)).toBe("acct-2");
+    expect(findButtonByText(accounts, "查看订阅链接").disabled).toBe(true);
+    expect(credentialReads).toBe(0);
   });
 
   it("renders full route paths in「线路列表」, opens existing LandingGroupRouteEditor directly via row「管理落地」, runs prepare/probe/activate flow, and closes on Escape", async () => {

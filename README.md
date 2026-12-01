@@ -34,7 +34,7 @@ private authenticated control channel; proxy traffic stays on its configured pat
 
 ### 面板管理者最短路径（以当前实现为准）
 
-**第一次使用**可以先跑通单跳代理，只启用入口角色。在「节点」创建首个账户，然后直接到「订阅访问」导入客户端。需要独立出口时，在「线路概览」点击「新增双跳线路」。[从全新安装到第一条单跳订阅](docs/fresh-install.md)
+**第一次使用**可以先跑通单跳代理，只启用入口角色。在「节点」创建首个账户，然后直接到「订阅访问」导入客户端。需要独立出口时，在「线路 → 新增线路」选择「单条转发 · 指定出口」。[从全新安装到第一条单跳订阅](docs/fresh-install.md)
 
 1. **安装控制端与统一节点端**：通过 Vastora 安装 Glivela 控制端和统一 `Glivela Node` 节点端。统一节点端安装后仅等待登记，**不会自动启动任何代理 worker**，后续按需启用入口或落地角色（见 [Installing a unified node](docs/operator-configuration.md#installing-a-unified-node)）。
 2. **让控制端业务进入 `owned` 状态（二选一）**：
@@ -54,10 +54,12 @@ private authenticated control channel; proxy traffic stays on its configured pat
    - 如需将流量从入口转发到固定出口或中转池，进入「线路」点击「新增线路」，创建双跳代理（入口 → 出口）、三跳代理（经中转池）或落地组线路。配置保存后在「账户与订阅」同步确认该线路已进入可发布清单，并查看节点应用与线路核验状态。
 5. **获取链接并从客户端导入验证**：在「账户与订阅」手动点击「查看订阅链接」显式读取凭据，按客户端选择复制链接（`通用订阅（仅节点）`、`OpenClash / Mihomo` 或 `Shadowrocket 小火箭` 两步配置），在客户端刷新订阅并发起真实 HTTPS 访问验证。控制端「已应用 / 已核验」不能替代真实客户端连通验收。
 
-Keep bootstrap files, certificates, protocol credentials and state outside the source checkout.
+将启动配置、证书、协议凭据和运行状态保存在源码仓库之外。
 
-- [Fresh controller initialization](docs/fresh-install.md)
-- [Unified node & operator configuration](docs/operator-configuration.md)
+## 操作与维护文档
+
+- [从全新安装到第一条单跳订阅](docs/fresh-install.md)
+- [统一节点与运维配置（含升级时保留订阅显示名称）](docs/operator-configuration.md)
 - [One-time offline legacy export (migration)](tools/legacy-export/README.md)
 - [Native init adapters](docs/native-init.md)
 - [Panel access](docs/panel-access.md)
@@ -65,6 +67,7 @@ Keep bootstrap files, certificates, protocol credentials and state outside the s
 - [IPv6-priority composite routes](docs/composite-routes.md)
 - [Landing groups](docs/landing-groups.md)
 - [Server-owned transport resources](docs/server-transport-ownership.md)
+- [Server forwarding through a shared public SS2022 listener](docs/server-public-transport.md)
 - [Dynamic relay pools and topology](docs/relay-pools.md)
 - [Managed UDP forwarding](docs/udp-forwarding.md)
 - [Manual subscription order](docs/subscription-order.md)
@@ -97,16 +100,7 @@ records, deployments, credentials, subscription URLs and real fleet inventory do
 not belong in this repository. Node labels are operator-provided; Glivela does not
 maintain a vendor-specific alias list.
 
-## License
-
-Apache-2.0. Bundled third-party programs retain their own licenses and notices.
-
-Retaining issued subscription labels and an existing host guard during upgrades:
-[operator-owned configuration](docs/operator-configuration.md).
-
-- [Server forwarding through a shared public SS2022 listener](docs/server-public-transport.md)
-
-### Proxy route types
+## Proxy route types
 
 Glivela supports three route types.
 
@@ -146,3 +140,7 @@ The Full profile includes policy groups and rules, without DNS, TUN, listeners o
 Shadowrocket 重度分流：在客户端选择「Shadowrocket 小火箭（附带 Aethersailor 原生配置）」后，先点击「复制节点订阅链接」在首页导入配套节点订阅（`?format=shadowrocket&profile=nodes`），再点击「复制原生配置链接」在配置页下载原生 `.conf`（`?format=shadowrocket&profile=aethersailor`）。保留原配置并合并已有 DNS、公司与内网优先规则后使用；下载配置不会自动完成本地合并。
 
 小火箭原生兼容范围：保留分类、策略组及规则顺序；不支持上游 `DOMAIN-REGEX` 和 `SRC-PORT`。未匹配流量继续匹配后续规则或兜底策略，不保证与 OpenClash 完全等价。
+
+## License
+
+Apache-2.0. Bundled third-party programs retain their own licenses and notices.

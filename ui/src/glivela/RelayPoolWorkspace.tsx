@@ -42,7 +42,7 @@ import { RouteOverview } from "./RouteOverview";
 import { RouteWorkspace } from "./RouteWorkspace";
 import { LandingGroupWorkspace, landingGroupTopology } from "./LandingGroups";
 import type { RouteCanvasPreset } from "./route-canvas-model";
-import { accountDisplayLabel } from "./route-delivery";
+import { accountDisplayLabel, type RouteAttention } from "./route-delivery";
 import { usePrivacy } from "./PrivacyContext";
 
 export type RouteWorkspaceView = "overview" | "list" | "topology" | "manage";
@@ -87,6 +87,9 @@ export function RelayPoolWorkspace({
   onCreateRoute,
   onCreateTwoHop,
   onCreateAccount,
+  routeAttention,
+  routeListRequest,
+  onOpenRouteDetail,
 }: {
   inventory: Inventory;
   names: Map<string, string>;
@@ -115,6 +118,9 @@ export function RelayPoolWorkspace({
   onCreateRoute?: (preset?: RouteCanvasPreset) => void;
   onCreateTwoHop?: () => void;
   onCreateAccount?: () => void;
+  routeAttention?: ReadonlyMap<string, RouteAttention>;
+  routeListRequest?: { seq: number; filter: "all" | "attention" };
+  onOpenRouteDetail?: (route: Inventory["routes"][number], landingId?: string) => void;
 }) {
   const privacy = usePrivacy();
   const manage = useControlRequest();
@@ -498,9 +504,9 @@ export function RelayPoolWorkspace({
           <summary>
             <strong>单跳代理</strong>
             <small>入口兼作出口</small>
-            <span>{nativeEntries.length} 个已配置入口</span>
+            <span>{nativeEntries.length} 个账户已授权入口</span>
           </summary>
-          <p>各协议的发布状态见对应账户订阅。</p>
+          <p>这里统计获得账户授权的入口。实际发布状态见对应账户的订阅清单。</p>
           <ul className="gl-overview-route-list" aria-label="已配置的单跳代理">
             {nativeEntries.map(([entryId, accountIds]) => (
               <li className="gl-overview-route-row" key={entryId}>
@@ -545,6 +551,8 @@ export function RelayPoolWorkspace({
           onCreateRoute={onCreateRoute ? () => onCreateRoute() : undefined}
           onCreateTwoHop={onCreateTwoHop}
           onCreateAccount={onCreateAccount}
+          onOpenRouteDetail={onOpenRouteDetail}
+          singleHopEntryCount={nativeEntries.length}
         />
       ) : null}
 
@@ -561,6 +569,8 @@ export function RelayPoolWorkspace({
             active={active && view === "list"}
             visible={active && view === "list"}
             focusRouteRequest={focusRouteRequest}
+            routeAttention={routeAttention}
+            routeListRequest={routeListRequest}
             onFocusRouteResolved={onFocusRouteResolved}
             onRefreshInventory={onRefreshInventory}
             onOpenAccountSubscription={onOpenAccountSubscription}
@@ -667,7 +677,7 @@ export function RelayPoolWorkspace({
                           {poolDisplayName(pool)} <small>（{privacy.identifier(pool.id)} · rev {pool.revision}）</small>
                         </h3>
                         <p className="gl-context-copy">
-                          策略 leastLoad：期望并发 {pool.strategy.expected} · 最大 RTT {pool.strategy.maxRttMs}ms · 容差{" "}
+                          按负载选路 · 目标候选数 {pool.strategy.expected} · 最大往返延迟 {pool.strategy.maxRttMs} ms · 容差{" "}
                           {pool.strategy.tolerance ?? 0} · 关联线路 {pool.routeIds.length} 条
                         </p>
                       </div>

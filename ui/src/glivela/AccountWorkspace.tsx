@@ -7,11 +7,13 @@ import { SubscriptionAccess } from "./SubscriptionAccess";
 import { SubscriptionOrderEditor } from "./SubscriptionOrder";
 import { amount, formatNodeWithFlag, used } from "./control-format";
 import type { Inventory } from "./control-types";
+import { routeTopologyKind } from "./relay-pool-model";
 import {
   accountDisplayLabel,
   deliveredRouteDisplayLabel,
   diagnoseEmptySubscription,
   evaluateTrackedRoutesInSubscription,
+  routeSubscriptionItemId,
   type DeliveredRouteRef,
   type RecentRouteDelivery,
   type SubscriptionOrderStatus,
@@ -37,6 +39,7 @@ export function AccountWorkspace({
   onRefreshInventory,
   onOpenNodes,
   onOpenRoutes,
+  onOpenSubscriptionStatus,
   onViewRoute,
   onCreate,
 }: {
@@ -61,6 +64,7 @@ export function AccountWorkspace({
   onRefreshInventory?: () => void | Promise<boolean>;
   onOpenNodes?: () => void;
   onOpenRoutes?: () => void;
+  onOpenSubscriptionStatus: (accountId: string) => void;
   onViewRoute?: (routeId: string, accountId?: string) => void;
   onCreate: () => void;
 }) {
@@ -198,7 +202,7 @@ export function AccountWorkspace({
     subscriptionHeadingRef.current?.focus?.({ preventScroll: false });
   }, [active, closed, current, pendingSubscriptionFocusSeq]);
 
-  const subscription = (id: string) => {
+  const readSubscriptionLink = (id: string) => {
     if (!select(id)) return;
     void save("account-subscription", { accountId: id });
   };
@@ -270,10 +274,27 @@ export function AccountWorkspace({
   const anyTrackedUnpublished = trackedPublishChecks.some((check) => check.status !== "published");
   const allTrackedPublished =
     trackedPublishChecks.length > 0 && trackedPublishChecks.every((check) => check.status === "published");
-  const accountPublishableCount =
+  const publishedItems =
     currentOrderMatchesAccount?.phase === "loaded" && currentOrderMatchesAccount.view?.available
-      ? currentOrderMatchesAccount.view.items.length
-      : 0;
+      ? currentOrderMatchesAccount.view.items
+      : undefined;
+  const accountPublishableCount = publishedItems?.length ?? 0;
+  const publishedBreakdown = useMemo(() => {
+    if (!publishedItems?.length) return "";
+    const routeKindsById = new Map(inventory.routes
+      .filter((route) => route.accountId === current?.account.id)
+      .map((route) => [routeSubscriptionItemId(route.id), routeTopologyKind(route)]));
+    const counts = { native: 0, "two-hop": 0, pooled: 0, "legacy-three-hop": 0, unknown: 0 };
+    for (const item of publishedItems) {
+      if (item.kind === "native") counts.native += 1;
+      else if (item.kind === "route") counts[routeKindsById.get(item.id) ?? "unknown"] += 1;
+      else counts.unknown += 1;
+    }
+    const parts = [`单跳 ${counts.native}`, `双跳 ${counts["two-hop"]}`, `三跳 ${counts.pooled}`];
+    if (counts["legacy-three-hop"] > 0) parts.push(`固定中转 ${counts["legacy-three-hop"]}`);
+    if (counts.unknown > 0) parts.push(`类型待确认 ${counts.unknown}`);
+    return parts.join(" · ");
+  }, [current?.account.id, inventory.routes, publishedItems]);
   const needsOrderRecovery =
     !currentOrderMatchesAccount ||
     currentOrderMatchesAccount.phase === "idle" ||
@@ -401,8 +422,8 @@ export function AccountWorkspace({
                     </td>
                     <td>
                       <div className="gl-row-actions">
-                        <Button variant="outline" disabled={disabled} onClick={() => subscription(item.account.id)}>
-                          查看订阅
+                        <Button type="button" variant="outline" onClick={() => onOpenSubscriptionStatus(item.account.id)}>
+                          查看订阅状态
                         </Button>
                         <Button variant="outline" onClick={() => select(item.account.id)}>
                           编辑配置
@@ -543,7 +564,7 @@ export function AccountWorkspace({
                 </p>
               ) : accountPublishableCount > 0 ? (
                 <p className="gl-context-copy">
-                  本账户订阅当前有 <strong>{accountPublishableCount}</strong> 个可发布节点
+                  本账户订阅当前有 <strong>{accountPublishableCount}</strong> 个可发布节点（{publishedBreakdown}）
                   {anyTrackedUnpublished ? "（请在下方逐条核对本次线路）" : ""}。
                 </p>
               ) : (
@@ -644,12 +665,12 @@ export function AccountWorkspace({
               ) : null}
             </div>
 
-            <p>订阅链接含访问凭据，请私下保存（仅在点击下方按钮后向控制端读取）。</p>
+            <p>点「查看订阅链接」后可复制到客户端。链接含访问凭据，请私下保存。导入后选择目标节点并试连。</p>
             <Button
               variant="outline"
               className="gl-wide"
               disabled={disabled}
-              onClick={() => subscription(current.account.id)}
+              onClick={() => readSubscriptionLink(current.account.id)}
             >
               <ExternalLink />
               查看订阅链接

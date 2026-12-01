@@ -504,7 +504,7 @@ describe("Glivela UI node flag rendering", () => {
           />,
         ),
       );
-      const startBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("新建入口组"));
+      const startBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("批量转发 · 双跳或三跳"));
       await act(async () => startBtn?.click());
       const entryCard = container.querySelector('[data-candidate-id="entry-jp"]');
       expect(entryCard?.textContent).toContain("🇯🇵 Synthetic Tokyo");
