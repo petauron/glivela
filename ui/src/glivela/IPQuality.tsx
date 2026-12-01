@@ -12,7 +12,7 @@ import { usePrivacy } from "./PrivacyContext";
 
 const errors: Record<string, string> = { timeout: "检测超时", docker_unavailable: "节点未准备好已审核的检测镜像或 Docker 不可用", download_failed: "固定版本检测镜像未能下载", invalid_report: "检测未返回匹配此 IP 的有效报告", ip_changed: "实际出口 IP 已变化", detection_failed: "检测或容器清理未确认", target_changed: "节点配置或目标已变化", interrupted: "检测已中断" };
 
-export function useIPQuality(active: boolean, preload = false) {
+export function useIPQuality(active: boolean, preload = false, visible = true) {
   const request = useControlRequest();
   const [results, setResults] = useState<QualityResults>();
   const [error, setError] = useState("");
@@ -28,24 +28,44 @@ export function useIPQuality(active: boolean, preload = false) {
       setError("");
     }
   }, [request]);
-  const batchPending = results?.batch?.items.some(qualityBatchPending);
-  const checkPending = results?.checks.some(check => check.state === "pending" || check.state === "running");
-  const pollDelay = batchPending ? 3000 : checkPending ? 1000 : 5000;
+  const batchPending = results?.batch?.items.some(qualityBatchPending) ?? false;
+  const checkPending = results?.checks.some(check => check.state === "pending" || check.state === "running") ?? false;
+  const hasPending = batchPending || checkPending;
+  const pollDelay = batchPending ? 3000 : 1000;
   useEffect(() => {
-    if (!active) return;
+    if (!active || !visible) return;
     const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
     const load = async () => {
+      if (document.hidden || abort.signal.aborted) return;
       try { await refresh(abort.signal); }
       catch (failure) { if (!abort.signal.aborted && !pending.current) setError(failure instanceof Error ? failure.message : "读取评测失败"); }
-      finally { if (!abort.signal.aborted) timer = setTimeout(() => void load(), pollDelay); }
     };
     void load();
-    return () => { abort.abort(); clearTimeout(timer); };
-  }, [active, refresh, pollDelay]);
+    const onVisibility = () => {
+      if (!document.hidden && !abort.signal.aborted) void load();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => { document.removeEventListener("visibilitychange", onVisibility); abort.abort(); };
+  }, [active, visible, refresh]);
+  // Poll only while a single or batch IP quality check is actually running.
+  useEffect(() => {
+    if (!active || !visible || !hasPending) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      if (abort.signal.aborted) return;
+      if (!document.hidden) {
+        try { await refresh(abort.signal); }
+        catch (failure) { if (!abort.signal.aborted && !pending.current) setError(failure instanceof Error ? failure.message : "读取评测失败"); }
+      }
+      if (!abort.signal.aborted) timer = setTimeout(() => void poll(), pollDelay);
+    };
+    timer = setTimeout(() => void poll(), pollDelay);
+    return () => { abort.abort(); if (timer !== undefined) clearTimeout(timer); };
+  }, [active, visible, hasPending, pollDelay, refresh]);
   // One-shot silent preload for non-polling tabs when some nodes lack a Vastora site region.
   useEffect(() => {
-    if (active || !preload || results || preloaded.current) return;
+    if (active || !visible || !preload || results || preloaded.current || document.hidden) return;
     const abort = new AbortController();
     const sequence = ++requestSequence.current;
     void request<QualityResults>("ip-quality", {}, abort.signal)
@@ -59,7 +79,7 @@ export function useIPQuality(active: boolean, preload = false) {
         if (!abort.signal.aborted) preloaded.current = true;
       });
     return () => { abort.abort(); };
-  }, [active, preload, results, request]);
+  }, [active, visible, preload, results, request]);
   const submit = async (body: unknown, fallback: string) => {
     if (pending.current) return false;
     pending.current = true;

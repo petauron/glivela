@@ -7,15 +7,15 @@ import { ControlAccessProvider } from "./ControlAccess";
 
 // The signed application UI is mounted directly. Center only provides the
 // authenticated transport; Glivela remains the sole business backend.
-export function GlivelaLauncher({ data, applications, language, onManage, onUpgrade }: {
-  data: AppData; applications: Application[]; language: Language;
+export function GlivelaLauncher({ data, applications, language, active = true, onManage, onUpgrade }: {
+  data: AppData; applications: Application[]; language: Language; active?: boolean;
   onManage?: (application: Application) => void; onUpgrade?: (application: Application) => void;
 }) {
   const zh = language === "zh-CN";
   const controllers = applications.filter(application => data.services.some(service => service.applicationId === application.id && service.name === "controller" && service.protocol === "https"));
   if (controllers.length === 1 && controllers[0].status === "running") {
     const application = controllers[0];
-    return <ControlAccessProvider key={application.id} applicationId={application.id}><GlivelaControl agents={data.agents} sites={data.sites} /></ControlAccessProvider>;
+    return <ControlAccessProvider key={application.id} applicationId={application.id}><GlivelaControl agents={data.agents} hostActive={active} sites={data.sites} /></ControlAccessProvider>;
   }
   return <section className="flex flex-col gap-3 p-4" data-app-workspace="vastora-official/glivela">
     <h1 className="text-xl font-semibold">Glivela</h1>

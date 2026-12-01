@@ -47,21 +47,49 @@ export function useNetworkOptimization(enabled: boolean) {
   }, [request]);
   useEffect(() => {
     alive.current = true;
-    if (enabled) void run({ action: "list" });
-    const timer = window.setInterval(() => { setNow(Date.now()); if (enabled && !document.hidden) void run({ action: "list" }); }, 5000);
-    return () => { alive.current = false; clearInterval(timer); active.current?.abort(); active.current = null; inFlight.current = false; };
+    if (!enabled) return () => { alive.current = false; active.current?.abort(); active.current = null; inFlight.current = false; };
+    if (!document.hidden) void run({ action: "list" });
+    const onVisibility = () => {
+      if (document.hidden) {
+        active.current?.abort();
+        active.current = null;
+        inFlight.current = false;
+      } else {
+        setNow(Date.now());
+        void run({ action: "list" });
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      alive.current = false;
+      document.removeEventListener("visibilitychange", onVisibility);
+      active.current?.abort();
+      active.current = null;
+      inFlight.current = false;
+    };
   }, [enabled, run]);
-  // Only while a user command is pending, refresh promptly; ordinary observation stays at 5 seconds.
+  // Only while a user command is pending, poll serially until completion or expiry; idle uses zero periodic requests.
   const hasPending = nodes.some(node => !!node.settings.command && !node.settings.result && Date.parse(node.settings.command.expiresAt) > now);
+  const hasSnapshot = nodes.some(node => Boolean(node.snapshot));
+  // Pure local display clock keeps the 120s snapshot freshness indicator accurate while idle without issuing HTTP requests.
+  useEffect(() => {
+    if (!enabled || hasPending || !hasSnapshot) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [enabled, hasPending, hasSnapshot]);
   useEffect(() => {
     if (!enabled || !hasPending) return;
-    let cancelled = false; let timer = 0; let attempts = 0;
+    let cancelled = false;
+    let timer = 0;
     const refresh = async () => {
       if (cancelled) return;
+      setNow(Date.now());
       if (!document.hidden) await run({ action: "list" });
-      if (!cancelled) { attempts++; timer = window.setTimeout(refresh, attempts < 20 ? 250 : 2000); }
+      if (!cancelled) timer = window.setTimeout(() => void refresh(), 1000);
     };
-    timer = window.setTimeout(refresh, 250);
+    timer = window.setTimeout(() => void refresh(), 1000);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [enabled, hasPending, run]);
   return { nodes: new Map(nodes.map(node => [node.nodeId, node])), error, busy, now, run };
@@ -106,13 +134,14 @@ function NetworkForm({ nodeId, control }: { nodeId: string; control: NetworkCont
     && (snap.bufferOnly || snap.sendMax >= chosenBuffer && snap.receiveMax >= chosenBuffer);
   const action = async (kind: "inspect" | "apply" | "restore") => {
     if (!view) return;
+    if ((kind === "apply" || kind === "restore") && !fresh(view, Date.now())) return;
     const body: Body = { action: kind, nodeId, expectedRevision: view.settings.revision || "0" };
     if (kind === "apply" || kind === "restore") { body.expected = snap?.fingerprint; body.confirm = kind === "apply" || confirmed; body.bufferBytes = kind === "apply" ? chosenBuffer : 0; }
     if (await control.run(body)) setConfirmed(false);
   };
   const budget = snap?.tcpBudget;
   const budgetAction = async (kind: "apply-tcp-budget" | "restore-tcp-budget") => {
-    if (!view || !snap || !current) return;
+    if (!view || !snap || !current || !fresh(view, Date.now())) return;
     await control.run({ action: kind, nodeId, expectedRevision: view.settings.revision || "0", expected: snap.fingerprint, confirm: true });
   };
   const command = view?.settings.command;

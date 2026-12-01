@@ -6,7 +6,7 @@ type Loader = (body: { refresh: boolean; force: boolean }, signal: AbortSignal) 
 export const latencyKey = (entry: string, landing: string, port = 1080, source = "", address = "") => `${entry}/${landing}/${port}${source ? `/${source}/${address}` : ""}`;
 const formatLatency = (value: number) => value > 0 && value < 0.1 ? "<0.1 ms" : value > 0 && value < 1 ? `${value.toFixed(1)} ms` : `${Math.round(value)} ms`;
 
-// Only the visible control page requests diagnostics. Samples are shared by
+// Only the visible consumer views request diagnostics. Samples are shared by
 // exact entry/landing/transport path, never once per account or table row.
 export function useRouteLatencies(enabled: boolean, load: Loader) {
   const [values, setValues] = useState<RouteLatency[]>([]);
@@ -15,19 +15,15 @@ export function useRouteLatencies(enabled: boolean, load: Loader) {
   const [now, setNow] = useState(Date.now());
   const request = useRef<AbortController | null>(null);
   const mounted = useRef(false);
-  const lastQueued = useRef(0);
   const refresh = useCallback(async (force = false) => {
     if (!enabled || document.hidden || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
-    const started = Date.now();
-    const queue = force || started - lastQueued.current >= 60_000;
     try {
-      const next = await load({ refresh: queue, force }, controller.signal);
+      const next = await load({ refresh: force, force }, controller.signal);
       if (!controller.signal.aborted) {
         setValues(next.latencies); setError(""); setNow(Date.now());
-        if (queue) lastQueued.current = started;
       }
     } catch {
       if (!controller.signal.aborted) setError("延迟刷新失败，已有结果可能过期；不影响线路配置。");
@@ -38,18 +34,30 @@ export function useRouteLatencies(enabled: boolean, load: Loader) {
       }
     }
   }, [enabled, load]);
+  const hasPending = values.some(value => value.state === "pending");
   useEffect(() => {
     mounted.current = true;
-    if (!enabled) return () => { mounted.current = false; };
-    void refresh();
+    if (!enabled) return () => { mounted.current = false; request.current?.abort(); request.current = null; };
+    void refresh(false);
     const visible = () => {
       if (document.hidden) request.current?.abort();
-      else void refresh();
+      else { setNow(Date.now()); void refresh(false); }
     };
-    const timer = window.setInterval(() => { setNow(Date.now()); void refresh(); }, 5_000);
     document.addEventListener("visibilitychange", visible);
-    return () => { mounted.current = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", visible); request.current?.abort(); request.current = null; };
+    return () => { mounted.current = false; document.removeEventListener("visibilitychange", visible); request.current?.abort(); request.current = null; };
   }, [enabled, refresh]);
+  useEffect(() => {
+    if (!enabled || !hasPending) return;
+    let cancelled = false;
+    let timer = 0;
+    const poll = async () => {
+      if (cancelled) return;
+      if (!document.hidden) await refresh(false);
+      if (!cancelled) timer = window.setTimeout(() => void poll(), 2_000);
+    };
+    timer = window.setTimeout(() => void poll(), 2_000);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [enabled, hasPending, refresh]);
   return { values: new Map(values.map(value => [latencyKey(value.entryId, value.landingId, value.port, value.source, value.address), value])), busy, error, now, refresh };
 }
 

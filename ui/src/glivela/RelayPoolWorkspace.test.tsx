@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { latencyKey, type RouteLatency } from "./RouteLatency";
-import type { Inventory, SocketCutoverPlan } from "./control-types";
+import type { BusinessTelemetryEvent, Inventory, SocketCutoverPlan } from "./control-types";
 import { GlivelaControl } from "./Control";
 import { ControlAccessProvider } from "./ControlAccess";
 import { RelayPoolWorkspace } from "./RelayPoolWorkspace";
@@ -24,7 +24,7 @@ function stubBusinessEvents() {
     onerror?: () => void;
     closed = false;
     constructor(readonly url: string) { sources.push(this); }
-    emit(inventory: Inventory) { this.onmessage?.({ data: JSON.stringify(inventory) }); }
+    emit(inventory: Inventory | BusinessTelemetryEvent) { this.onmessage?.({ data: JSON.stringify(inventory) }); }
     close() { this.closed = true; }
   }
   vi.stubGlobal("EventSource", TestEventSource);
@@ -2627,6 +2627,120 @@ it("prioritizes first-use setup card above empty relay-pool notice on RouteOverv
     expect(firstSetup?.querySelectorAll("button")).toHaveLength(1);
     expect(div.querySelector(".gl-empty")).toBeNull();
     expect(poolsSec?.textContent).toContain("暂未配置中转池");
+  } finally {
+    await act(async () => root.unmount());
+    div.remove();
+  }
+});
+
+it("negotiates scoped business SSE streams, stops reads when hostActive is false, and performs zero idle polling", async () => {
+  vi.useFakeTimers();
+  const baseNow = Date.parse("2026-11-30T12:00:00Z");
+  vi.setSystemTime(baseNow);
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+
+  const initialInv = fixtureInventory(baseNow);
+  initialInv.businessEventStream = true;
+  initialInv.businessEventScopes = ["state", "topology"];
+
+  const counts = { business: 0, ipQuality: 0, latencies: 0, network: 0 };
+  const sources = stubBusinessEvents();
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.endsWith("/ip-quality")) {
+        counts.ipQuality += 1;
+        return new Response(JSON.stringify({ targets: [], checks: [] }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/route-latencies")) {
+        counts.latencies += 1;
+        return new Response(JSON.stringify({ latencies: [] }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/network-optimization")) {
+        counts.network += 1;
+        return new Response(JSON.stringify({ nodes: [] }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/link-speeds")) {
+        return new Response(JSON.stringify({ revision: "0", tests: [], channels: [] }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/business")) {
+        counts.business += 1;
+        return new Response(JSON.stringify(initialInv), {
+          headers: {
+            "Content-Type": "application/json",
+            "X-Vastora-Business-Event-Scopes": "state,topology",
+          },
+        });
+      }
+      return new Response(JSON.stringify({}), { headers: { "Content-Type": "application/json" } });
+    }),
+  );
+
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  try {
+    await act(async () => {
+      root.render(<ControlAccessProvider applicationId="fixture-app"><GlivelaControl hostActive /></ControlAccessProvider>);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // On idle nodes page: latencies must not be requested; ip-quality and network-optimization run once and stop.
+    expect(counts.latencies).toBe(0);
+    const snapshotAfterInitial = { ...counts };
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(counts).toEqual(snapshotAfterInitial);
+
+    // Entering Routes overview negotiates ?scope=topology (overview renders live route traffic).
+    const routesNav = [...div.querySelectorAll("nav button")].find((b) => b.textContent?.trim() === "线路") as HTMLButtonElement;
+    await act(async () => routesNav.click());
+    expect(sources).toHaveLength(1);
+    expect(sources[0]!.url).toBe("/api/v1/applications/fixture-app/panel/v1/admin/business/events?scope=topology");
+
+    // Switching to Routes list negotiates ?scope=state and closes the previous stream.
+    await openWorkspaceView(div, "线路列表");
+    expect(sources[0]!.closed).toBe(true);
+    expect(sources).toHaveLength(2);
+    expect(sources[1]!.url).toBe("/api/v1/applications/fixture-app/panel/v1/admin/business/events?scope=state");
+
+    // Switching to Topology negotiates ?scope=topology and closes the previous state stream.
+    await openWorkspaceView(div, "拓扑图");
+    expect(sources[1]!.closed).toBe(true);
+    expect(sources).toHaveLength(3);
+    expect(sources[2]!.url).toBe("/api/v1/applications/fixture-app/panel/v1/admin/business/events?scope=topology");
+
+    // Initial full snapshot brings stream live, then compact telemetry event updates without closing the stream.
+    await act(async () => {
+      sources[2]!.emit(initialInv);
+      sources[2]!.emit({
+        businessEventStream: true,
+        businessEventKind: "telemetry",
+        routes: [
+          {
+            id: initialInv.routes[0]!.id,
+            trafficSample: {
+              startedAt: new Date(baseNow - 60_000).toISOString(),
+              sampledAt: new Date(baseNow + 5_000).toISOString(),
+              revision: "1",
+              uploadBytes: "2048",
+              downloadBytes: "4096",
+            },
+            settledIdle: true,
+          },
+        ],
+      });
+    });
+    expect(sources[2]!.closed).toBe(false);
+
+    // Covering the desktop window (hostActive=false) closes the SSE stream and triggers zero further requests.
+    const countsBeforeBackground = { ...counts };
+    await act(async () => {
+      root.render(<ControlAccessProvider applicationId="fixture-app"><GlivelaControl hostActive={false} /></ControlAccessProvider>);
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(sources[2]!.closed).toBe(true);
+    expect(sources).toHaveLength(3);
+    expect(counts).toEqual(countsBeforeBackground);
   } finally {
     await act(async () => root.unmount());
     div.remove();

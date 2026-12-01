@@ -210,9 +210,25 @@ export type Runtime = {
 
 export type Suspension = { reason: string; changedAt: string; resumeAt?: string };
 
+export type BusinessTelemetryRouteEvent = {
+  id: string;
+  trafficSample?: RouteTrafficSample;
+  cumulativeTraffic?: RouteCumulativeTraffic;
+  cleared?: boolean;
+  settledIdle?: boolean;
+};
+
+export type BusinessTelemetryEvent = {
+  businessEventStream: true;
+  businessEventKind: "telemetry";
+  routes?: BusinessTelemetryRouteEvent[];
+  observatoryPaths?: EntryObservatoryPathView[];
+};
+
 export type Inventory = {
   state: string;
   businessEventStream?: boolean;
+  businessEventScopes?: string[];
   availability?: { revision: string; nodes: Record<string, Suspension> };
   accounts: Account[];
   endpoints: { id: string; entryId: string; nodeId: string; name: string; retired: boolean; nextResetAt?: string }[];

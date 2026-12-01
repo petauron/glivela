@@ -16,8 +16,8 @@ type PathView = {
   pending: boolean; snapshot?: PathSnapshot; result?: { state: string; message: string };
 };
 
-export function PathMTU({ routeId, mode, landingId, landingName, landingRegionCode, disabled }: {
-  routeId: string; mode: string; landingId: string; landingName: string; landingRegionCode?: string; disabled: boolean;
+export function PathMTU({ routeId, mode, landingId, landingName, landingRegionCode, disabled, visible = true }: {
+  routeId: string; mode: string; landingId: string; landingName: string; landingRegionCode?: string; disabled: boolean; visible?: boolean;
 }) {
   const privacy = usePrivacy();
   const request = useControlRequest();
@@ -30,6 +30,7 @@ export function PathMTU({ routeId, mode, landingId, landingName, landingRegionCo
   const alive = useRef(false);
   const inFlight = useRef(false);
   const initialized = useRef(false);
+  const autoInspected = useRef(false);
   const syncForm = (next: PathView) => {
     setChoice(next.snapshot?.configured ? "manual" : "auto");
     setValue(next.snapshot?.configured ? String(next.snapshot.configured) : "");
@@ -57,18 +58,28 @@ export function PathMTU({ routeId, mode, landingId, landingName, landingRegionCo
     }
   }, [request, routeId, mode, landingId]);
   useEffect(() => {
-    alive.current = true; initialized.current = false;
-    void (async () => {
-      const next = await run("get");
-      if (next?.supported && next.online && !next.pending) await run("inspect", next);
-    })();
-    return () => { alive.current = false; active.current?.abort(); active.current = null; inFlight.current = false; };
-  }, [run]);
+    autoInspected.current = false;
+    initialized.current = false;
+  }, [routeId, mode, landingId]);
   useEffect(() => {
-    if (!view?.pending) return;
-    const timer = window.setInterval(() => { if (!document.hidden) void run("get"); }, 500);
+    alive.current = true;
+    if (!visible) return () => { alive.current = false; active.current?.abort(); active.current = null; inFlight.current = false; };
+    if (!document.hidden) {
+      void (async () => {
+        const next = await run("get");
+        if (!autoInspected.current && next?.supported && next.online && !next.pending) {
+          autoInspected.current = true;
+          await run("inspect", next);
+        }
+      })();
+    }
+    return () => { alive.current = false; active.current?.abort(); active.current = null; inFlight.current = false; };
+  }, [run, visible]);
+  useEffect(() => {
+    if (!visible || !view?.pending) return;
+    const timer = window.setInterval(() => { if (!document.hidden) void run("get"); }, 1000);
     return () => window.clearInterval(timer);
-  }, [view?.pending, run]);
+  }, [visible, view?.pending, run]);
   const snap = view?.snapshot;
   const min = view?.address.includes(":") ? 1280 : 576;
   const max = snap && snap.interfaceMtu > 0 ? snap.interfaceMtu : null;

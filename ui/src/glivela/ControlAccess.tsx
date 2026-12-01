@@ -1,7 +1,14 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 
 type Request = <T>(operation: string, body: unknown, signal?: AbortSignal) => Promise<T>;
-function client(base: string, managed: boolean): Request {
+const HOST_BUSINESS_EVENT_SCOPES_HEADER = "X-Vastora-Business-Event-Scopes";
+
+function parseScopesHeader(raw: string | null): string[] {
+  if (!raw) return [];
+  return raw.split(",").map((item) => item.trim()).filter(Boolean);
+}
+
+function client(base: string, managed: boolean, onHostScopes?: (scopes: string[]) => void): Request {
   return async <T,>(operation: string, body: unknown, signal?: AbortSignal): Promise<T> => {
     if (!/^[a-z-]+$/.test(operation)) throw new Error("应用操作无效。");
     const headers = new Headers({ "Content-Type": "application/json" });
@@ -32,17 +39,39 @@ function client(base: string, managed: boolean): Request {
       if (response.status === 502 || response.status === 503) throw new Error("Glivela 暂时无法连接，或应用访问更新尚未完成。请稍后重试或查看应用更新状态。");
       throw new Error("操作未确认，请刷新实际状态后重试。");
     }
+    if (managed && operation === "business" && onHostScopes) {
+      onHostScopes(parseScopesHeader(response.headers?.get?.(HOST_BUSINESS_EVENT_SCOPES_HEADER) ?? null));
+    }
     return response.json() as Promise<T>;
   };
 }
-function controlAccess(applicationId?: string) {
+function controlAccess(applicationId?: string, hostBusinessEventScopes: readonly string[] | null = null, onHostScopes?: (scopes: string[]) => void) {
   const base = applicationId ? `/api/v1/applications/${encodeURIComponent(applicationId)}/panel/v1/admin` : "/v1/admin";
-  return { request: client(base, Boolean(applicationId)), businessEventsURL: `${base}/business/events` };
+  return { request: client(base, Boolean(applicationId), onHostScopes), businessEventsURL: `${base}/business/events`, hostBusinessEventScopes };
 }
 const Access = createContext(controlAccess());
 export function ControlAccessProvider({ applicationId, children }: { applicationId: string; children: ReactNode }) {
-  const access = useMemo(() => controlAccess(applicationId), [applicationId]);
+  const [hostScopes, setHostScopes] = useState<string[]>([]);
+  const lastScopesKey = useRef("");
+  const request = useMemo(() => {
+    const base = `/api/v1/applications/${encodeURIComponent(applicationId)}/panel/v1/admin`;
+    return client(base, true, (next) => {
+      const key = next.join(",");
+      if (key === lastScopesKey.current) return;
+      lastScopesKey.current = key;
+      setHostScopes(next);
+    });
+  }, [applicationId]);
+  const access = useMemo(
+    () => ({
+      request,
+      businessEventsURL: `/api/v1/applications/${encodeURIComponent(applicationId)}/panel/v1/admin/business/events`,
+      hostBusinessEventScopes: hostScopes as readonly string[],
+    }),
+    [applicationId, hostScopes, request],
+  );
   return <Access.Provider value={access}>{children}</Access.Provider>;
 }
 export const useControlRequest = () => useContext(Access).request;
 export const useBusinessEventsURL = () => useContext(Access).businessEventsURL;
+export const useHostBusinessEventScopes = () => useContext(Access).hostBusinessEventScopes;

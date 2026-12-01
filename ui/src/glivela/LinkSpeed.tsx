@@ -52,26 +52,57 @@ const describe = (error: string) => errors[error] ?? `未完成（${error}）`;
 export const speedKey = (entryId: string, landingId: string) => `${entryId}/${landingId}`;
 const inProgress = (test: SpeedTest) => ["queued", "running", "cleaning"].includes(test.state);
 
-// One shared event stream supplies the route list and the selected details.
-// Leaving the page cancels the wait, while an already submitted task continues
-// on the controller and is recovered when the page becomes visible again.
-export function useLinkSpeed(request: Loader, visible: boolean) {
+// One shared loader supplies the route list and the selected details.
+// Idle views perform a single initial read; long-polling runs only while a
+// speed test is in progress. Leaving the page cancels the wait, while an
+// already submitted task continues on the controller and is recovered when
+// the page becomes visible again.
+ export function useLinkSpeed(request: Loader, visible: boolean) {
  const [data, setData] = useState<SpeedList>({ revision: "0", tests: [], channels: [] });
  const [submitting, setSubmitting] = useState(false);
  const [error, setError] = useState<{ pair: string; message: string }>();
  const [connectionError, setConnectionError] = useState("");
  const [displayedAt, setDisplayedAt] = useState("");
+ const [reloadToken, setReloadToken] = useState(0);
+ const [syncedVisible, setSyncedVisible] = useState(false);
  const pending = useRef(false);
  const mounted = useRef(false);
  const alive = useRef(false);
+ const latestRevision = useRef<string | undefined>(undefined);
  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+ const busy = data.tests.some(inProgress);
+ const retry = useCallback(() => { setReloadToken(value => value + 1); }, []);
  useEffect(() => {
   mounted.current = true;
-  if (!visible) return () => { mounted.current = false; };
-  const controller = new AbortController(); let revision: string | undefined;
+  if (!visible) { setSyncedVisible(false); return () => { mounted.current = false; }; }
+  setSyncedVisible(false);
+  const controller = new AbortController();
+  const loadOnce = async () => {
+   if (document.hidden || controller.signal.aborted) return;
+   try {
+    const result = await request({}, controller.signal);
+    if (controller.signal.aborted) return;
+    if (!/^\d+$/.test(result.revision ?? "")) throw new Error("任务事件协议不支持，请更新控制端。");
+    latestRevision.current = result.revision;
+    setData(previous => BigInt(result.revision) >= BigInt(previous.revision) ? result : previous);
+    setDisplayedAt(new Date().toISOString()); setConnectionError("");
+    setSyncedVisible(true);
+   } catch (failure) {
+    if (controller.signal.aborted) return;
+    setConnectionError(failure instanceof Error ? failure.message : "任务连接中断，正在重新连接；保留已有结果，请勿重复提交。");
+   }
+  };
+  void loadOnce();
+  return () => { mounted.current = false; controller.abort(); };
+ }, [request, visible, reloadToken]);
+ useEffect(() => {
+  if (!visible || !busy || !syncedVisible) return;
+  const controller = new AbortController();
+  let revision = latestRevision.current ?? "0";
   let backoff = 1000;
   const run = async () => {
    while (!controller.signal.aborted) {
+    let body: SpeedBody = { afterRevision: revision };
     if (document.hidden) {
      await new Promise<void>(resolve => {
       const wake = () => { document.removeEventListener("visibilitychange", wake); controller.signal.removeEventListener("abort", wake); resolve(); };
@@ -79,14 +110,16 @@ export function useLinkSpeed(request: Loader, visible: boolean) {
      });
      if (controller.signal.aborted) break;
      if (document.hidden) continue;
+     body = {};
     }
     try {
-     const result = await request(revision == null ? {} : { afterRevision: revision }, controller.signal);
+     const result = await request(body, controller.signal);
      if (controller.signal.aborted) break;
      if (!/^\d+$/.test(result.revision ?? "")) throw new Error("任务事件协议不支持，请更新控制端。");
-     revision = result.revision; backoff = 1000;
+     revision = result.revision; latestRevision.current = result.revision; backoff = 1000;
      setData(previous => BigInt(result.revision) >= BigInt(previous.revision) ? result : previous);
      setDisplayedAt(new Date().toISOString()); setConnectionError("");
+     if (!result.tests.some(inProgress)) break;
     } catch (failure) {
      if (controller.signal.aborted) break;
      setConnectionError(failure instanceof Error ? failure.message : "任务连接中断，正在重新连接；保留已有结果，请勿重复提交。");
@@ -99,9 +132,8 @@ export function useLinkSpeed(request: Loader, visible: boolean) {
    }
   };
   void run();
-  return () => { mounted.current = false; controller.abort(); };
- }, [request, visible]);
- const busy = data.tests.some(inProgress);
+  return () => { controller.abort(); };
+ }, [request, visible, busy, syncedVisible]);
  const latest = useMemo(() => {
   const result = new Map<string, SpeedTest>();
   for (const test of data.tests) { const id = speedKey(test.entryId, test.landingId); if (!result.has(id)) result.set(id, test); }
@@ -114,6 +146,7 @@ export function useLinkSpeed(request: Loader, visible: boolean) {
   try {
    const result = await request({ start: { id: crypto.randomUUID(), entryId, landingId, modes } });
    if (!/^\d+$/.test(result.revision ?? "")) throw new Error("任务事件协议不支持，请更新控制端。");
+   latestRevision.current = result.revision;
    if (mounted.current) { setData(previous => BigInt(result.revision) >= BigInt(previous.revision) ? result : previous); setDisplayedAt(new Date().toISOString()); }
    return true;
   } catch (failure) {
@@ -121,7 +154,7 @@ export function useLinkSpeed(request: Loader, visible: boolean) {
    return false;
   } finally { pending.current = false; if (alive.current) setSubmitting(false); }
  }, [busy, request, visible]);
- return { data, latest, busy, submitting, error, connectionError, displayedAt, start };
+ return { data, latest, busy, submitting, error, connectionError, displayedAt, start, retry };
 }
 export type LinkSpeedControl = ReturnType<typeof useLinkSpeed>;
 
@@ -220,7 +253,7 @@ export function LinkSpeed({ entryId, entryName, entryRegionCode, landingId, land
   <p className="gl-speed-channel">{channelText}</p>
   {unavailable ? <p className="gl-speed-error">{privacy.sanitizeMessage(unavailable)}</p> : null}
   {control.error?.pair === pair ? <p className="gl-speed-error" role="alert">{privacy.sanitizeMessage(control.error.message)}</p> : null}
-  {control.connectionError ? <p className="gl-speed-error" role="status">{privacy.sanitizeMessage(control.connectionError)} 已有结果保留。</p> : null}
+  {control.connectionError ? <p className="gl-speed-error" role="status">{privacy.sanitizeMessage(control.connectionError)} 已有结果保留。{!control.busy ? <Button type="button" size="sm" variant="ghost" onClick={control.retry}>重试</Button> : null}</p> : null}
   <div className="gl-speed-result-heading"><h4>{historical ? "历史结果" : "实时结果"}</h4>{historical ? <Button type="button" size="sm" variant="ghost" onClick={() => setSelectedId(undefined)}>回到最新</Button> : null}</div>
   {test ? <SpeedWindow key={test.id} test={test}/> : <p className="gl-speed-empty">该配对尚未测速。</p>}
   <div className="gl-speed-history" aria-label={`${landingName}测速历史`}>

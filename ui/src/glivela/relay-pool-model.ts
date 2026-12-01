@@ -10,6 +10,7 @@ import {
   summarizePhysicalHost,
 } from "./control-format";
 import type {
+  BusinessTelemetryRouteEvent,
   EntryObservatoryPathView,
   EntryRelayConfig,
   Inventory,
@@ -2462,6 +2463,7 @@ type RouteTrafficMeasurement = {
 export type RouteTrafficTrackerEntry = {
   latest: ParsedRouteTrafficSample;
   measurement?: RouteTrafficMeasurement;
+  settledIdle?: boolean;
 };
 
 export type RouteTrafficTrackerState = ReadonlyMap<string, RouteTrafficTrackerEntry>;
@@ -2548,6 +2550,30 @@ export function advanceRouteTrafficTracker(
       }
       continue;
     }
+    if (
+      existing.settledIdle &&
+      parsed.uploadBytes === existing.latest.uploadBytes &&
+      parsed.downloadBytes === existing.latest.downloadBytes
+    ) {
+      // Unrelated full snapshots must not clobber an already settled-idle route.
+      if (parsed.sampledAtMs > existing.latest.sampledAtMs) {
+        next.set(route.id, {
+          latest: parsed,
+          settledIdle: true,
+          measurement: {
+            uploadBytesPerSec: 0,
+            downloadBytesPerSec: 0,
+            windowMs: existing.measurement?.windowMs ?? 0,
+            sampledAt: parsed.sampledAt,
+            sampledAtMs: parsed.sampledAtMs,
+          },
+        });
+        changed = true;
+      } else {
+        next.set(route.id, existing);
+      }
+      continue;
+    }
     const dtMs = parsed.sampledAtMs - existing.latest.sampledAtMs;
     if (
       dtMs > ROUTE_TRAFFIC_MAX_GAP_MS ||
@@ -2586,14 +2612,140 @@ export function advanceRouteTrafficTracker(
   return next;
 }
 
+export function applyRouteTelemetryEvents(
+  prev: RouteTrafficTrackerState,
+  events: readonly BusinessTelemetryRouteEvent[],
+  nowMs: number,
+): RouteTrafficTrackerState {
+  if (events.length === 0) return prev;
+  const next = new Map(prev);
+  let changed = false;
+
+  for (const event of events) {
+    const existing = next.get(event.id);
+    if (event.cleared || !event.trafficSample) {
+      if (existing) {
+        next.delete(event.id);
+        changed = true;
+      }
+      continue;
+    }
+    const parsed = parseRouteTrafficSample(event.trafficSample, nowMs);
+    if (!parsed) {
+      if (existing) {
+        next.delete(event.id);
+        changed = true;
+      }
+      continue;
+    }
+    if (event.settledIdle) {
+      const sameGeneration =
+        existing &&
+        existing.latest.startedAt === parsed.startedAt &&
+        existing.latest.revision === parsed.revision;
+      const windowMs = sameGeneration && parsed.sampledAtMs > existing.latest.sampledAtMs
+        ? parsed.sampledAtMs - existing.latest.sampledAtMs
+        : 0;
+      next.set(event.id, {
+        latest: parsed,
+        settledIdle: true,
+        measurement: {
+          uploadBytesPerSec: 0,
+          downloadBytesPerSec: 0,
+          windowMs,
+          sampledAt: parsed.sampledAt,
+          sampledAtMs: parsed.sampledAtMs,
+        },
+      });
+      changed = true;
+      continue;
+    }
+    if (!existing) {
+      next.set(event.id, { latest: parsed });
+      changed = true;
+      continue;
+    }
+    const sameGeneration =
+      existing.latest.startedAt === parsed.startedAt && existing.latest.revision === parsed.revision;
+    if (!sameGeneration) {
+      next.set(event.id, { latest: parsed });
+      changed = true;
+      continue;
+    }
+    if (parsed.sampledAtMs < existing.latest.sampledAtMs) {
+      continue;
+    }
+    if (parsed.sampledAtMs === existing.latest.sampledAtMs) {
+      if (
+        parsed.uploadBytes !== existing.latest.uploadBytes ||
+        parsed.downloadBytes !== existing.latest.downloadBytes
+      ) {
+        next.set(event.id, { latest: parsed });
+        changed = true;
+      }
+      continue;
+    }
+    const dtMs = parsed.sampledAtMs - existing.latest.sampledAtMs;
+    if (
+      dtMs > ROUTE_TRAFFIC_MAX_GAP_MS ||
+      parsed.uploadBytes < existing.latest.uploadBytes ||
+      parsed.downloadBytes < existing.latest.downloadBytes
+    ) {
+      next.set(event.id, { latest: parsed });
+      changed = true;
+      continue;
+    }
+    const upDelta = Number(parsed.uploadBytes - existing.latest.uploadBytes);
+    const downDelta = Number(parsed.downloadBytes - existing.latest.downloadBytes);
+    if (!Number.isFinite(upDelta) || !Number.isFinite(downDelta) || upDelta < 0 || downDelta < 0) {
+      next.set(event.id, { latest: parsed });
+      changed = true;
+      continue;
+    }
+    const dtSec = dtMs / 1000;
+    next.set(event.id, {
+      latest: parsed,
+      settledIdle: false,
+      measurement: {
+        uploadBytesPerSec: upDelta / dtSec,
+        downloadBytesPerSec: downDelta / dtSec,
+        windowMs: dtMs,
+        sampledAt: parsed.sampledAt,
+        sampledAtMs: parsed.sampledAtMs,
+      },
+    });
+    changed = true;
+  }
+
+  return changed ? next : prev;
+}
+
 export function resolveRouteTraffic(
   tracker: RouteTrafficTrackerState,
   routeId: string,
   nowMs: number,
+  streamLive = false,
 ): RouteLiveTraffic {
   const entry = tracker.get(routeId);
   if (!entry) {
     return { state: "unavailable", uploadBytesPerSec: 0, downloadBytesPerSec: 0 };
+  }
+  if (entry.settledIdle) {
+    if (!streamLive) {
+      return {
+        state: "stale",
+        uploadBytesPerSec: 0,
+        downloadBytesPerSec: 0,
+        sampledAt: entry.latest.sampledAt,
+      };
+    }
+    return {
+      state: "idle",
+      uploadBytesPerSec: 0,
+      downloadBytesPerSec: 0,
+      sampledAt: entry.latest.sampledAt,
+      windowMs: entry.measurement?.windowMs,
+    };
   }
   if (
     entry.latest.sampledAtMs > nowMs + ROUTE_TRAFFIC_FUTURE_TOLERANCE_MS ||
@@ -2633,10 +2785,11 @@ export function resolveAllRouteTraffic(
   tracker: RouteTrafficTrackerState,
   routes: readonly Route[],
   nowMs: number,
+  streamLive = false,
 ): Map<string, RouteLiveTraffic> {
   const result = new Map<string, RouteLiveTraffic>();
   for (const route of routes) {
-    result.set(route.id, resolveRouteTraffic(tracker, route.id, nowMs));
+    result.set(route.id, resolveRouteTraffic(tracker, route.id, nowMs, streamLive));
   }
   return result;
 }

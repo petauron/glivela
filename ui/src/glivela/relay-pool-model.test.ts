@@ -6,6 +6,7 @@ import {
   ROUTE_TRAFFIC_STALE_MS,
   TWO_HOP_GROUP_INLINE_LABEL_LIMIT,
   advanceRouteTrafficTracker,
+  applyRouteTelemetryEvents,
   buildCorridorTopologyLayout,
   buildDefaultRelayPoolMember,
   relayHostAddressesByNode,
@@ -2270,5 +2271,52 @@ describe("buildCorridorTopologyLayout", () => {
       inv.relayPools![0].members[0],
     );
     expect(ambiguous.leg1).toBeUndefined();
+  });
+
+  it("applies compact telemetry deltas, keeps settledIdle while stream is live, and marks stale on disconnect or clear", () => {
+    const t0 = Date.parse("2026-12-01T12:00:00Z");
+    const startedAt = new Date(t0 - 120_000).toISOString();
+    let tracker = createEmptyRouteTrafficTracker();
+    tracker = applyRouteTelemetryEvents(
+      tracker,
+      [{ id: "r1", trafficSample: { startedAt, sampledAt: new Date(t0).toISOString(), revision: "1", uploadBytes: "1000", downloadBytes: "2000" } }],
+      t0,
+    );
+    expect(resolveRouteTraffic(tracker, "r1", t0, true).state).toBe("waiting");
+
+    // Active byte growth produces real rates.
+    const t1 = t0 + 5_000;
+    tracker = applyRouteTelemetryEvents(
+      tracker,
+      [{ id: "r1", trafficSample: { startedAt, sampledAt: new Date(t1).toISOString(), revision: "1", uploadBytes: "6000", downloadBytes: "12000" } }],
+      t1,
+    );
+    const active = resolveRouteTraffic(tracker, "r1", t1, true);
+    expect(active.state).toBe("active");
+    expect(active.uploadBytesPerSec).toBe(1000);
+    expect(active.downloadBytesPerSec).toBe(2000);
+
+    // Settled idle holds idle across >35s while stream is connected, and flips stale immediately on disconnect.
+    const t2 = t1 + 5_000;
+    tracker = applyRouteTelemetryEvents(
+      tracker,
+      [{ id: "r1", trafficSample: { startedAt, sampledAt: new Date(t2).toISOString(), revision: "1", uploadBytes: "6000", downloadBytes: "12000" }, settledIdle: true }],
+      t2,
+    );
+    expect(resolveRouteTraffic(tracker, "r1", t2 + ROUTE_TRAFFIC_STALE_MS + 60_000, true).state).toBe("idle");
+    expect(resolveRouteTraffic(tracker, "r1", t2 + 1_000, false).state).toBe("stale");
+
+    // An unrelated full snapshot with unchanged counters preserves settledIdle.
+    const t3 = t2 + 10_000;
+    tracker = advanceRouteTrafficTracker(
+      tracker,
+      [{ id: "r1", accountId: "a1", entryId: "e1", egressId: "l1", port: 24000, enabled: true, hideNative: false, state: "verified", trafficSample: { startedAt, sampledAt: new Date(t3).toISOString(), revision: "1", uploadBytes: "6000", downloadBytes: "12000" } }],
+      t3,
+    );
+    expect(resolveRouteTraffic(tracker, "r1", t3 + ROUTE_TRAFFIC_STALE_MS + 60_000, true).state).toBe("idle");
+
+    // Explicit clear revokes the sample.
+    tracker = applyRouteTelemetryEvents(tracker, [{ id: "r1", cleared: true }], t3 + 2_000);
+    expect(resolveRouteTraffic(tracker, "r1", t3 + 2_000, true).state).toBe("unavailable");
   });
 });
