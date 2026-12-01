@@ -15,6 +15,8 @@ import (
 // RetiredLanding retains only a revocation fence, never a reusable credential.
 // HostID also fences the original host when an entry has a distinct runtime ID.
 type RetiredLanding struct {
+	CenterAgentID string `json:"centerAgentId,omitempty"`
+	CenterEntry   bool   `json:"centerEntry,omitempty"`
 	HostID        string `json:"hostId,omitempty"`
 	CertificateID string `json:"certificateId"`
 	Revision      uint64 `json:"revision,string"`
@@ -188,7 +190,7 @@ func (m ImportMaterial) validateWithSource(source importSourceHeader) error {
 		_, shared := m.ClientLandings[id]
 		_, hasEIHKey := m.EIHNodeKeys[id]
 		_, hasEntryCfg := m.EntryRelayConfigs[id]
-		if !ValidIdentifier(id) || !ValidIdentity(retired.CertificateID) || retired.Revision == 0 || retired.HostID != "" && !ValidIdentifier(retired.HostID) || referenced || shared || hasEIHKey || hasEntryCfg {
+		if !ValidIdentifier(id) || !ValidIdentity(retired.CertificateID) || retired.Revision == 0 || retired.HostID != "" && !ValidIdentifier(retired.HostID) || retired.CenterAgentID != "" && !ValidIdentifier(retired.CenterAgentID) || retired.CenterEntry && retired.CenterAgentID == "" || referenced || shared || hasEIHKey || hasEntryCfg {
 			return errors.New("glivela: invalid retired landing")
 		}
 		for _, pool := range m.RelayPools {

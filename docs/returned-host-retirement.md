@@ -11,3 +11,12 @@ This is distinct from ordinary `retire-entry`, which preserves history. For perm
 Use the Center's `purge-removed-entry-history` only after its normal permanent removal is complete and independent Glivela revocation is confirmed. No step claims the unreachable host itself was stopped or wiped. Keep the tracking issue open until live state and scoped historical copies have actually been verified.
 
 For nodes added after the original migration, its archive cannot identify later dedicated secret values. An operator may pass `--redaction-words-file <private-JSON-array>` containing the exact target-only values captured before revocation. The root-only tool accepts a bounded private file and rejects values still used by a live credential. Keep this temporary input in protected volatile storage, never in a report or Git, and remove it immediately after verified cleanup. It is not a recovery backup.
+
+The managed Center hook uses `POST /v1/admin/center-retirement` with
+`agentId` and the existing management certificate. A request with only
+`agentId` previews the single explicitly associated runtime. Send the
+returned `target` unchanged after confirming retirement. The controller
+rechecks the binding, certificate, runtime revision, maintenance and shared
+dependencies under its write lock. The retained revocation record binds any
+replay to that Center node. The hook does not change maintenance or move
+active dependencies automatically.
