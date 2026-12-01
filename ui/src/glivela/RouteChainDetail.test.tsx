@@ -36,6 +36,22 @@ describe("RouteChainDetail helpers", () => {
     expect(formatTransportKindLabel({ transportKind: "socks", port: 1080 })).toBe("SOCKS");
     expect(formatTransportKindLabel({ port: 24000 })).toBe("SS2022 EIH");
     expect(formatTransportKindLabel({ port: 24012 })).toBe("SS2022 直转");
+    expect(
+      formatTransportKindLabel(
+        { transportKind: "ipv6-ss2022", ipv4TransportKind: "public-ss2022", port: 24010, ipv4Port: 24014 },
+        { isIpv4Split: true },
+      ),
+    ).toBe("SS2022 公网");
+    expect(
+      formatTransportKindLabel(
+        {
+          transportKind: "landing-group-eih",
+          port: 24000,
+          landingGroup: { revision: "1", active: true, applied: true, primaryGroupId: "lg-1", primaryReadyIds: [], ipv4ReadyIds: [] },
+        },
+        { isIpv4Split: true },
+      ),
+    ).toBe("SS2022 直转");
   });
 
   it("formats relative traffic activity timestamps cleanly", () => {
@@ -285,12 +301,118 @@ describe("RouteOverview inline hop-chain detail cards", () => {
         );
       });
       const maskedDirect = div.querySelector('.gl-overview-card[data-group-kind="direct"]') as HTMLElement;
+      await act(async () => (maskedDirect.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
       expect(maskedDirect.textContent).not.toContain("CN-Edge-A");
       expect(maskedDirect.textContent).not.toContain("SG-Exit-B");
       expect(maskedDirect.textContent).not.toContain("cn-sg-direct");
       expect(maskedDirect.textContent).not.toContain("Synthetic Primary");
       expect(maskedDirect.textContent).toContain("内网 SS2022");
       expect(maskedDirect.textContent).toContain("↑ 42.60 MB");
+    } finally {
+      await act(async () => root.unmount());
+      div.remove();
+    }
+  });
+
+  it("handles IPv4-split leg transport/port/whole-route traffic and non-blocked empty relay states honestly", async () => {
+    const base = buildFixtureInventory();
+    const inv: Inventory = {
+      ...base,
+      routes: [
+        {
+          id: "rt-split",
+          accountId: "acct-main",
+          entryId: "edge-cn",
+          egressId: "exit-jp",
+          ipv4EgressId: "exit-sg",
+          transportKind: "ipv6-ss2022",
+          ipv4TransportKind: "public-ss2022",
+          port: 24010,
+          enabled: true,
+          hideNative: false,
+          state: "verified",
+          cumulativeTraffic: {
+            uploadBytes: String(10 * 1024 * 1024),
+            downloadBytes: String(50 * 1024 * 1024),
+          },
+        },
+        {
+          id: "rt-pool-disabled",
+          accountId: "acct-main",
+          entryId: "edge-cn",
+          egressId: "exit-jp",
+          relayPoolId: "pool-hk",
+          activeRelays: 0,
+          activeRelayIds: [],
+          transportKind: "relay-pool-eih",
+          port: 24000,
+          enabled: false,
+          hideNative: false,
+          state: "disabled",
+        },
+        {
+          id: "rt-pool-blocked",
+          accountId: "acct-main",
+          entryId: "edge-cn",
+          egressId: "exit-sg",
+          relayPoolId: "pool-hk",
+          activeRelays: 0,
+          activeRelayIds: [],
+          transportKind: "relay-pool-eih",
+          port: 24000,
+          enabled: true,
+          hideNative: false,
+          state: "unverified",
+        },
+      ],
+      relayPools: [
+        {
+          ...base.relayPools![0],
+          routeIds: ["rt-pool-disabled", "rt-pool-blocked"],
+        },
+      ],
+    };
+    const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
+    const div = document.createElement("div");
+    document.body.append(div);
+    const root = createRoot(div);
+    try {
+      await act(async () => {
+        root.render(
+          <RouteOverview
+            inventory={inv}
+            names={names}
+            latencies={new Map()}
+            now={now}
+            latencyFailed={false}
+            onOpenTopology={vi.fn()}
+            onOpenManage={vi.fn()}
+          />,
+        );
+      });
+
+      // IPv4 split exit card uses ipv4TransportKind, omits missing ipv4Port (does not borrow :24010), and marks cumulative as whole-route
+      const splitCard = [...div.querySelectorAll('.gl-overview-card[data-group-kind="direct"]')].find((el) =>
+        el.textContent?.includes("SG-Exit-B"),
+      ) as HTMLElement;
+      await act(async () => (splitCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+      const splitRow = splitCard.querySelector('[data-route-id="rt-split"]') as HTMLElement;
+      expect(splitRow.textContent).toContain("SS2022 公网");
+      expect(splitRow.textContent).not.toContain("IPv6 SS2022");
+      expect(splitRow.textContent).not.toContain(":24010");
+      expect(splitRow.textContent).toContain("周期累计（整线）");
+
+      // Pooled card distinguishes disabled empty-path route (neutral, not blocked) from genuinely blocked route
+      const poolCard = div.querySelector('.gl-overview-card[data-group-kind="pooled"]') as HTMLElement;
+      await act(async () => (poolCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
+      const disabledRow = poolCard.querySelector('[data-route-id="rt-pool-disabled"]') as HTMLElement;
+      expect(disabledRow.querySelector('[data-blocked="true"]')).toBeNull();
+      expect(disabledRow.textContent).toContain("线路已停用");
+      expect(disabledRow.textContent).not.toContain("无可用中转候选");
+
+      const blockedRow = poolCard.querySelector('[data-route-id="rt-pool-blocked"]') as HTMLElement;
+      expect(blockedRow.querySelector('[data-blocked="true"]')).not.toBeNull();
+      expect(blockedRow.textContent).toContain("无可用中转候选");
     } finally {
       await act(async () => root.unmount());
       div.remove();

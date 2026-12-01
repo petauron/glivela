@@ -175,6 +175,7 @@ export type Route = {
   ingressFamily?: string;
   name?: string;
   transportKind?: string;
+  ipv4TransportKind?: string;
   port: number;
   ipv4Port?: number;
   id: string;

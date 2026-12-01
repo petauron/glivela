@@ -142,6 +142,7 @@ type BusinessRoute struct {
 	IngressFamily     string                   `json:"ingressFamily,omitempty"`
 	Name              string                   `json:"name,omitempty"`
 	TransportKind     string                   `json:"transportKind,omitempty"`
+	IPv4TransportKind string                   `json:"ipv4TransportKind,omitempty"`
 	Port              int                      `json:"port"`
 	IPv4Port          int                      `json:"ipv4Port,omitempty"`
 	ID                string                   `json:"id"`
@@ -575,7 +576,7 @@ func (s *Store) Business() BusinessInventory {
 					LastActiveAt:  lastActiveAt,
 				}
 			}
-			var matchedPeer *glivela.RoutePeer
+			var matchedPeer, matchedIPv4Peer *glivela.RoutePeer
 			for _, entry := range s.nodes {
 				if entry.ID != grant.EntryID || entry.Desired.Entry == nil {
 					continue
@@ -625,6 +626,8 @@ func (s *Store) Business() BusinessInventory {
 					}
 					if peer.EgressID == grant.IPv4EgressID && !binding.Replaces(grant, grant.IPv4EgressID) {
 						ipv4Port = peer.Port
+						copied := peer
+						matchedIPv4Peer = &copied
 					}
 				}
 			}
@@ -648,6 +651,7 @@ func (s *Store) Business() BusinessInventory {
 				IngressFamily:     ingressFamily,
 				Name:              routeName,
 				TransportKind:     routeTransportKind(grant, binding, matchedPeer),
+				IPv4TransportKind: routeIPv4TransportKind(grant, binding, matchedIPv4Peer),
 				Port:              port,
 				IPv4Port:          ipv4Port,
 				ID:                grant.ID,
@@ -771,13 +775,7 @@ func (v *verifiedEntryTraffic) routeSample(effective glivela.RouteGrant, routeCr
 	}
 }
 
-func routeTransportKind(grant glivela.RouteGrant, binding glivela.LandingGroupBinding, peer *glivela.RoutePeer) string {
-	if grant.RelayPoolID != "" {
-		return "relay-pool-eih"
-	}
-	if binding.Active {
-		return "landing-group-eih"
-	}
+func peerTransportKind(peer *glivela.RoutePeer) string {
 	if peer == nil {
 		return ""
 	}
@@ -797,4 +795,24 @@ func routeTransportKind(grant glivela.RouteGrant, binding glivela.LandingGroupBi
 		return "ss2022"
 	}
 	return "socks"
+}
+
+func routeTransportKind(grant glivela.RouteGrant, binding glivela.LandingGroupBinding, peer *glivela.RoutePeer) string {
+	if grant.RelayPoolID != "" {
+		return "relay-pool-eih"
+	}
+	if binding.Active && binding.PrimaryGroupID != "" {
+		return "landing-group-eih"
+	}
+	return peerTransportKind(peer)
+}
+
+func routeIPv4TransportKind(grant glivela.RouteGrant, binding glivela.LandingGroupBinding, peer *glivela.RoutePeer) string {
+	if binding.Active && binding.IPv4GroupID != "" {
+		return "landing-group-eih"
+	}
+	if grant.IPv4EgressID == "" {
+		return ""
+	}
+	return peerTransportKind(peer)
 }

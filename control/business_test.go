@@ -460,7 +460,7 @@ func TestBusinessInventoryProjectsRouteCumulativeTrafficAndTransportKindWithoutC
 		t.Fatalf("expected empty lastActiveAt when cycle bytes are zero, got %q", resetInv.Routes[0].CumulativeTraffic.LastActiveAt)
 	}
 
-	// Transport classification covers relay pools, landing groups, EIH, LAN, IPv6, public IPv4, plain SS2022, and SOCKS.
+	// Transport classification covers relay pools, partial/full landing groups, EIH, LAN, IPv6, public IPv4, plain SS2022, and SOCKS.
 	cases := []struct {
 		name    string
 		grant   glivela.RouteGrant
@@ -469,7 +469,8 @@ func TestBusinessInventoryProjectsRouteCumulativeTrafficAndTransportKindWithoutC
 		want    string
 	}{
 		{"relay-pool", glivela.RouteGrant{RelayPoolID: "pool-1"}, glivela.LandingGroupBinding{}, nil, "relay-pool-eih"},
-		{"landing-group", glivela.RouteGrant{}, glivela.LandingGroupBinding{Active: true}, nil, "landing-group-eih"},
+		{"primary-landing-group", glivela.RouteGrant{EgressID: "l-main"}, glivela.LandingGroupBinding{Active: true, PrimaryGroupID: "lg-primary"}, nil, "landing-group-eih"},
+		{"ipv4-only-landing-group-preserves-primary-peer", glivela.RouteGrant{EgressID: "l-main", IPv4EgressID: "l-v4"}, glivela.LandingGroupBinding{Active: true, IPv4GroupID: "lg-v4"}, &glivela.RoutePeer{Transport: glivela.PrivateTransport{Protocol: "ss2022", PublicAddress: "2606:4700::1111"}}, "ipv6-ss2022"},
 		{"nil-peer", glivela.RouteGrant{}, glivela.LandingGroupBinding{}, nil, ""},
 		{"lan-ss2022", glivela.RouteGrant{}, glivela.LandingGroupBinding{}, &glivela.RoutePeer{Transport: glivela.PrivateTransport{Protocol: "ss2022", PrivateLink: &glivela.PrivateClientLink{Address: "10.0.0.2", Source: "10.0.0.1", Interface: "eth1"}}}, "lan-ss2022"},
 		{"ss2022-eih", glivela.RouteGrant{}, glivela.LandingGroupBinding{}, &glivela.RoutePeer{Transport: glivela.PrivateTransport{Protocol: "ss2022", Key: "serverkey:userkey"}}, "ss2022-eih"},
@@ -481,6 +482,24 @@ func TestBusinessInventoryProjectsRouteCumulativeTrafficAndTransportKindWithoutC
 	for _, tc := range cases {
 		if gotKind := routeTransportKind(tc.grant, tc.binding, tc.peer); gotKind != tc.want {
 			t.Fatalf("case %s: routeTransportKind() = %q, want %q", tc.name, gotKind, tc.want)
+		}
+	}
+
+	ipv4Cases := []struct {
+		name    string
+		grant   glivela.RouteGrant
+		binding glivela.LandingGroupBinding
+		peer    *glivela.RoutePeer
+		want    string
+	}{
+		{"no-ipv4-split", glivela.RouteGrant{EgressID: "l-main"}, glivela.LandingGroupBinding{}, &glivela.RoutePeer{Transport: glivela.PrivateTransport{Protocol: "ss2022", PublicAddress: "1.1.1.1"}}, ""},
+		{"ipv4-split-public-ss2022", glivela.RouteGrant{EgressID: "l-main", IPv4EgressID: "l-v4"}, glivela.LandingGroupBinding{Active: true, PrimaryGroupID: "lg-primary"}, &glivela.RoutePeer{Transport: glivela.PrivateTransport{Protocol: "ss2022", PublicAddress: "1.1.1.1"}}, "public-ss2022"},
+		{"ipv4-split-landing-group", glivela.RouteGrant{EgressID: "l-main", IPv4EgressID: "l-v4"}, glivela.LandingGroupBinding{Active: true, IPv4GroupID: "lg-v4"}, nil, "landing-group-eih"},
+		{"ipv4-split-lan-ss2022", glivela.RouteGrant{EgressID: "l-main", IPv4EgressID: "l-v4"}, glivela.LandingGroupBinding{}, &glivela.RoutePeer{Transport: glivela.PrivateTransport{Protocol: "ss2022", PrivateLink: &glivela.PrivateClientLink{Address: "10.0.0.2", Source: "10.0.0.1", Interface: "eth1"}}}, "lan-ss2022"},
+	}
+	for _, tc := range ipv4Cases {
+		if gotKind := routeIPv4TransportKind(tc.grant, tc.binding, tc.peer); gotKind != tc.want {
+			t.Fatalf("case %s: routeIPv4TransportKind() = %q, want %q", tc.name, gotKind, tc.want)
 		}
 	}
 }

@@ -54,9 +54,12 @@ export function formatCompactLatencyMs(ms: number): string {
 }
 
 export function formatTransportKindLabel(
-  route: Pick<Route, "transportKind" | "relayPoolId" | "port" | "landingGroup">,
+  route: Pick<Route, "transportKind" | "ipv4TransportKind" | "relayPoolId" | "port" | "ipv4Port" | "landingGroup">,
+  options?: { isIpv4Split?: boolean },
 ): string {
-  switch (route.transportKind) {
+  const isIpv4Split = Boolean(options?.isIpv4Split);
+  const kind = isIpv4Split ? route.ipv4TransportKind : route.transportKind;
+  switch (kind) {
     case "relay-pool-eih":
     case "landing-group-eih":
     case "ss2022-eih":
@@ -71,11 +74,16 @@ export function formatTransportKindLabel(
       return "SS2022";
     case "socks":
       return "SOCKS";
-    default:
-      if (route.relayPoolId || route.landingGroup?.active || route.port === 24000) {
+    default: {
+      const legPort = isIpv4Split ? (route.ipv4Port ?? 0) : route.port;
+      const legUsesLandingGroup = isIpv4Split
+        ? Boolean(route.landingGroup?.active && route.landingGroup.ipv4GroupId)
+        : Boolean(route.landingGroup?.active && route.landingGroup.primaryGroupId);
+      if ((!isIpv4Split && route.relayPoolId) || legUsesLandingGroup || legPort === 24000) {
         return "SS2022 EIH";
       }
       return "SS2022 直转";
+    }
   }
 }
 
@@ -186,21 +194,21 @@ export function RouteChainMetrics({
 
   if (!cumulative && !showLive && !showActivity) return null;
 
-  const liveNote = isIpv4Split ? "（整线）" : "";
+  const wholeRouteNote = isIpv4Split ? "（整线）" : "";
 
   return (
     <div className="gl-chain-metrics" data-state={liveTraffic?.state ?? "idle"}>
       <div className="gl-chain-traffic-group">
         {cumulative ? (
           <span className="gl-chain-metric-block" data-metric="cumulative">
-            <span className="gl-chain-metric-label">周期累计</span>
+            <span className="gl-chain-metric-label">周期累计{wholeRouteNote}</span>
             <span className="gl-chain-up">↑ {formatBytesCompact(cumulative.uploadBytes)}</span>
             <span className="gl-chain-down">↓ {formatBytesCompact(cumulative.downloadBytes)}</span>
           </span>
         ) : null}
         {showLive && liveTraffic ? (
           <span className="gl-chain-metric-block" data-metric="live">
-            <span className="gl-chain-metric-label">实时速率{liveNote}</span>
+            <span className="gl-chain-metric-label">实时速率{wholeRouteNote}</span>
             {liveTraffic.state === "active" ? (
               <>
                 <span className="gl-chain-up">↑ {formatTrafficRate(liveTraffic.uploadBytesPerSec)}</span>
@@ -380,23 +388,43 @@ export function PooledRouteChainCard({
               </div>
             );
           })
-        ) : (
-          <div className="gl-chain-flow-row" data-blocked="true">
-            <div className="gl-chain-flow">
-              <span className="gl-chain-client">客户端</span>
-              <span className="gl-chain-short-arrow" aria-hidden="true">→</span>
-              <span className="gl-chain-hop">
-                <NodeLabel name={item.entryName} regionCode={regions?.get(item.entryId)} />
-              </span>
-              <span className="gl-chain-short-arrow" aria-hidden="true">→</span>
-              <span className="gl-chain-hop" data-blocked="true">无可用中转候选</span>
-              <span className="gl-chain-short-arrow" aria-hidden="true">→</span>
-              <span className="gl-chain-hop" data-role="landing">
-                <NodeLabel name={item.landingName} regionCode={regions?.get(item.landingId)} />
-              </span>
+        ) : (() => {
+          const isBlocked = item.state === "blocked";
+          const emptyRelayLabel = isBlocked
+            ? "无可用中转候选"
+            : item.state === "disabled"
+              ? "线路已停用"
+              : item.state === "policy-disabled"
+                ? "策略停用"
+                : item.state === "temporarily-suspended"
+                  ? "临时暂停"
+                  : item.state === "unverified"
+                    ? "待节点确认"
+                    : "中转池";
+          return (
+            <div
+              className="gl-chain-flow-row"
+              data-blocked={isBlocked || undefined}
+              data-standby={!isBlocked || undefined}
+            >
+              <div className="gl-chain-flow">
+                <span className="gl-chain-client">客户端</span>
+                <span className="gl-chain-short-arrow" aria-hidden="true">→</span>
+                <span className="gl-chain-hop">
+                  <NodeLabel name={item.entryName} regionCode={regions?.get(item.entryId)} />
+                </span>
+                <span className="gl-chain-short-arrow" aria-hidden="true">→</span>
+                <span className="gl-chain-hop" data-blocked={isBlocked || undefined}>
+                  {emptyRelayLabel}
+                </span>
+                <span className="gl-chain-short-arrow" aria-hidden="true">→</span>
+                <span className="gl-chain-hop" data-role="landing">
+                  <NodeLabel name={item.landingName} regionCode={regions?.get(item.landingId)} />
+                </span>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
 
       <RouteChainMetrics
@@ -435,8 +463,8 @@ export function DirectRouteChainCard({
   latencyFailed: boolean;
   onOpenRouteDetail?: (route: Route, landingId?: string) => void;
 }) {
-  const transportLabel = formatTransportKindLabel(edge.route);
-  const edgePort = edge.isIpv4Split ? (edge.route.ipv4Port ?? edge.route.port) : edge.route.port;
+  const transportLabel = formatTransportKindLabel(edge.route, { isIpv4Split: edge.isIpv4Split });
+  const edgePort = edge.isIpv4Split ? (edge.route.ipv4Port ?? 0) : edge.route.port;
   const legLatency =
     !status.showSampleAge || usesLandingGroup(edge.route, edge.landingId)
       ? null

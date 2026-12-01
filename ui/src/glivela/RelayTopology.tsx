@@ -2750,7 +2750,11 @@ export function RelayTopology({
                     Boolean(edge.route.ipv4EgressId),
                   );
                   const cumulativeText = formatCumulativeTrafficText(edge.route.cumulativeTraffic);
-                  const transportText = edge.route.transportKind ? formatTransportKindLabel(edge.route) : "";
+                  const legTransportKind = edge.isIpv4Split ? edge.route.ipv4TransportKind : edge.route.transportKind;
+                  const transportText = legTransportKind
+                    ? formatTransportKindLabel(edge.route, { isIpv4Split: edge.isIpv4Split })
+                    : "";
+                  const cumulativeLabel = edge.route.ipv4EgressId ? "累计（整线）" : "累计";
                   return (
                     <li key={edge.id}>
                       <span>
@@ -2763,7 +2767,7 @@ export function RelayTopology({
                       <span className="gl-corridor-focus-meta">
                         {cumulativeText ? (
                           <span className="gl-corridor-rate-tag" data-metric="cumulative" title="当前周期累计流量">
-                            累计 {cumulativeText}
+                            {cumulativeLabel} {cumulativeText}
                           </span>
                         ) : null}
                         {rate ? (
