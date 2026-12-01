@@ -20,6 +20,7 @@ import {
 } from "./control-format";
 import type { Inventory, Route } from "./control-types";
 import { PanelShell, type PanelPage } from "./PanelShell";
+import type { RouteListRequest } from "./node-routes";
 import { NodeWorkspace } from "./NodeWorkspace";
 import { AccountWorkspace } from "./AccountWorkspace";
 import { RouteCanvas } from "./RouteCanvas";
@@ -35,6 +36,7 @@ import {
   deliveredRouteDisplayLabel,
   evaluateLiveRouteStage,
   evaluateRouteDeliveryStage,
+  summarizeDeliveryStages,
   type RecentRouteDelivery,
   type RouteAttention,
   type RouteDeliveryStage,
@@ -101,6 +103,7 @@ export function GlivelaControl({
   const [token, setToken] = useState("");
   const [tokenAccountId, setTokenAccountId] = useState("");
   const [page, setPage] = useState<PanelPage>(initialPage);
+  const [pendingHostsOnly, setPendingHostsOnly] = useState(false);
   const [routesView, setRoutesView] = useState<RouteWorkspaceView>(initialRoutesView);
   const [privacyMasked, setPrivacyMasked] = useState<boolean>(() => readPrivacyMaskPreference());
   const setMasked = useCallback((next: boolean) => {
@@ -533,7 +536,7 @@ export function GlivelaControl({
   const [singleHopGuide, setSingleHopGuide] = useState(false);
   const nodeRouteTrigger = useRef<HTMLButtonElement>(null);
   const restoreNodeRouteFocus = useRef(false);
-  const [routeListRequest, setRouteListRequest] = useState<{ seq: number; filter: "all" | "attention" }>();
+  const [routeListRequest, setRouteListRequest] = useState<RouteListRequest>();
 
   const openRouteEditor = useCallback(
     (preset?: RouteCanvasPreset, simple = false) => {
@@ -567,6 +570,7 @@ export function GlivelaControl({
     ++tokenRequestSeq.current;
     setReadingSubscription(false);
     setPage(next);
+    setPendingHostsOnly(false);
     setSingleHopGuide(false);
     if (next === "routes") {
       // Ordinary sidebar entry into「线路」always defaults to「线路概览」
@@ -760,74 +764,49 @@ export function GlivelaControl({
     () => new Map<string, RouteAttention>(diagnosticSummary.attentionRoutes.map(({ route, reason, landingId }) => [route.id, { reason, landingId }])),
     [diagnosticSummary.attentionRoutes],
   );
-  const openRouteList = (filter: "all" | "attention") => {
+  const openRouteList = (filter: RouteListRequest["filter"], hostId?: string) => {
     navigateTo("routes");
     setRoutesView("list");
-    setRouteListRequest((request) => ({ seq: (request?.seq ?? 0) + 1, filter }));
+    setRouteListRequest((request) => ({ seq: (request?.seq ?? 0) + 1, filter, hostId }));
   };
   const openRouteDetail = (route: Route, landingId = route.egressId) => {
     focusSavedRoute(route.id, undefined, route.accountId, route.entryId, landingId);
   };
   const nonOwnedInfo = inventory && !owned ? describeNonOwnedState(inventory.state) : null;
   const hostGroups = useMemo(() => (inventory ? groupRuntimesByPhysicalHost(inventory) : []), [inventory]);
-  const nodeSubtitle = useMemo(() => {
-    if (!inventory) return "读取节点运行状态";
+  const hostCounts = useMemo(() => {
     let readyCount = 0;
-    let pendingCount = 0;
+    const pendingIds = new Set<string>();
+    let partiallyPausedCount = 0;
     let pausedCount = 0;
     for (const host of hostGroups) {
-      const status = summarizePhysicalHost(host.runtimes, inventory.availability, latency.now);
-      if (status.kind === "ready") readyCount += 1;
-      else if (status.kind === "paused") pausedCount += 1;
-      else pendingCount += 1;
+      const status = summarizePhysicalHost(host.runtimes, inventory?.availability, latency.now);
+      if (status.pendingRoleCount > 0) pendingIds.add(host.id);
+      else if (status.kind === "ready") readyCount++;
+      else if (status.kind === "paused") pausedCount++;
+      else partiallyPausedCount++;
     }
-    const parts = [`${hostGroups.length} 个节点`, `${readyCount} 个已应用`];
-    if (pendingCount > 0) parts.push(`${pendingCount} 个待核验`);
-    if (pausedCount > 0) parts.push(`${pausedCount} 个已停用`);
-    return parts.join(" · ");
-  }, [hostGroups, inventory, latency.now]);
+    return { readyCount, pendingIds, pausedCount, partiallyPausedCount };
+  }, [hostGroups, inventory?.availability, latency.now]);
+
+  const nodeSubtitle = inventory ? (
+    <>
+      {hostGroups.length} 台主机 · {hostCounts.readyCount} 台已应用
+      {hostCounts.pendingIds.size > 0 || pendingHostsOnly ? (
+        <> · <Button type="button" variant="link" size="sm" aria-pressed={pendingHostsOnly}
+          onClick={() => setPendingHostsOnly(!pendingHostsOnly)}>{hostCounts.pendingIds.size} 台待核验</Button></>
+      ) : null}
+      {hostCounts.partiallyPausedCount > 0 ? ` · ${hostCounts.partiallyPausedCount} 台部分停用` : ""}
+      {hostCounts.pausedCount > 0 ? ` · ${hostCounts.pausedCount} 台已停用` : ""}
+    </>
+  ) : "读取节点运行状态";
 
   const deliveryPrimaryStage = useMemo(() => {
-    if (!inventory || !recentDelivery || recentDelivery.routes.length === 0) return null;
-    if (recentDelivery.routes.length === 1) {
-      return evaluateRouteDeliveryStage(inventory, recentDelivery.routes[0], latency.now, recentDelivery.refreshPending);
-    }
+    if (!inventory || !recentDelivery) return null;
     const stages = recentDelivery.routes.map((r) =>
       evaluateRouteDeliveryStage(inventory, r, latency.now, recentDelivery.refreshPending),
     );
-    const verifiedCount = stages.filter((s) => s.kind === "verified").length;
-    const missingCount = stages.filter((s) => s.kind === "missing").length;
-    const blockedCount = stages.filter((s) => s.kind === "blocked").length;
-    if (missingCount > 0) {
-      return {
-        kind: "missing" as const,
-        label: `已保存 ${recentDelivery.routes.length} 条，其中 ${missingCount} 条暂未落入本地清单`,
-        tone: "warning" as const,
-        detail: "刷新状态仅同步最新清单，不会重复写入。",
-      };
-    }
-    if (blockedCount > 0) {
-      return {
-        kind: "blocked" as const,
-        label: `已保存 ${recentDelivery.routes.length} 条（${blockedCount} 条存在阻断或受限，${verifiedCount} 条已核验）`,
-        tone: "warning" as const,
-        detail: "阻断或受限的线路暂不会进入订阅。",
-      };
-    }
-    if (verifiedCount === recentDelivery.routes.length) {
-      return {
-        kind: "verified" as const,
-        label: `已保存并核验 ${verifiedCount} 条线路`,
-        tone: "good" as const,
-        detail: "核对订阅清单后，在客户端刷新订阅并试连验证。",
-      };
-    }
-    return {
-      kind: "waiting" as const,
-      label: `已保存 ${recentDelivery.routes.length} 条（${verifiedCount} 条已核验，其余等待节点同步）`,
-      tone: "warning" as const,
-      detail: "尚未核验的线路不会提前进入订阅。",
-    };
+    return summarizeDeliveryStages(stages);
   }, [inventory, latency.now, recentDelivery]);
 
   const resolvedRouteCanvasPreset = useMemo(() => {
@@ -987,7 +966,7 @@ export function GlivelaControl({
           </div>
           <div className="gl-delivery-banner-stage">
             <span className="gl-status" data-tone={deliveryPrimaryStage.tone}>
-              {deliveryPrimaryStage.label}
+              转发状态 · {deliveryPrimaryStage.label}
             </span>
             {deliveryPrimaryStage.detail ? <p className="gl-context-copy">{deliveryPrimaryStage.detail}</p> : null}
           </div>
@@ -1025,7 +1004,7 @@ export function GlivelaControl({
                 )
               }
             >
-              {deliveryPrimaryStage.kind === "verified" ? "查看该账户订阅" : "前往该账户页（查看订阅状态）"}
+              查看账户订阅清单
             </Button>
             {recentDelivery.refreshPending || deliveryPrimaryStage.kind === "missing" ? (
               <Button type="button" variant="outline" disabled={busy || refreshing} onClick={() => void manualRefresh()}>
@@ -1082,6 +1061,9 @@ export function GlivelaControl({
               </div>
             ) : null}
             <NodeWorkspace
+              pendingHostIds={pendingHostsOnly ? hostCounts.pendingIds : undefined}
+              onClearHostFilter={() => setPendingHostsOnly(false)}
+              onOpenHostRoutes={(hostId) => openRouteList("all", hostId)}
               now={latency.now}
               onEgressSaved={async () => { await refresh(); }}
               onRefresh={() => void manualRefresh()}
@@ -1155,6 +1137,7 @@ export function GlivelaControl({
               createdAccountId={createdAccountId}
               focusAccountRequest={focusAccountRequest}
               recentDelivery={recentDelivery}
+              routeAttention={routeAttention}
               names={names}
               regions={regions}
               now={latency.now}
@@ -1216,8 +1199,13 @@ export function GlivelaControl({
                 出现无法连接、延迟飙升或订阅异常时，请先定位具体线路查看已知状态、TCP 探活、路径 MTU 与点对点测速，而不是直接停用节点。
               </p>
               <div className="gl-diag-summary-strip">
-                <span>异常或待核验（线路开关已开启）：{routeAttention.size} 条</span>
-                <span>未就绪节点角色：{diagnosticSummary.notReadyNodes} 个</span>
+                <span>需关注的启用线路：{routeAttention.size} 条</span>
+                {diagnosticSummary.notReadyNodes > 0 ? (
+                  <Button type="button" variant="link" size="sm" onClick={() => {
+                    navigateTo("nodes");
+                    setPendingHostsOnly(true);
+                  }}>未就绪节点角色：{diagnosticSummary.notReadyNodes} 个（查看主机）</Button>
+                ) : <span>未就绪节点角色：0 个</span>}
                 <span>临时停用节点角色：{diagnosticSummary.pausedNodes} 个</span>
               </div>
               {diagnosticSummary.attentionRoutes.length > 0 ? (
@@ -1253,7 +1241,7 @@ export function GlivelaControl({
               <div className="gl-overview-actions mt-3">
                 {routeAttention.size > 0 ? (
                   <Button type="button" onClick={() => openRouteList("attention")}>
-                    查看全部需关注线路（{routeAttention.size} 条）
+                    查看全部需关注的启用线路（{routeAttention.size} 条）
                   </Button>
                 ) : null}
                 <Button

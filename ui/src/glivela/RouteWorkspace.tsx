@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowRight, ChevronRight, Layers, Link2, Network, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LatencyCell, type RouteLatency } from "./RouteLatency";
 import { LinkSpeed, RouteSpeedSummary, speedKey, useLinkSpeed, type SpeedBody, type SpeedList } from "./LinkSpeed";
-import { formatNodeWithFlag, isSuspensionActive, nodeRegionSearchText, routeLabels } from "./control-format";
+import { formatNodeWithFlag, groupRuntimesByPhysicalHost, isSuspensionActive, nodeRegionSearchText, physicalHostDisplayName, routeLabels } from "./control-format";
+import { relatedRoutesForHost, type RouteListRequest } from "./node-routes";
 import { NodeLabel } from "./NodeLabel";
 import { LandingGroupRouteEditor } from "./LandingGroups";
 import type { Inventory, Route } from "./control-types";
@@ -129,7 +130,7 @@ export function RouteWorkspace({
   visible?: boolean;
   focusRouteRequest?: { seq: number; routeId: string; accountId?: string; entryId?: string; egressId?: string; label?: string } | null;
   routeAttention?: ReadonlyMap<string, RouteAttention>;
-  routeListRequest?: { seq: number; filter: "all" | "attention" };
+  routeListRequest?: RouteListRequest;
   onFocusRouteResolved?: (seq: number) => void;
   onRefreshInventory?: () => void;
   onOpenAccountSubscription?: (accountId: string, routeIds?: string[]) => void;
@@ -144,6 +145,7 @@ export function RouteWorkspace({
   const privacy = usePrivacy();
   const unsupportedLandingId = useId();
   const [query, setQuery] = useState("");
+  const [hostId, setHostId] = useState("");
   const [filter, setFilter] = useState("all");
   const [selected, setSelected] = useState("");
   const [deleteKey, setDeleteKey] = useState("");
@@ -295,7 +297,17 @@ export function RouteWorkspace({
   const matchesFilter = (row: Route, f: string) =>
     f === "all" || (f === "attention" ? Boolean(routeAttention?.has(row.id)) : f === "enabled" ? row.enabled : !row.enabled);
 
-  const shown = rows.filter((row) => matchesFilter(row, filter) && matchesSearch(row, query));
+  const hostFilter = useMemo(() => {
+    if (!hostId) return undefined;
+    const host = groupRuntimesByPhysicalHost(inventory).find((item) => item.id === hostId);
+    const runtimes = host?.runtimes ?? [];
+    const name = physicalHostDisplayName(hostId, runtimes, names);
+    return {
+      name: privacy.masked ? privacy.nodeName(hostId, name) : name,
+      routes: relatedRoutesForHost(inventory, runtimes),
+    };
+  }, [hostId, inventory, names, privacy]);
+  const shown = rows.filter((row) => (!hostFilter || hostFilter.routes.has(row.id)) && matchesFilter(row, filter) && matchesSearch(row, query));
   const activeLandingGroupRoutes = rows.filter((row) => row.landingGroup?.active).length;
   const preparedLandingGroupRoutes = rows.filter((row) => row.landingGroup && !row.landingGroup.active).length;
   const groups = new Map<string, Route[]>();
@@ -398,6 +410,7 @@ export function RouteWorkspace({
     lastHandledListRequest.current = routeListRequest.seq;
     returnFocusRef.current = null;
     setFilter(routeListRequest.filter);
+    setHostId(routeListRequest.hostId ?? "");
     setQuery("");
     setSelected("");
     setDeleteKey("");
@@ -417,6 +430,7 @@ export function RouteWorkspace({
     );
     if (target) {
       // Clear conflicting filter or search query so the targeted route by exact ID is always visible and selected
+      if (hostFilter && !hostFilter.routes.has(target.id)) setHostId("");
       if (!matchesFilter(target, filter)) setFilter("all");
       if (query && !matchesSearch(target, query)) setQuery("");
       setLandingHighlighted(false);
@@ -429,7 +443,7 @@ export function RouteWorkspace({
       setSelected("");
       setPendingFocus(focusRouteRequest);
     }
-  }, [filter, focusRouteRequest, inventory.routes, onFocusRouteResolved, query, visible]);
+  }, [filter, focusRouteRequest, hostFilter, inventory.routes, onFocusRouteResolved, query, visible]);
 
   useEffect(() => {
     if (!visible || !pendingFocus) return;
@@ -440,6 +454,7 @@ export function RouteWorkspace({
     );
     if (!target) return;
     // Clear conflicting filter or search query so the targeted route by exact ID is always visible and selected
+    if (hostFilter && !hostFilter.routes.has(target.id)) setHostId("");
     if (!matchesFilter(target, filter)) setFilter("all");
     if (query && !matchesSearch(target, query)) setQuery("");
     setLandingHighlighted(false);
@@ -447,7 +462,7 @@ export function RouteWorkspace({
     const resolvedSeq = pendingFocus.seq;
     setPendingFocus(null);
     onFocusRouteResolved?.(resolvedSeq);
-  }, [filter, inventory.routes, onFocusRouteResolved, pendingFocus, query, visible]);
+  }, [filter, hostFilter, inventory.routes, onFocusRouteResolved, pendingFocus, query, visible]);
 
   const openRouteDetail = (key: string, focusTarget?: "landing", trigger?: HTMLButtonElement | null) => {
     if (pendingFocus) {
@@ -561,12 +576,12 @@ export function RouteWorkspace({
               </button>
             ) : null}
           </div>
-          <div className="gl-segment" role="group" aria-label="按线路状态筛选" title="按线路开关筛选；需关注包含阻断、待核验和已知探活异常。">
+          <div className="gl-segment" role="group" aria-label="按线路状态筛选" title="按线路开关筛选；需关注仅统计开关开启且存在阻断、待核验或已知探活异常的线路。">
             {[
               ["all", "全部"],
               ["enabled", "开关开启"],
               ["disabled", "开关关闭"],
-              ...(routeAttention ? [["attention", `需关注（${routeAttention.size}）`]] : []),
+              ...(routeAttention ? [["attention", `需关注的启用线路（${routeAttention.size}）`]] : []),
             ].map(([id, text]) => (
               <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}>
                 {text}
@@ -574,6 +589,12 @@ export function RouteWorkspace({
             ))}
           </div>
         </div>
+        {hostFilter ? (
+          <div className="gl-overview-actions mb-3 items-center" role="group" aria-label="关联主机筛选">
+            <span>关联主机 · {hostFilter.name}（{hostFilter.routes.size} 条转发线路）</span>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setHostId("")}>清除节点筛选</Button>
+          </div>
+        ) : null}
         {pendingFocus ? (
           <div className="gl-delivery-missing-bar" role="status">
             <span>
@@ -735,6 +756,7 @@ export function RouteWorkspace({
                                 )}
                               </span>
                             </div>
+                            {hostFilter ? <small className="gl-route-meta">关联角色 · {hostFilter.routes.get(row.id)?.join("、")}</small> : null}
                             {meta ? (
                               <small className="gl-route-meta" title={meta}>
                                 {meta}
@@ -830,7 +852,7 @@ export function RouteWorkspace({
                   ? inventory.accounts.length === 0
                     ? "还没有账户"
                     : "还没有配置转发线路"
-                  : filter === "attention" && !query ? "当前没有需关注线路" : "没有匹配的线路"}
+                  : filter === "attention" && !query && !hostFilter ? "当前没有需关注线路" : "没有匹配的线路"}
               </h3>
               {rows.length === 0 && inventory.accounts.length === 0 ? (
                 <p>请先在「账户与订阅」创建账户，再新增线路。</p>
@@ -852,6 +874,7 @@ export function RouteWorkspace({
                   onClick={() => {
                     setQuery("");
                     setFilter("all");
+                    setHostId("");
                   }}
                 >
                   清除筛选
@@ -910,7 +933,7 @@ export function RouteWorkspace({
           {currentDeliveryStage ? (
             <div className="gl-delivery-stage-card" role="note" data-delivery-stage={currentDeliveryStage.kind}>
               <span className="gl-status" data-tone={currentDeliveryStage.tone}>
-                {currentDeliveryStage.label}
+                转发状态 · {currentDeliveryStage.label}
               </span>
               <p className="gl-context-copy">{currentDeliveryStage.detail}</p>
               {onOpenAccountSubscription || onOpenTopology ? (
@@ -923,7 +946,7 @@ export function RouteWorkspace({
                       onClick={() => onOpenAccountSubscription(current.accountId, [current.id])}
                     >
                       <Link2 aria-hidden="true" />
-                      {currentDeliveryStage.kind === "verified" ? "查看该账户订阅" : "前往该账户页（核对订阅状态）"}
+                      查看账户订阅清单
                     </Button>
                   ) : null}
                   {onOpenTopology ? (
@@ -1097,7 +1120,7 @@ export function RouteWorkspace({
               </div>
             ))}
           </div>
-          <p className="gl-context-copy">{current.udp ? "UDP 已配置，节点应用后写入订阅；请刷新订阅。" : "UDP 未启用。"} UDP 443 保持阻断。</p>
+          <p className="gl-context-copy">{current.udp ? "入口应用该线路的 UDP 配置后，刷新订阅可读取 UDP 能力。" : "UDP 未启用。"} UDP 443 保持阻断。</p>
           <p className="gl-context-copy">
             {current.hideNative
               ? current.enabled

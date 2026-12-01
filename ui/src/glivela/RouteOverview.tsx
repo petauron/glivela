@@ -1056,7 +1056,7 @@ export function RouteOverview({
         <div>
           <h2>转发线路概览</h2>
           <p className="gl-context-copy">
-            展开分组查看来源入口与实测状态。
+            按出口或固定中转统计分组。组内有停用线路、待核验路径或缺失、过期的探活样本时，也会标为需留意。
           </p>
         </div>
         {attentionRouteGroupCount > 0 ? (
@@ -1073,7 +1073,7 @@ export function RouteOverview({
               aria-pressed={onlyAttention}
               onClick={() => setOnlyAttention(true)}
             >
-              需留意分组（{attentionRouteGroupCount}）
+              需留意的分组（{attentionRouteGroupCount}）
             </button>
           </div>
         ) : null}

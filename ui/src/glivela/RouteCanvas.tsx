@@ -1803,7 +1803,7 @@ export function RouteCanvas({
                                 variant="outline"
                                 onClick={() => onViewAccountSubscription(delivery.accountId, delivery)}
                               >
-                                查看该账户订阅
+                                查看账户订阅清单
                               </Button>
                             ) : null}
                             {onViewSavedRoute && firstSavedId ? (

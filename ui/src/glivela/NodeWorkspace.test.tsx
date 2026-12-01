@@ -29,7 +29,7 @@ it("shows one physical-host row without role filters or role groupings while pre
   expect(rows[0].textContent).toContain("部分待核验");
   expect(div.querySelector('[aria-label="节点角色"]')).toBeNull();
   expect(div.querySelectorAll(".glivela-node-group")).toHaveLength(0);
-  expect(div.querySelector(".gl-list-footer")?.textContent).toContain("共 1 个节点");
+  expect(div.querySelector(".gl-list-footer")?.textContent).toContain("共 1 台主机");
   expect(div.querySelector(".gl-list-footer")?.textContent).not.toContain("个角色实例");
   const node = rows[0].querySelector(".gl-node-name") as HTMLButtonElement;
   await act(async () => node.click());
@@ -50,6 +50,7 @@ it("deduplicates same physical host via verifiable entry endpoint.nodeId, never 
  const inventory: Inventory = {
   state: "owned",
   accounts: [],
+  availability: { revision: "2", nodes: { "land-sg": { reason: "maintenance", changedAt: "" } } },
   endpoints: [{ id: "ep-sg", entryId: "entry-sg", nodeId: "land-sg", name: "Same Name Host", retired: false }],
   nodes: [
    { id: "land-sg", name: "Same Name Host" },
@@ -59,6 +60,7 @@ it("deduplicates same physical host via verifiable entry endpoint.nodeId, never 
   runtimes: [
    { id: "entry-sg", role: "entry", revision: "2", runtimeReady: true, reportedAt: "", peers: [] },
    { id: "land-sg", role: "landing", revision: "2", runtimeReady: true, reportedAt: "", peers: [] },
+   { id: "entry-other", hostId: "land-other", role: "entry", revision: "1", runtimeReady: false, reportedAt: "", peers: [] },
    { id: "land-other", role: "landing", revision: "1", runtimeReady: false, reportedAt: "", peers: [] },
   ],
  };
@@ -81,8 +83,26 @@ it("deduplicates same physical host via verifiable entry endpoint.nodeId, never 
   for (let i = 0; i < 4; i += 1) {
    await act(async () => { await Promise.resolve(); });
   }
-  expect(div.textContent).toContain("2 个节点 · 1 个已应用 · 1 个待核验");
-  expect(div.textContent).not.toContain("个角色");
+  const button = (scope: ParentNode, label: string) =>
+   [...scope.querySelectorAll("button")].find((item) => item.textContent?.trim() === label)!;
+  const header = div.querySelector(".gl-page-header")!;
+  expect(header.textContent).toContain("2 台主机");
+  expect(header.textContent).toContain("1 台部分停用");
+  const hostIds = () => [...div.querySelectorAll("tr[data-node-id]")].map((row) => row.getAttribute("data-node-id")).sort();
+  await act(async () => button(header, "1 台待核验").click());
+  expect(hostIds()).toEqual(["land-other"]);
+  await act(async () => button(div.querySelector(".gl-node-overview")!, "清除筛选").click());
+  expect(hostIds()).toEqual(["land-other", "land-sg"]);
+
+  const diagnostics = div.querySelector(".gl-diag-triage")!;
+  const nav = div.querySelector("nav")!;
+  await act(async () => button(nav, "诊断").click());
+  expect(diagnostics.textContent).toContain("临时停用节点角色：1 个");
+  await act(async () => button(diagnostics, "未就绪节点角色：2 个（查看主机）").click());
+  expect(hostIds()).toEqual(["land-other"]);
+  await act(async () => button(nav, "诊断").click());
+  await act(async () => button(diagnostics, "查看节点状态与网络优化").click());
+  expect(hostIds()).toEqual(["land-other", "land-sg"]);
  } finally { await act(async () => root.unmount()); div.remove(); vi.unstubAllGlobals(); }
 });
 
@@ -122,7 +142,7 @@ it("distinguishes zero reported nodes from empty search/filter results in NodeWo
    setter?.call(searchInput, "not-matching-anything");
    searchInput.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  expect(div.textContent).toContain("当前搜索或用途筛选下没有匹配的节点");
+  expect(div.textContent).toContain("当前筛选下没有匹配的主机");
   expect(div.textContent).toContain("清除筛选");
  } finally { await act(async () => root.unmount()); div.remove(); vi.unstubAllGlobals(); }
 });
