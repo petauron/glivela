@@ -343,7 +343,9 @@ it("auto-preselects single account, tracks dirty state, and explains unauthorize
       selectSetter?.call(entrySelect, "entry-capable");
       entrySelect.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(div.textContent).toContain("该入口暂未获得任何固定落地的授权");
+    const missingLandingAlert = div.querySelector('[role="alert"]');
+    expect(missingLandingAlert?.textContent).toContain("该入口暂无可选的出口节点");
+    expect(missingLandingAlert?.textContent).toContain("核对控制端是否为此入口授权该落地");
     expect((div.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(true);
   } finally {
     await act(async () => root.unmount());

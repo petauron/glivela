@@ -164,7 +164,7 @@ it("shows configured native entries independently of forwarded routes", async ()
     await render(nativeOnly);
     const nativeDetails = div.querySelector<HTMLDetailsElement>(".gl-native-entries")!;
     expect(nativeDetails.querySelector("summary strong")?.textContent).toBe("单跳代理");
-    expect(nativeDetails.querySelector("summary span")?.textContent).toBe("1 个已配置入口");
+    expect(nativeDetails.querySelector("summary span")?.textContent).toBe("1 个账户已授权入口");
     expect(div.querySelector('[data-group-kind="direct"]')).toBeNull();
     await act(async () => { nativeDetails.querySelector("summary")!.click(); });
     expect(nativeDetails.open).toBe(true);
@@ -175,7 +175,7 @@ it("shows configured native entries independently of forwarded routes", async ()
     expect(save).not.toHaveBeenCalled();
 
     await render({ ...inventory, accounts: [nativeAccount] });
-    expect(nativeDetails.querySelector("summary")?.textContent).toContain("1 个已配置入口");
+    expect(nativeDetails.querySelector("summary")?.textContent).toContain("1 个账户已授权入口");
     expect(div.querySelector('[data-group-kind="direct"]')?.textContent).toContain("双跳代理");
     await openWorkspaceView(div, "线路列表");
     expect(div.querySelector('[data-route-id="route-direct"] .gl-route-meta')?.textContent).toContain("双跳代理");
@@ -2469,8 +2469,9 @@ it("renders dedicated configured relay pools section for all states, keeps pools
     expect(mixedCard.textContent).toContain("1 条线路测速异常");
     expect(mixedCard.textContent).toContain("1 条已绑定线路处于停用状态");
     expect(mixedCard.textContent).toContain("候选：中转一");
-    expect(mixedCard.textContent).toContain("核对受阻断的线路与节点状态");
-    expect(mixedCard.querySelectorAll(".gl-overview-next-step, .gl-overview-next-step-box")).toHaveLength(1);
+    const nextSteps = mixedCard.querySelectorAll(".gl-overview-next-step, .gl-overview-next-step-box");
+    expect(nextSteps).toHaveLength(1);
+    expect(nextSteps[0]?.textContent).toContain("核对哪些中转成员未获准转发");
     expect(mixedCard.textContent).not.toContain("全部阻断");
     expect(mixedCard.textContent).not.toContain("全部失败");
 
