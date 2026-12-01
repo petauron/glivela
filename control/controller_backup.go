@@ -130,7 +130,7 @@ func (s *Store) BackupController(now time.Time) error {
 	if s.business == nil {
 		return nil
 	} // Transport-only installations have no owned business data.
-	if s.business.faulted || s.business.material.Ownership == nil {
+	if s.business.faulted || s.business.sqlite == nil || s.business.material.Ownership == nil {
 		return errors.New("control: business state requires recovery before backup")
 	}
 	key, err := readBusinessKey(s.business.keyPath)
@@ -140,38 +140,29 @@ func (s *Store) BackupController(now time.Time) error {
 	defer clear(key)
 	directory := filepath.Dir(s.path)
 	material := s.business.material
-	value := controllerBackup{Version: 1, CreatedAt: now.UTC(), Files: map[string]json.RawMessage{}}
-	if database := s.business.sqlite; database != nil {
-		intent, err := readBusinessAdoptionIntent(directory)
-		if err != nil || !database.matchesIntent(intent, material) || sha256.Sum256(key) != s.business.keySHA256 {
-			return errors.New("control: SQLite backup source changed")
-		}
-		raw, err := database.backup(key)
+	database := s.business.sqlite
+	intent, err := readBusinessAdoptionIntent(directory)
+	if err != nil || !database.matchesIntent(intent, material) || sha256.Sum256(key) != s.business.keySHA256 {
+		return errors.New("control: SQLite backup source changed")
+	}
+	databaseBytes, err := database.backup(key)
+	if err != nil {
+		return err
+	}
+	sealedDatabase, err := json.Marshal(databaseBytes)
+	if err != nil {
+		return err
+	}
+	value := controllerBackup{Version: 2, CreatedAt: now.UTC(), Files: map[string]json.RawMessage{businessSQLiteFile: sealedDatabase}}
+	socketPath := filepath.Join(directory, socketCutoversFile)
+	if _, err := os.Lstat(socketPath); err == nil {
+		raw, err := privateBackupBytes(socketPath)
 		if err != nil {
 			return err
 		}
-		value.Version = 2
-		value.Files[businessSQLiteFile], err = json.Marshal(raw)
-		if err != nil {
-			return err
-		}
-		socketPath := filepath.Join(directory, socketCutoversFile)
-		if _, err := os.Lstat(socketPath); err == nil {
-			raw, err := privateBackupBytes(socketPath)
-			if err != nil {
-				return err
-			}
-			value.Files[socketCutoversFile] = raw
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	} else {
-		observed, snapshot, err := readOwnedBusiness(directory, key)
-		observedMaterial, observedErr := json.Marshal(observed)
-		expectedMaterial, expectedErr := json.Marshal(material)
-		if err != nil || observedErr != nil || expectedErr != nil || snapshot != s.business.snapshotID || !bytes.Equal(observedMaterial, expectedMaterial) {
-			return errors.New("control: controller backup source changed")
-		}
+		value.Files[socketCutoversFile] = raw
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	if len(s.hostBindings) > 0 {
 		var bindings hostBindingState
@@ -235,27 +226,6 @@ func (s *Store) BackupController(now time.Time) error {
 			return err
 		}
 		value.Files[name] = raw
-	}
-	if value.Version == 1 {
-		raw, err := privateBackupBytes(filepath.Join(directory, "business.json"))
-		if err != nil {
-			return err
-		}
-		value.Files["business.json"] = raw
-		var liveEnvelope stagedImport
-		if decode(bytes.NewReader(value.Files["business.json"]), &liveEnvelope) != nil {
-			return errors.New("control: invalid live ledger backup")
-		}
-		if liveEnvelope.Version == 2 {
-			archiveRaw, archiveErr := readLedgerArchive(directory, liveEnvelope.ArchiveSHA256)
-			if archiveErr != nil {
-				return archiveErr
-			}
-			value.Files[businessArchiveFile] = archiveRaw
-		}
-		if _, _, err := decodeDetachedBusinessCheckpoint(value.Files["business.json"], value.Files[businessArchiveFile], key); err != nil {
-			return err
-		}
 	}
 	var nodes []Node
 	if json.Unmarshal(value.Files["nodes.json"], &nodes) != nil {
@@ -341,13 +311,6 @@ func (s *Store) RunControllerBackups(ctx context.Context, report func(error)) {
 	}
 }
 
-// RestoreControllerBackup never overwrites a running controller or changes
-// its configured directory. Partial destinations remain private evidence for
-// operator review. Activation is a separate, stopped-controller operation.
-func RestoreControllerBackup(source, keyPath, destination string) error {
-	return restoreControllerBackup(source, keyPath, destination, false)
-}
-
 func validateControllerDestination(destination string) error {
 	if !filepath.IsAbs(destination) || filepath.Clean(destination) != destination {
 		return errors.New("control: new absolute restore directory required")
@@ -365,7 +328,10 @@ func validateControllerDestination(destination string) error {
 	return nil
 }
 
-func restoreControllerBackup(source, keyPath, destination string, allowLegacy bool) error {
+// RestoreControllerBackup never overwrites a running controller or changes
+// its configured directory. Partial destinations remain private evidence for
+// operator review. Activation is a separate, stopped-controller operation.
+func RestoreControllerBackup(source, keyPath, destination string) error {
 	if err := validateControllerDestination(destination); err != nil {
 		return err
 	}
@@ -382,23 +348,14 @@ func restoreControllerBackup(source, keyPath, destination string, allowLegacy bo
 	if err != nil {
 		return err
 	}
-	var staged stagedImport
-	var material glivela.ImportMaterial
-	var database []byte
-	if value.Version == 1 {
-		if !allowLegacy {
-			return errors.New("control: restore the legacy backup using its matching release before migrating to SQLite")
-		}
-		if decode(bytes.NewReader(value.Files["business.json"]), &staged) != nil || !glivela.ValidIdentifier(staged.SnapshotID) {
-			return errors.New("control: invalid backup business identity")
-		}
-		material, _, err = decodeDetachedBusinessCheckpoint(value.Files["business.json"], value.Files[businessArchiveFile], key)
-	} else {
-		err = json.Unmarshal(value.Files[businessSQLiteFile], &database)
-		if err == nil {
-			material, err = inspectSQLiteBackup(filepath.Dir(destination), value.Files["business.adoption.json"], database, key)
-		}
+	if value.Version != 2 {
+		return errors.New("control: restore the legacy backup using its matching release before migrating to SQLite")
 	}
+	var database []byte
+	if err := json.Unmarshal(value.Files[businessSQLiteFile], &database); err != nil {
+		return err
+	}
+	material, err := inspectSQLiteBackup(filepath.Dir(destination), value.Files["business.adoption.json"], database, key)
 	if err != nil {
 		return err
 	}
@@ -470,24 +427,11 @@ func restoreControllerBackup(source, keyPath, destination string, allowLegacy bo
 		value.Files["quality.json"] = raw
 	}
 	names := []string{"business.adoption.json", "nodes.json"}
-	if value.Version == 1 {
-		names = append(names, "business.json")
-	} else {
-		if err := writeNewBusinessFile(destination, businessSQLiteFile, database); err != nil {
-			return err
-		}
-		if _, ok := value.Files[socketCutoversFile]; ok {
-			names = append(names, socketCutoversFile)
-		}
+	if err := writeNewBusinessFile(destination, businessSQLiteFile, database); err != nil {
+		return err
 	}
-	if archive, ok := value.Files[businessArchiveFile]; ok {
-		// The logical backup slot restores to the digest-selected live name.
-		name := businessArchiveName(staged.ArchiveSHA256)
-		if !glivela.ValidIdentity(staged.ArchiveSHA256) {
-			return errors.New("control: invalid restored archive reference")
-		}
-		value.Files[name] = archive
-		names = append([]string{name}, names...)
+	if _, ok := value.Files[socketCutoversFile]; ok {
+		names = append(names, socketCutoversFile)
 	}
 	if _, ok := value.Files["availability.json"]; ok {
 		names = append(names, "availability.json")
@@ -511,7 +455,7 @@ func restoreControllerBackup(source, keyPath, destination string, allowLegacy bo
 		return err
 	}
 	defer store.Close()
-	return store.loadBusiness(keyPath, allowLegacy)
+	return store.LoadBusiness(keyPath)
 }
 
 // Inspect a known-consistent copy without opening a second live DB connection.

@@ -11,81 +11,43 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	glivela "github.com/petauron/glivela"
 )
 
-func TestOwnedLedgerMigrationRetainsArchiveAndDurableTraffic(t *testing.T) {
-	s, _, cert, _ := subscriptionFixture(t, false)
-	dir := filepath.Dir(s.path)
-	archivePath := businessArchivePathForTest(t, dir)
-	archive, err := os.ReadFile(archivePath)
+func legacyBusinessBytes(t *testing.T, s *Store) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(s.path), "business.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var envelope stagedImport
-	if json.Unmarshal(businessBytes(t, s), &envelope) != nil || envelope.Version != 2 {
-		t.Fatal("not forward migrated")
-	}
-	before := s.business.material
-	started := time.Now().UTC().Add(-time.Hour)
-	sampled := time.Now().UTC()
-	r := quotaReceipt(s.nodes[cert].Desired, started, sampled, 12)
-	if err = s.observeBusinessTrafficLocked(s.nodes[cert], r, sampled); err != nil {
-		t.Fatal(err)
-	}
-	current := s.business.material.TrafficCounters["credential-example"]
-	after, _ := os.ReadFile(archivePath)
-	if !bytes.Equal(archive, after) {
-		t.Fatal("traffic rewrote immutable history")
-	}
-	loaded, err := OpenStore(s.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = loaded.loadBusiness(s.business.keyPath, true); err != nil {
-		t.Fatal(err)
-	}
-	if loaded.business.material.TrafficCounters["credential-example"] != current || !bytes.Equal(before.RetainedSource, loaded.business.material.RetainedSource) {
-		t.Fatal("durable traffic/history changed on reopen")
-	}
-	beforeJSON := businessBytes(t, loaded)
-	if err = loaded.observeBusinessTrafficLocked(loaded.nodes[cert], r, sampled); err != nil || !bytes.Equal(beforeJSON, businessBytes(t, loaded)) {
-		t.Fatal("duplicate sample was written twice", err)
-	}
-	// No pending/staged fallback is allowed when the referenced archive is lost.
-	if err = os.Remove(archivePath); err != nil {
-		t.Fatal(err)
-	}
-	failed, err := OpenStore(s.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if failed.loadBusiness(s.business.keyPath, true) == nil {
-		t.Fatal("missing immutable archive accepted")
-	}
+	return raw
 }
-func TestOwnedLedgerArchiveTamperFencesWithoutOverwriting(t *testing.T) {
-	s, _, _, _ := subscriptionFixture(t, false)
-	path := businessArchivePathForTest(t, filepath.Dir(s.path))
+
+func TestOfflineMigrationRefusesTamperedArchive(t *testing.T) {
+	s, _, _, _ := legacySubscriptionFixture(t)
+	directory := filepath.Dir(s.path)
+	path := businessArchivePathForTest(t, directory)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw[len(raw)/2] ^= 1
-	if err = os.WriteFile(path, raw, 0600); err != nil {
+	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	before := businessBytes(t, s)
-	plan := s.business.material.Plan.Accounts[0].Account.Plan
-	plan.TotalBytes++
-	if _, err = s.UpdateAccountPlan(context.Background(), "account-example", 7, plan); err == nil || !s.business.faulted || !bytes.Equal(before, businessBytes(t, s)) {
-		t.Fatal("archive tamper did not fence write", err)
+	before := legacyBusinessBytes(t, s)
+	target := filepath.Join(directory, "refused")
+	if err := MigrateBusinessSQLite(directory, s.business.keyPath, target); err == nil || !bytes.Equal(before, legacyBusinessBytes(t, s)) {
+		t.Fatal("offline migration accepted or rewrote tampered archive", err)
+	}
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("refused migration created a candidate", err)
 	}
 }
+
 func TestOwnedLedgerInterruptedOrRolledBackMigrationFailsClosed(t *testing.T) {
-	s, _, _, _ := subscriptionFixture(t, false)
+	s, _, _, _ := legacySubscriptionFixture(t)
 	dir := filepath.Dir(s.path)
 	archivePath := businessArchivePathForTest(t, dir)
 	archive, err := os.ReadFile(archivePath)
@@ -99,7 +61,7 @@ func TestOwnedLedgerInterruptedOrRolledBackMigrationFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = loaded.loadBusiness(s.business.keyPath, true); err == nil {
+	if err = loaded.LoadBusiness(s.business.keyPath); err == nil {
 		t.Fatal("old ledger replay accepted in a migrated directory")
 	}
 	still, err := os.ReadFile(filepath.Join(dir, "business.json"))
@@ -126,7 +88,7 @@ func TestOwnedLedgerInMemoryArchiveMutationCannotReachDisk(t *testing.T) {
 	}
 }
 func TestOwnedLedgerRejectsMismatchedPartialMigrationBeforeProjection(t *testing.T) {
-	s, _, _, _ := subscriptionFixture(t, false)
+	s, _, _, _ := legacySubscriptionFixture(t)
 	dir := filepath.Dir(s.path)
 	archivePath := businessArchivePathForTest(t, dir)
 	archive, err := os.ReadFile(archivePath)
@@ -144,11 +106,7 @@ func TestOwnedLedgerRejectsMismatchedPartialMigrationBeforeProjection(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := OpenStore(s.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.loadBusiness(s.business.keyPath, true) == nil {
+	if err := MigrateBusinessSQLite(dir, s.business.keyPath, filepath.Join(dir, "refused")); err == nil {
 		t.Fatal("mismatched partial migration accepted")
 	}
 	nodesAfter, _ := os.ReadFile(s.path)
@@ -171,7 +129,7 @@ func businessArchivePathForTest(t *testing.T, directory string) string {
 }
 
 func TestOrphanArchiveCannotStartOrReinitializeOwnedState(t *testing.T) {
-	s, _, _, _ := subscriptionFixture(t, false)
+	s, _, _, _ := legacySubscriptionFixture(t)
 	oldDir := filepath.Dir(s.path)
 	raw, err := os.ReadFile(businessArchivePathForTest(t, oldDir))
 	if err != nil {
@@ -193,14 +151,14 @@ func TestOrphanArchiveCannotStartOrReinitializeOwnedState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.loadBusiness("", true) == nil {
+	if loaded.LoadBusiness("") == nil {
 		t.Fatal("orphan archive started without an accounting key")
 	}
 	key, err := os.ReadFile(s.business.keyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.loadBusiness(s.business.keyPath, true) == nil {
+	if loaded.LoadBusiness(s.business.keyPath) == nil {
 		t.Fatal("orphan archive reconstructed missing live ledger")
 	}
 	if InitializeBusiness(directory, FreshBusiness{}, key) == nil {
@@ -312,7 +270,7 @@ func TestFreshSingleHopTopologyEnrollsInitialEntry(t *testing.T) {
 }
 
 func TestHistoryRewritePublishesBoundV2WithoutChangingLiveLedger(t *testing.T) {
-	s, _, _, _ := subscriptionFixture(t, false)
+	s, _, _, _ := legacySubscriptionFixture(t)
 	directory := filepath.Dir(s.path)
 	key, err := os.ReadFile(s.business.keyPath)
 	if err != nil {
@@ -349,8 +307,8 @@ func TestHistoryRewritePublishesBoundV2WithoutChangingLiveLedger(t *testing.T) {
 	history["snapshotId"] = "other-snapshot"
 	invalidSource, _ := json.Marshal(history)
 	history["snapshotId"] = originalSnapshot
-	unchangedLedger := businessBytes(t, s)
-	if ReplaceOwnedBusinessHistory(directory, key, fingerprint, invalidSource) == nil || !bytes.Equal(unchangedLedger, businessBytes(t, s)) {
+	unchangedLedger := legacyBusinessBytes(t, s)
+	if ReplaceOwnedBusinessHistory(directory, key, fingerprint, invalidSource) == nil || !bytes.Equal(unchangedLedger, legacyBusinessBytes(t, s)) {
 		t.Fatal("history replacement accepted a different source identity")
 	}
 	next := before
@@ -399,8 +357,8 @@ func TestHistoryRewritePublishesBoundV2WithoutChangingLiveLedger(t *testing.T) {
 	if _, err = os.Stat(oldArchivePath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("old archive remained after successful commit")
 	}
-	currentBytes := businessBytes(t, s)
-	if ReplaceOwnedBusinessHistory(directory, key, fingerprint, source) == nil || !bytes.Equal(currentBytes, businessBytes(t, s)) {
+	currentBytes := legacyBusinessBytes(t, s)
+	if ReplaceOwnedBusinessHistory(directory, key, fingerprint, source) == nil || !bytes.Equal(currentBytes, legacyBusinessBytes(t, s)) {
 		t.Fatal("stale writer fence bypassed")
 	}
 	// Simulate interruption after commit but before deletion of the old archive.
@@ -410,22 +368,16 @@ func TestHistoryRewritePublishesBoundV2WithoutChangingLiveLedger(t *testing.T) {
 	if err = ReplaceOwnedBusinessHistory(directory, key, newFingerprint, source); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(currentBytes, businessBytes(t, s)) {
+	if !bytes.Equal(currentBytes, legacyBusinessBytes(t, s)) {
 		t.Fatal("retry resealed or replayed a ledger")
 	}
 	archives, err := filepath.Glob(filepath.Join(directory, businessArchivePrefix+"*.json"))
 	if err != nil || len(archives) != 1 {
 		t.Fatal("unreferenced archive cleanup incomplete", err)
 	}
-	loaded, err := OpenStore(s.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = loaded.loadBusiness(s.business.keyPath, true); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(strip(after), strip(loaded.business.material)) {
-		t.Fatal("reopen changed live accounting")
+	reopened, _, err := readOwnedBusiness(directory, key)
+	if err != nil || !bytes.Equal(strip(after), strip(reopened)) {
+		t.Fatal("offline reopen changed accounting", err)
 	}
 	// Authenticated ciphertext from a different capture must never be garbage-collected.
 	foreign := after
@@ -441,118 +393,10 @@ func TestHistoryRewritePublishesBoundV2WithoutChangingLiveLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ReplaceOwnedBusinessHistory(directory, key, newFingerprint, source) == nil || !bytes.Equal(currentBytes, businessBytes(t, s)) {
+	if ReplaceOwnedBusinessHistory(directory, key, newFingerprint, source) == nil || !bytes.Equal(currentBytes, legacyBusinessBytes(t, s)) {
 		t.Fatal("foreign archive identity did not block cleanup")
 	}
 	if _, err = os.Stat(filepath.Join(directory, businessArchiveName(foreignDigest))); err != nil {
 		t.Fatal("foreign evidence removed", err)
-	}
-}
-
-func TestOwnedLedgerTrafficReusesVerifiedArchiveStatAndFencesChanges(t *testing.T) {
-	s, _, cert, _ := subscriptionFixture(t, false)
-	if s.business.archiveVerifies != 1 {
-		t.Fatalf("expected initial archive verification on load, got %d", s.business.archiveVerifies)
-	}
-	dir := filepath.Dir(s.path)
-	archivePath := businessArchivePathForTest(t, dir)
-	now := time.Now().UTC()
-	started := now.Add(-time.Hour)
-	t1 := now.Add(-10 * time.Second)
-	r1 := quotaReceipt(s.nodes[cert].Desired, started, t1, 12)
-	if err := s.observeBusinessTrafficLocked(s.nodes[cert], r1, now); err != nil {
-		t.Fatal(err)
-	}
-	if s.business.archiveVerifies != 1 {
-		t.Fatalf("traffic update re-hashed verified archive (%d verifies)", s.business.archiveVerifies)
-	}
-	// Duplicate/idle traffic sample must neither rewrite business.json nor re-hash archive.
-	beforeIdle := businessBytes(t, s)
-	if err := s.observeBusinessTrafficLocked(s.nodes[cert], r1, now); err != nil || !bytes.Equal(beforeIdle, businessBytes(t, s)) || s.business.archiveVerifies != 1 {
-		t.Fatal("idle traffic sample unexpectedly wrote or re-hashed", err)
-	}
-	// Expired cache triggers one periodic full re-verification and refreshes cache.
-	s.business.archiveVerifiedAt = now.Add(-businessArchiveReverifyInterval - time.Second)
-	t2 := t1.Add(2 * time.Second)
-	r2 := quotaReceipt(s.nodes[cert].Desired, started, t2, 24)
-	if err := s.observeBusinessTrafficLocked(s.nodes[cert], r2, now); err != nil {
-		t.Fatal(err)
-	}
-	if s.business.archiveVerifies != 2 {
-		t.Fatalf("expired archive cache did not re-verify (%d verifies)", s.business.archiveVerifies)
-	}
-	t3 := t2.Add(time.Second)
-	r3 := quotaReceipt(s.nodes[cert].Desired, started, t3, 36)
-	if err := s.observeBusinessTrafficLocked(s.nodes[cert], r3, now); err != nil {
-		t.Fatal(err)
-	}
-	if s.business.archiveVerifies != 2 {
-		t.Fatalf("refreshed archive cache did not reuse stat (%d verifies)", s.business.archiveVerifies)
-	}
-	// Administrative plan edits always run full archive verification regardless of cache freshness.
-	plan := s.business.material.Plan.Accounts[0].Account.Plan
-	plan.TotalBytes++
-	if _, err := s.UpdateAccountPlan(context.Background(), "account-example", 7, plan); err != nil {
-		t.Fatal(err)
-	}
-	if s.business.archiveVerifies != 3 {
-		t.Fatalf("admin update skipped full archive verification (%d verifies)", s.business.archiveVerifies)
-	}
-	// Verify durable reopen retains the latest traffic counters and archive.
-	loaded, err := OpenStore(s.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = loaded.loadBusiness(s.business.keyPath, true); err != nil {
-		t.Fatal(err)
-	}
-	if loaded.business.material.TrafficCounters["credential-example"] != s.business.material.TrafficCounters["credential-example"] {
-		t.Fatal("traffic counters lost across reopen")
-	}
-	// Any archive stat change (size/mtime/inode/removal) forces immediate full verify and fences tamper.
-	raw, err := os.ReadFile(archivePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(archivePath, append(raw, ' '), 0600); err != nil {
-		t.Fatal(err)
-	}
-	beforeFault := businessBytes(t, s)
-	t4 := t3.Add(time.Second)
-	r4 := quotaReceipt(s.nodes[cert].Desired, started, t4, 48)
-	if err = s.observeBusinessTrafficLocked(s.nodes[cert], r4, time.Now().UTC()); err == nil || !s.business.faulted || !bytes.Equal(beforeFault, businessBytes(t, s)) {
-		t.Fatal("tampered archive bypassed traffic write fence", err)
-	}
-	// Even a same-size in-place tamper is fenced once periodic re-verification falls due.
-	s2, _, cert2, _ := subscriptionFixture(t, false)
-	archivePath2 := businessArchivePathForTest(t, filepath.Dir(s2.path))
-	raw2, err := os.ReadFile(archivePath2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw2[len(raw2)/2] ^= 1
-	if err = os.WriteFile(archivePath2, raw2, 0600); err != nil {
-		t.Fatal(err)
-	}
-	now2 := time.Now().UTC()
-	s2.business.archiveVerifiedAt = now2.Add(-businessArchiveReverifyInterval - time.Second)
-	beforeFault2 := businessBytes(t, s2)
-	rNow := quotaReceipt(s2.nodes[cert2].Desired, now2.Add(-time.Hour), now2.Add(-time.Second), 15)
-	if err = s2.observeBusinessTrafficLocked(s2.nodes[cert2], rNow, now2); err == nil || !s2.business.faulted || !bytes.Equal(beforeFault2, businessBytes(t, s2)) {
-		t.Fatal("same-size archive tamper was not fenced on periodic re-verification", err)
-	}
-	// In-memory shared-slice mutation of RetainedSource must still be fenced on the cached traffic path.
-	s3, _, cert3, _ := subscriptionFixture(t, false)
-	beforeFault3 := businessBytes(t, s3)
-	for i, b := range s3.business.material.RetainedSource {
-		if b == 's' {
-			s3.business.material.RetainedSource[i] = 't'
-			break
-		}
-	}
-	now3 := time.Now().UTC()
-	rNow3 := quotaReceipt(s3.nodes[cert3].Desired, now3.Add(-time.Hour), now3.Add(-time.Second), 18)
-	if err = s3.observeBusinessTrafficLocked(s3.nodes[cert3], rNow3, now3); err == nil || !s3.business.faulted || !bytes.Equal(beforeFault3, businessBytes(t, s3)) {
-		t.Fatal("in-memory RetainedSource mutation bypassed cached traffic fence", err)
 	}
 }

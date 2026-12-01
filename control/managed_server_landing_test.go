@@ -79,7 +79,7 @@ func TestManagedServerLandingGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = reloaded.loadBusiness(filepath.Join(filepath.Dir(s.path), "business.key"), true); err != nil {
+	if err = reloaded.LoadBusiness(filepath.Join(filepath.Dir(s.path), "business.key")); err != nil {
 		t.Fatal("grant failed reload:", err)
 	}
 	for _, fault := range []string{"orphan", "bad-certificate"} {

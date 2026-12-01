@@ -28,6 +28,16 @@ import (
 // observations. This does not prove actual Docker or public inbound traffic.
 func subscriptionFixture(t *testing.T, routed bool, decoyTarget ...string) (*Store, Desired, string, string) {
 	t.Helper()
+	return subscriptionFixtureWithLedger(t, routed, false, decoyTarget...)
+}
+
+func legacySubscriptionFixture(t *testing.T) (*Store, Desired, string, string) {
+	t.Helper()
+	return subscriptionFixtureWithLedger(t, false, true)
+}
+
+func subscriptionFixtureWithLedger(t *testing.T, routed, legacy bool, decoyTarget ...string) (*Store, Desired, string, string) {
+	t.Helper()
 	d := entryArtifact(t, "entry-example", 1)
 	if routed {
 		d = withRoutedEntry(t, d)
@@ -85,10 +95,15 @@ func subscriptionFixture(t *testing.T, routed bool, decoyTarget ...string) (*Sto
 	if routed {
 		m.References.Nodes["landing-example"] = glivela.ImportNode{Name: "Example landing", PreviousStatus: "active"}
 	}
-	return ownedSubscriptionFixture(t, m, d, routed)
+	return ownedSubscriptionFixtureWithLedger(t, m, d, routed, legacy)
 }
 
 func ownedSubscriptionFixture(t *testing.T, m glivela.ImportMaterial, d Desired, routed bool) (*Store, Desired, string, string) {
+	t.Helper()
+	return ownedSubscriptionFixtureWithLedger(t, m, d, routed, false)
+}
+
+func ownedSubscriptionFixtureWithLedger(t *testing.T, m glivela.ImportMaterial, d Desired, routed, legacy bool) (*Store, Desired, string, string) {
 	t.Helper()
 	s := store(t)
 	dir := filepath.Dir(s.path)
@@ -115,8 +130,30 @@ func ownedSubscriptionFixture(t *testing.T, m glivela.ImportMaterial, d Desired,
 	if err := os.WriteFile(key, storage, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.loadBusiness(key, true); err != nil {
-		t.Fatal(err)
+	if legacy {
+		unlock, err := LockDirectory(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		original, snapshot, fingerprint, err := ReadOwnedBusinessForHistory(dir, storage)
+		if err == nil {
+			err = ReplaceOwnedBusinessHistory(dir, storage, fingerprint, original.RetainedSource)
+		}
+		unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Historical fixtures expose their original projection without starting
+		// a JSON writer. Only the offline tools may read or change these files.
+		s.business = &businessState{snapshotID: snapshot, material: original, keyPath: key}
+	} else {
+		if err := InstallBusinessSQLite(dir, key); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.LoadBusiness(key); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
 	}
 	entryCert, landingCert := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	if err := s.Put(Node{ID: d.Entry.RealityEndpoints[0].EntryID, CertificateID: entryCert, Desired: d}); err != nil {
@@ -206,14 +243,14 @@ func TestSubscriptionHTTPSIdentitySurvivesControllerHandover(t *testing.T) {
 		t.Fatal(err)
 	}
 	directory := filepath.Join(parent, "restored")
-	if err := restoreControllerBackup(paths[0], s.business.keyPath, directory, true); err != nil {
+	if err := RestoreControllerBackup(paths[0], s.business.keyPath, directory); err != nil {
 		t.Fatal(err)
 	}
 	next, err := OpenStore(filepath.Join(directory, "nodes.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := next.loadBusiness(s.business.keyPath, true); err != nil {
+	if err := next.LoadBusiness(s.business.keyPath); err != nil {
 		t.Fatal(err)
 	}
 	if err := next.ConfigureSubscriptionOrigin(origin); err != nil {
@@ -237,10 +274,7 @@ func TestSubscriptionHTTPSIdentitySurvivesControllerHandover(t *testing.T) {
 func TestOwnedSubscriptionRetainsIdentityQuotaAndFormats(t *testing.T) {
 	s, d, cert, _ := subscriptionFixture(t, false)
 	before := s.Business()
-	disk, err := os.ReadFile(filepath.Join(filepath.Dir(s.path), "business.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	disk := businessBytes(t, s)
 	if w := getSubscription(t, s, "/sub/example-token", ""); w.Code != 200 {
 		t.Fatal("missing health hid authorized native entry", w.Code)
 	}
@@ -277,12 +311,12 @@ func TestOwnedSubscriptionRetainsIdentityQuotaAndFormats(t *testing.T) {
 	if head.Code != 200 || head.Body.Len() != 0 || head.Header().Get("Content-Length") == "0" {
 		t.Fatal("HEAD did not preserve metadata without body")
 	}
-	after, err := os.ReadFile(filepath.Join(filepath.Dir(s.path), "business.json"))
+	after := businessBytes(t, s)
 	current := s.Business()
 	// The explicit node report above changes runtime observations, not business
 	// data. Keep the ledger/cycle/source comparison independent of that report.
 	before.Runtimes = current.Runtimes
-	if err != nil || !bytes.Equal(disk, after) || !reflect.DeepEqual(before, current) {
+	if !bytes.Equal(disk, after) || !reflect.DeepEqual(before, current) {
 		t.Fatal("download mutated ledger, cycle or encrypted source", err)
 	}
 	for _, secret := range []string{"privateKey", d.Entry.RealityEndpoints[0].PrivateKey, "example-token", "synthetic-event"} {
@@ -294,7 +328,7 @@ func TestOwnedSubscriptionRetainsIdentityQuotaAndFormats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := loaded.loadBusiness(filepath.Join(filepath.Dir(s.path), "business.key"), true); err != nil {
+	if err := loaded.LoadBusiness(filepath.Join(filepath.Dir(s.path), "business.key")); err != nil {
 		t.Fatal(err)
 	}
 	if got := getSubscription(t, loaded, "/sub/example-token", ""); got.Code != 200 || got.Body.String() != w.Body.String() {

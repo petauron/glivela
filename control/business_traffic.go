@@ -201,7 +201,7 @@ func (s *Store) observeBusinessTrafficLocked(node Node, receipt *Observation, no
 	if reflect.DeepEqual(next, s.business.material) {
 		return nil
 	}
-	return s.saveOwnedBusinessTrafficLocked(next, now)
+	return s.saveSQLiteBusiness(next, true)
 }
 
 func monthlyReset(year int, month time.Month, day int, location *time.Location) time.Time {
