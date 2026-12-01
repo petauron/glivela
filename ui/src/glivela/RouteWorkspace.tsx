@@ -867,7 +867,7 @@ export function RouteWorkspace({
                     新增线路
                   </Button>
                 ) : null
-              ) : query || filter !== "all" ? (
+              ) : query || filter !== "all" || hostFilter ? (
                 <Button
                   type="button"
                   variant="outline"

@@ -387,6 +387,17 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(list.querySelector('aside[aria-label="线路详情"]')?.getAttribute("data-route-id")).toBe(unrelated.id);
     expect(routeRow(unrelated.id)).not.toBeNull();
     expect(list.textContent).not.toContain("清除节点筛选");
+
+    await act(async () => findNavButton(container, "节点").click());
+    await openRelated();
+    server.routes = [unrelated];
+    const refresh = container.querySelector<HTMLButtonElement>('.gl-page-header button[aria-label="刷新状态"]')!;
+    await act(async () => refresh.click());
+    await flush();
+    const empty = list.querySelector(".gl-empty")!;
+    expect(empty.textContent).toContain("没有匹配的线路");
+    await act(async () => findButtonByText(empty, "清除筛选").click());
+    expect(routeRow(unrelated.id)).not.toBeNull();
   });
 
   it("distinguishes original fixed legs from active group paths and labels relay member status", () => {
@@ -412,6 +423,11 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(roles(primary).get(split.id)).toEqual(["主固定出口（历史配置）"]);
     expect(roles(v4).get(split.id)).toEqual(["IPv4 固定出口"]);
     expect(roles(relay).get(split.id)).toEqual(["主落地组成员（路径可用）"]);
+    split.landingGroup.fixedTransportRetired = true;
+    split.landingGroup.applied = false;
+    expect(roles(primary).get(split.id)).toEqual(["主固定出口（历史配置）"]);
+    split.landingGroup.fixedTransportRetired = false;
+    split.landingGroup.applied = true;
     split.landingGroup.primaryGroupId = undefined;
     split.landingGroup.ipv4GroupId = "group";
     expect(roles(primary).get(split.id)).toEqual(["主固定出口"]);

@@ -28,8 +28,9 @@ export function relatedRoutesForHost(inventory: Inventory, runtimes: readonly Ru
     const addLanding = (leg: string, fixedId?: string, groupId?: string, readyIds?: string[]) => {
       if (!fixedId) return;
       if (ids.has(fixedId)) {
+        const fixedCutoverComplete = binding?.fixedTransportRetired || binding?.applied;
         const fixedStatus = binding?.active && groupId
-          ? binding.applied ? "（历史配置）" : "（切换待应用）"
+          ? fixedCutoverComplete ? "（历史配置）" : "（切换待应用）"
           : "";
         roles.add(`${leg}固定出口${fixedStatus}`);
       }
