@@ -116,15 +116,22 @@ jobs:
           diff -r "$RUNNER_TEMP/native-first" "$RUNNER_TEMP/native-second"
           cd "$RUNNER_TEMP/native-first"
           sha256sum --check SHA256SUMS
-      - name: Exercise bundled official core over verified TLS
+      - name: Exercise independently packaged official core over verified TLS
         run: |
           version=$(jq -er '.["."]' .release-please-manifest.json)
           mkdir "$RUNNER_TEMP/native-runtime"
-          tar -xzf "$RUNNER_TEMP/native-first/glivela-$version-linux-amd64.tar.gz" -C "$RUNNER_TEMP/native-runtime"
+          tar -xzf "$RUNNER_TEMP/native-first/glivela-agent-v$version-linux-amd64.tar.gz" -C "$RUNNER_TEMP/native-runtime"
+          test ! -e "$RUNNER_TEMP/native-runtime/xray"
+          test ! -e "$RUNNER_TEMP/native-runtime/iperf3"
+          metadata="$RUNNER_TEMP/native-runtime/runtime.json"
+          xray_version=$(jq -er '.xray.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' "$metadata")
+          iperf_version=$(jq -er '.iperf3.version | select(test("^[0-9]+[.][0-9]+$"))' "$metadata")
+          tar -xzf "$RUNNER_TEMP/native-first/xray-v$xray_version-linux-amd64.tar.gz" -C "$RUNNER_TEMP/native-runtime" xray LICENSE.xray
+          tar -xzf "$RUNNER_TEMP/native-first/iperf3-v$iperf_version-linux-amd64.tar.gz" -C "$RUNNER_TEMP/native-runtime" iperf3 LICENSE.iperf3
           "$RUNNER_TEMP/native-runtime/glivela" -help
           GLIVELA_DISTRIBUTION="$RUNNER_TEMP/native-runtime" GLIVELA_XRAY_BINARY="$RUNNER_TEMP/native-runtime/xray" go test ./control -run '^TestOfficialXray(ValidationAndTLS|EntryPlanValidation)$' -count=1 -v
           GLIVELA_XRAY_BINARY="$RUNNER_TEMP/native-runtime/xray" go test ./landing -run '^TestOfficial(Landing|DualEgressLanding)Configuration$' -count=1 -v
-      - name: Verify bundled iperf3 authentication on loopback
+      - name: Verify pinned iperf3 authentication on loopback
         run: |
           set -eu
           tool="$RUNNER_TEMP/native-runtime/iperf3"

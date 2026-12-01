@@ -24,12 +24,17 @@ mkdir "$stage/state"
 cp deploy/controller/state/.keep "$stage/state/.keep"
 for arch in amd64 arm64; do
   mkdir "$stage/$arch"
-  archive="glivela-$version-linux-$arch.tar.gz"
+  archive="glivela-agent-v$version-linux-$arch.tar.gz"
   (cd "$output" && sha256sum --check SHA256SUMS)
   tar -xzf "$output/$archive" -C "$stage/$arch"
   jq -e --arg version "$version" --arg commit "$RELEASE_SHA" --arg arch "$arch" \
     '.version == $version and .commit == $commit and .os == "linux" and .architecture == $arch' \
     "$stage/$arch/runtime.json" >/dev/null
+  metadata="$stage/$arch/runtime.json"
+  xray_version=$(jq -er '.xray.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' "$metadata")
+  iperf_version=$(jq -er '.iperf3.version | select(test("^[0-9]+[.][0-9]+$"))' "$metadata")
+  tar -xzf "$output/xray-v$xray_version-linux-$arch.tar.gz" -C "$stage/$arch" xray LICENSE.xray
+  tar -xzf "$output/iperf3-v$iperf_version-linux-$arch.tar.gz" -C "$stage/$arch" iperf3 LICENSE.iperf3
 done
 
 # Docker/buildx are provided by the existing release runner. Scratch COPY has

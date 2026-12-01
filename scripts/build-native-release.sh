@@ -73,6 +73,25 @@ test -s "ui/dist/ui-glivela-$version.css"
 
 go_root=$(go env GOROOT)
 
+write_native_package() (
+  archive_name=$1
+  timestamp=$2
+  bundle_root=$3
+  shift 3
+  manifest_dir=$(mktemp -d "$stage/manifest.XXXXXXXX")
+  for member do
+    checksum=$(sha256sum "$bundle_root/$member" | cut -d ' ' -f 1)
+    executable=false
+    if [ -x "$bundle_root/$member" ]; then executable=true; fi
+    jq -n --arg path "$member" --arg sha256 "$checksum" --argjson executable "$executable" \
+      '{path:$path,sha256:$sha256,executable:$executable}'
+  done | jq -cs '{files:.}' > "$manifest_dir/manifest.json"
+  chmod 0644 "$manifest_dir/manifest.json"
+  tar --sort=name --mtime="@$timestamp" --owner=0 --group=0 --numeric-owner --format=gnu \
+    -cf "$manifest_dir/package.tar" -C "$bundle_root" "$@" -C "$manifest_dir" manifest.json
+  gzip -n -c "$manifest_dir/package.tar" > "$output/$archive_name"
+)
+
 build_arch() {
   arch="$1"
   case "$arch" in
@@ -121,11 +140,13 @@ build_arch() {
   jq -n --arg version "$version" --arg commit "$commit" --arg arch "$arch" \
     --arg xray "$xray_digest" --arg archive "$digest" --arg iperf "$iperf_digest" --arg uiJS "$ui_js_digest" --arg uiCSS "$ui_css_digest" \
     '{hostTCPBudget:"vastora-v1",nodeHost:"v1",version:$version,commit:$commit,os:"linux",architecture:$arch,xray:{version:"26.11.9",sha256:$xray,sourceArchiveSHA256:$archive},iperf3:{version:"3.22",sha256:$iperf},ui:{"glivela-ui.js":$uiJS,"glivela-ui.css":$uiCSS}}' > "$bundle/runtime.json"
-  chmod 0644 "$bundle/LICENSE.glivela" "$bundle/LICENSE.xray" "$bundle/LICENSE.iperf3" "$bundle/runtime.json"
-  archive="glivela-$version-linux-$arch.tar.gz"
-  tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
-    --format=gnu -C "$bundle" -cf "$stage/$arch.tar" LICENSE.glivela LICENSE.xray LICENSE.iperf3 glivela glivela-ui.js glivela-ui.css iperf3 runtime.json xray
-  gzip -n -c "$stage/$arch.tar" > "$output/$archive"
+  chmod 0644 "$bundle/LICENSE.glivela" "$bundle/LICENSE.xray" "$bundle/LICENSE.iperf3" \
+    "$bundle/runtime.json" "$bundle/glivela-ui.js" "$bundle/glivela-ui.css"
+  write_native_package "glivela-agent-v$version-linux-$arch.tar.gz" "$epoch" "$bundle" \
+    LICENSE.glivela glivela glivela-ui.js glivela-ui.css runtime.json
+  # Independent dependency bytes must stay identical across app releases.
+  write_native_package "xray-v26.11.9-linux-$arch.tar.gz" 0 "$bundle" LICENSE.xray xray
+  write_native_package "iperf3-v3.22-linux-$arch.tar.gz" 0 "$bundle" LICENSE.iperf3 iperf3
 
   # The approved SQLite dependency stays in a SEPARATE, one-time offline tool.
   # Never put this executable or its dependencies in a controller/node bundle.
