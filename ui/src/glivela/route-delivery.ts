@@ -142,15 +142,11 @@ export function evaluateRouteDeliveryStage(
 
 export function pooledRouteAwaitingAdmission(
   route: Route,
-  entryReady: boolean,
   pool?: RelayPoolView,
 ): boolean {
-  const eligibleMembers = (pool?.members ?? []).filter((member) => !member.drained && !member.nodeSuspended);
-  return eligibleMembers.length > 0 && (
-    !entryReady ||
-    route.state === "reconciling" ||
-    eligibleMembers.some((member) => !member.runtimeReady)
-  );
+  // A missing runtime receipt can also mean the node is offline.
+  return route.state === "reconciling" &&
+    (pool?.members.some((member) => !member.drained && !member.nodeSuspended) ?? false);
 }
 
 export function evaluateLiveRouteStage(
@@ -228,7 +224,7 @@ export function evaluateLiveRouteStage(
     const admitted = route.activeRelayIds ? route.activeRelayIds.length : route.activeRelays ?? 0;
     const pool = (inventory.relayPools ?? []).find((p) => p.id === route.relayPoolId);
     if (admitted === 0) {
-      if (pooledRouteAwaitingAdmission(route, entryReady, pool)) {
+      if (pooledRouteAwaitingAdmission(route, pool)) {
         return {
           kind: "waiting",
           label: "暂未出现可用候选（等待节点同步 / 待核验）",

@@ -309,6 +309,12 @@ describe("route-delivery contract helpers", () => {
     const blockedStage = evaluateLiveRouteStage(emptyPoolInv, blockedPooled, Date.now());
     expect(blockedStage.kind).toBe("blocked");
 
+    const pool = inv.relayPools![0];
+    const offlinePoolInv = buildDeliveryInventory({
+      relayPools: [{ ...pool, members: pool.members.map((member) => ({ ...member, runtimeReady: false })) }],
+    });
+    expect(evaluateLiveRouteStage(offlinePoolInv, { ...blockedPooled, state: "unverified" }, Date.now()).kind).toBe("blocked");
+
     // Stale draft MUST NOT report published even when cached view previously matched route/<id>
     const staleChecks = evaluateTrackedRoutesInSubscription({
       inventory: inv,

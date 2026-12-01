@@ -1440,6 +1440,22 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(blockedConfigured.availableMemberCount).toBe(1);
     expect(blockedConfigured.switchedRouteCount).toBe(1);
 
+    const offlineInventory: Inventory = {
+      ...inv,
+      relayPools: inv.relayPools?.map((pool) => pool.id === "pool-blocked-online"
+        ? { ...pool, members: pool.members.map((member) => ({ ...member, runtimeReady: false })) }
+        : pool),
+      runtimes: inv.runtimes.map((node) => node.id === "r-incompat" ? { ...node, runtimeReady: false } : node),
+    };
+    const offlineRoute = offlineInventory.routes.find((route) => route.id === "rt-pool-blocked")!;
+    expect(summarizePooledRoute(offlineRoute, offlineInventory, now)).toMatchObject({
+      blockedByEmptyPool: true, awaitingAdmission: false,
+    });
+    const offlineTopology = buildTopologyModel({ inventory: offlineInventory, names, latencies, now, latencyFailed: false, filter: "all" });
+    const offlinePool = buildRouteOverview(offlineTopology, names, offlineInventory)
+      .configuredPools.find((pool) => pool.poolId === "pool-blocked-online");
+    expect(offlinePool).toMatchObject({ statusKind: "unavailable", availableMemberCount: 0 });
+
     const syncingInventory = {
       ...inv,
       routes: inv.routes.map((route) => route.id === "rt-pool-blocked" ? { ...route, state: "reconciling" } : route),

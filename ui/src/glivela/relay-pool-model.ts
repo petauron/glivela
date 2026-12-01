@@ -1159,8 +1159,7 @@ export function summarizePooledRoute(
     }
   }
   const admittedCount = route.activeRelayIds ? route.activeRelayIds.length : route.activeRelays ?? 0;
-  const awaitingAdmission = route.enabled && admittedCount === 0 &&
-    pooledRouteAwaitingAdmission(route, Boolean(entryRt?.runtimeReady), pool);
+  const awaitingAdmission = route.enabled && admittedCount === 0 && pooledRouteAwaitingAdmission(route, pool);
   return {
     route,
     pool,
@@ -2162,7 +2161,6 @@ export function buildRouteOverview(
   const entrySuspendedById = new Map(model.entries.map((e) => [e.id, e.suspended]));
   const landingSuspendedById = new Map(model.landings.map((l) => [l.id, l.suspended]));
   const relayPoolsById = new Map((inventory.relayPools ?? []).map((pool) => [pool.id, pool]));
-  const readyRuntimeIds = new Set(inventory.runtimes.filter((node) => node.runtimeReady).map((node) => node.id));
 
   // 1. Two-hop direct groups aggregated strictly by fixed landing from model.twoHopEdges.
   //    Route readiness (disabled / suspended / policy-disabled / unverified) ALWAYS takes precedence
@@ -2319,7 +2317,7 @@ export function buildRouteOverview(
         state = "policy-disabled";
         policyDisabledRouteCount++;
       } else if (admittedPaths.length === 0 &&
-          !pooledRouteAwaitingAdmission(route, readyRuntimeIds.has(route.entryId), relayPoolsById.get(poolNode.id))) {
+          !pooledRouteAwaitingAdmission(route, relayPoolsById.get(poolNode.id))) {
         state = "blocked";
         blockedRouteCount++;
       } else if (admittedPaths.length === 0 || readiness === "unverified") {
