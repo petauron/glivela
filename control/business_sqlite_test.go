@@ -14,10 +14,13 @@ import (
 func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
 	source, desired, certificate, _ := subscriptionFixture(t, false)
 	reportRuntime(t, source, certificate, desired)
+	directory := filepath.Dir(source.path)
+	// The shared test Store uses state.json. Use the normal controller's
+	// nodes.json entry point when constructing the migration source.
+	source.path = filepath.Join(directory, "nodes.json")
 	if err := source.commit(source.nodes); err != nil {
 		t.Fatal(err)
 	}
-	directory := filepath.Dir(source.path)
 	legacy := businessBytes(t, source)
 	archivePath := businessArchivePathForTest(t, directory)
 	archive, err := os.ReadFile(archivePath)
