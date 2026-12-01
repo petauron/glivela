@@ -241,7 +241,7 @@ func ensurePooledRouteCredentials(nodes map[string]Node, m *glivela.ImportMateri
 	for _, grantID := range routeIDs {
 		pr := m.PooledRoutes[grantID]
 		g, ok := grantsByID[grantID]
-		if !ok {
+		if !ok || m.LandingGroupBindings[g.ID].Retires(g, pr.EgressID) {
 			continue
 		}
 		entry, hasEntry := byID[pr.EntryID]
@@ -291,7 +291,7 @@ func twoHopEIHBindingReferenced(m glivela.ImportMaterial, b glivela.TwoHopEIHBin
 	}
 	for _, a := range m.Plan.Accounts {
 		for _, g := range a.Grants {
-			if m.DeletedRoutes[g.ID] || g.EntryID != b.EntryID {
+			if m.DeletedRoutes[g.ID] || g.EntryID != b.EntryID || m.LandingGroupBindings[g.ID].Retires(g, b.EgressID) {
 				continue
 			}
 			if b.ServerTransport != "" {
@@ -331,7 +331,7 @@ func twoHopEIHBindingActive(nodes map[string]Node, m glivela.ImportMaterial, gra
 		return false, false
 	}
 	for _, g := range grants {
-		if m.DeletedRoutes[g.ID] || !g.Enabled || !g.Route.Enabled || g.EntryID != b.EntryID {
+		if m.DeletedRoutes[g.ID] || !g.Enabled || !g.Route.Enabled || g.EntryID != b.EntryID || m.LandingGroupBindings[g.ID].Retires(g, b.EgressID) {
 			continue
 		}
 		if b.ServerTransport != "" {
@@ -438,7 +438,7 @@ func gcUnreferencedRelayPoolCredentials(m *glivela.ImportMaterial, nodes map[str
 	}
 	for grantID, pr := range m.PooledRoutes {
 		g, ok := grantsByID[grantID]
-		if !ok || entryRetired(*m, pr.EgressID) {
+		if !ok || entryRetired(*m, pr.EgressID) || m.LandingGroupBindings[g.ID].Retires(g, pr.EgressID) {
 			continue
 		}
 		usedNodes[pr.EgressID] = true
@@ -716,7 +716,8 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 	for _, grantID := range routeIDs {
 		pr := m.PooledRoutes[grantID]
 		g, ok := serverGrants[grantID]
-		if !ok || m.DeletedRoutes[grantID] || !g.Enabled || !g.Route.Enabled || entryRetired(m, pr.EntryID) || entryRetired(m, pr.EgressID) {
+		if !ok || m.DeletedRoutes[grantID] || !g.Enabled || !g.Route.Enabled || entryRetired(m, pr.EntryID) || entryRetired(m, pr.EgressID) ||
+			m.LandingGroupBindings[g.ID].Retires(g, pr.EgressID) {
 			continue
 		}
 		entry, hasEntry := byID[pr.EntryID]
@@ -1116,14 +1117,15 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 
 		// Clean up any retired single-relay three-hop legacy peers once their
 		// explicit cutover has completed; never strip a PendingLegacyCutover peer.
+		retiredPeers := retiredFixedLandingPeers(plan.Grants, m.LandingGroupBindings)
 		plan.Peers = slices.DeleteFunc(plan.Peers, func(p glivela.RoutePeer) bool {
-			return p.Relay != nil && !isPendingLegacyThreeHop(m, p.Transport.ClientListenerID)
+			return retiredPeers[p.PeerKey()] || p.Relay != nil && !isPendingLegacyThreeHop(m, p.Transport.ClientListenerID)
 		})
 		if len(plan.Peers) == 0 {
 			plan.Peers = nil
 		}
 		network.Peers = slices.DeleteFunc(network.Peers, func(p EntryPeer) bool {
-			return p.RelayIdentity != nil && !isPendingLegacyThreeHop(m, p.ClientChainID)
+			return retiredPeers[p.PeerKey()] || p.RelayIdentity != nil && !isPendingLegacyThreeHop(m, p.ClientChainID)
 		})
 		if len(network.Peers) == 0 {
 			network.Peers = nil

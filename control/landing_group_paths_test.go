@@ -85,3 +85,48 @@ func TestLandingGroupTargetsForNewConnections(t *testing.T) {
 		t.Fatal("preparation should leave the live route alone")
 	}
 }
+
+func TestGroupedPathPlansKeepIPv4ExitOverIPv6Transport(t *testing.T) {
+	const ipv6Address = "2606:4700:4700::1111"
+	const ipv4Exit = "9.9.9.9"
+	entry := Node{ID: "entry", Desired: Desired{Entry: &glivela.XrayPlan{NativeEgress: glivela.EgressIPv6Only}}}
+	target := Node{ID: "landing", CertificateID: glivela.Identity("landing"), MaxLandingRenderVersion: landing.RenderVersion,
+		Desired: Desired{Landing: &landing.Plan{EgressIP: ipv4Exit}}}
+	member := glivela.RelayPoolMember{NodeID: target.ID, CertificateID: target.CertificateID, IngressIPv6: ipv6Address}
+	group := glivela.LandingGroup{ID: "landing-group-example", Members: []glivela.LandingGroupMember{{NodeID: target.ID, CertificateID: target.CertificateID}}}
+	m := glivela.ImportMaterial{
+		LandingGroups:     map[string]glivela.LandingGroup{group.ID: group},
+		EntryRelayConfigs: map[string]glivela.EntryRelayConfig{entry.ID: {SourceIPv6: "2001:4860:4860::8888"}},
+		RelayPools:        map[string]glivela.RelayPool{"relay-pool-example": {Members: []glivela.RelayPoolMember{member}}},
+	}
+	grant := glivela.RouteGrant{ID: "group-route", EntryID: entry.ID, EgressID: "retired-landing", AccountID: "account"}
+	byID := map[string]Node{entry.ID: entry, target.ID: target}
+	getPaths := func(fixedIP string) []groupPathPlan {
+		return groupedPathPlans(byID, m, grant, groupExit{group.ID, fixedIP, glivela.EgressIPv4Only}, time.Now(), func(string) bool { return false }, nil)
+	}
+	if paths := getPaths("1.1.1.1"); len(paths) != 0 {
+		t.Fatal("the old fixed IP must exclude a member with a different exit")
+	}
+	if paths := getPaths(""); len(paths) != 1 || paths[0].address != ipv6Address || paths[0].exitIP != ipv4Exit {
+		t.Fatalf("expected the enrolled IPv6 address and the member's IPv4 exit, got %+v", paths)
+	}
+	member.CertificateID = glivela.Identity("unrelated")
+	m.RelayPools["relay-pool-example"] = glivela.RelayPool{Members: []glivela.RelayPoolMember{member}}
+	if paths := getPaths(""); len(paths) != 0 {
+		t.Fatal("a connection address from another certificate must not be used")
+	}
+}
+
+func TestRetiredFixedLandingPeerKeepsSharedConsumer(t *testing.T) {
+	retired := glivela.RouteGrant{ID: "retired", EntryID: "entry", EgressID: "old-landing"}
+	shared := glivela.RouteGrant{ID: "shared", EntryID: retired.EntryID, EgressID: retired.EgressID}
+	bindings := map[string]glivela.LandingGroupBinding{retired.ID: {
+		Active: true, PrimaryGroupID: "landing-group-example", FixedTransportRetired: true,
+	}}
+	if retiredFixedLandingPeers([]glivela.RouteGrant{retired, shared}, bindings)[retired.EgressID] {
+		t.Fatal("a fixed peer shared with an unmigrated grant must remain")
+	}
+	if !retiredFixedLandingPeers([]glivela.RouteGrant{retired}, bindings)[retired.EgressID] {
+		t.Fatal("the peer should be removed once the only grant retires its fixed path")
+	}
+}

@@ -754,6 +754,8 @@ describe("Unified Routes Workspace (#250)", () => {
                 active: true,
                 applied: true,
               };
+            } else if (body.action === "retire-fixed" && target.landingGroup) {
+              target.landingGroup = { ...target.landingGroup, revision: "3", fixedTransportRetired: true };
             }
           }
           return jsonRes({ ok: true });
@@ -794,6 +796,9 @@ describe("Unified Routes Workspace (#250)", () => {
 
     // Prepare landing group via existing save("landing-group-routes", ...) flow
     await act(async () => setSelectValue(panel.querySelector<HTMLSelectElement>("select")!, "lg-ap"));
+    const memberExit = panel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(memberExit.checked).toBe(false);
+    await act(async () => memberExit.click());
     await act(async () => findButtonByText(panel, "准备落地组").click());
     await flush();
     expect(landingWrites[0]).toEqual({
@@ -802,6 +807,7 @@ describe("Unified Routes Workspace (#250)", () => {
       expectedRevision: "0",
       primaryGroupId: "lg-ap",
       ipv4GroupId: "",
+      usePrimaryMemberExit: true,
     });
     expect(aside.querySelector("section.gl-route-landing-panel")?.textContent).toContain("已准备落地组，等待入口回执");
     expect(findButtonByText(aside, "切换到落地组").disabled).toBe(true);
@@ -828,6 +834,13 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(aside.querySelector("section.gl-route-landing-panel")?.textContent).toContain("落地组已应用");
     expect(container.querySelector('tr[data-route-id="rt-pool-1"] .gl-route-path-line')?.textContent).toContain("落地组 · 亚太落地组");
     expect(container.querySelector('tr[data-route-id="rt-pool-1"]')?.textContent).toContain("1/2 台路径可用");
+
+    await act(async () => findButtonByText(aside, "停用旧固定转发").click());
+    expect(landingWrites).toHaveLength(2);
+    await act(async () => findButtonByText(aside, "确认停用旧转发").click());
+    await flush();
+    expect(landingWrites[2]).toEqual({ action: "retire-fixed", grantId: "rt-pool-1", expectedRevision: "2" });
+    expect(aside.querySelector("section.gl-route-landing-panel")?.textContent).toContain("此线路的旧固定转发已停用");
 
     // Search matches active landing group name and clear button resets the query
     const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="搜索线路"]')!;

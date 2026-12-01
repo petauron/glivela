@@ -66,64 +66,97 @@ func groupedPathPlans(byID map[string]Node, m glivela.ImportMaterial, grant gliv
 			exit.family == glivela.EgressIPv6Only && !glivela.PublicTransportIPv6(exitIP) {
 			continue
 		}
-		path := groupPathPlan{landingID: node.ID, landingCertificate: node.CertificateID, exitIP: exitIP}
-		address := target.IPv6OnlyAddress
-		if address == "" {
-			address = target.Transport.PublicAddress
-		}
-		if address == "" && (glivela.PublicTransportIPv4(exitIP) || glivela.PublicTransportIPv6(exitIP)) {
-			address = exitIP
-		}
-		if !glivela.PublicTransportIPv4(address) && !glivela.PublicTransportIPv6(address) ||
-			!configured && (socketOccupiedBySingleUser(*target, address) || activeListenerCutoverBlocked(cutovers, node.ID, address)) ||
-			target.PublicSSH.RequireHost(address) != nil {
-			continue
-		}
-		path.address = address
-
-		if grant.RelayPoolID == "" {
-			source := config.SourceIPv6
-			if glivela.PublicTransportIPv4(address) {
-				if entry.Desired.Entry.NativeEgress == glivela.EgressIPv6Only {
+		relayMembers := m.RelayPools[grant.RelayPoolID].Members
+		selectedRelays := make(map[string]bool, len(relayMembers))
+		for _, address := range groupLandingAddresses(node, m, pr) {
+			if target.PublicSSH.RequireHost(address) != nil ||
+				!configured && (socketOccupiedBySingleUser(*target, address) || activeListenerCutoverBlocked(cutovers, node.ID, address)) {
+				continue
+			}
+			path := groupPathPlan{landingID: node.ID, landingCertificate: node.CertificateID, address: address, exitIP: exitIP}
+			if grant.RelayPoolID == "" {
+				source := config.SourceIPv6
+				if glivela.PublicTransportIPv4(address) {
+					if entry.Desired.Entry.NativeEgress == glivela.EgressIPv6Only {
+						continue
+					}
+					source = config.SourceIPv4
+				} else if entry.Desired.Entry.NativeEgress == glivela.EgressIPv4Only {
 					continue
 				}
-				source = config.SourceIPv4
-			} else if entry.Desired.Entry.NativeEgress == glivela.EgressIPv4Only {
+				if source == "" || source == address {
+					continue
+				}
+				path.source = source
+				path.landingCredential = landingHopCredentialID(grant.EntryID, grant.AccountID, "", source, node.ID, address, exitIP, grant.UDP)
+				plans = append(plans, path)
+				if !configured {
+					break
+				}
 				continue
 			}
-			if source == "" || source == address {
-				continue
+			route := pr
+			route.EntryID, route.EgressID, route.LandingAddress = grant.EntryID, node.ID, address
+			for _, relayMember := range relayMembers {
+				if !configured && selectedRelays[relayMember.NodeID] {
+					continue
+				}
+				relay := byID[relayMember.NodeID]
+				relayHost := runtimeHostID(m, relay)
+				if relay.Desired.Landing == nil || relay.CertificateID != relayMember.CertificateID ||
+					relayHost != "" && (relayHost == entryHost || relayHost == runtimeHostID(m, node)) ||
+					entryRetired(m, relay.ID) || !configured && (relay.MaxLandingRenderVersion < landing.RenderVersion ||
+					relay.TransportTail != nil || relayMember.IsDrained(now) || suspended(relay.ID)) {
+					continue
+				}
+				entrySource, ingress, _, egress, _, ok := resolveRelayMemberHops(entry, config, relayMember, route)
+				if !ok || ingress == address || !configured && (socketOccupiedBySingleUser(*relay.Desired.Landing, ingress) ||
+					activeListenerCutoverBlocked(cutovers, relay.ID, ingress)) {
+					continue
+				}
+				via := path
+				via.relayID, via.relayCertificate, via.relayIngress, via.relayEgress = relay.ID, relay.CertificateID, ingress, egress
+				via.entrySource, via.source = entrySource, egress
+				via.relayCredential = relayEdgeCredentialID(grant.EntryID, grant.AccountID, relay.ID, entrySource, ingress, egress, grant.UDP)
+				via.landingCredential = landingHopCredentialID(grant.EntryID, grant.AccountID, relay.ID, egress, node.ID, address, exitIP, grant.UDP)
+				plans = append(plans, via)
+				selectedRelays[relay.ID] = true
 			}
-			path.source = source
-			path.landingCredential = landingHopCredentialID(grant.EntryID, grant.AccountID, "", source, node.ID, address, exitIP, grant.UDP)
-			plans = append(plans, path)
-			continue
-		}
-		route := pr
-		route.EntryID, route.EgressID, route.LandingAddress = grant.EntryID, node.ID, address
-		for _, member := range m.RelayPools[grant.RelayPoolID].Members {
-			relay := byID[member.NodeID]
-			relayHost := runtimeHostID(m, relay)
-			if relay.Desired.Landing == nil || relay.CertificateID != member.CertificateID ||
-				relayHost != "" && (relayHost == entryHost || relayHost == runtimeHostID(m, node)) ||
-				entryRetired(m, relay.ID) || !configured && (relay.MaxLandingRenderVersion < landing.RenderVersion ||
-				relay.TransportTail != nil || member.IsDrained(now) || suspended(relay.ID)) {
-				continue
-			}
-			entrySource, ingress, _, egress, _, ok := resolveRelayMemberHops(entry, config, member, route)
-			if !ok || ingress == address || !configured && (socketOccupiedBySingleUser(*relay.Desired.Landing, ingress) ||
-				activeListenerCutoverBlocked(cutovers, relay.ID, ingress)) {
-				continue
-			}
-			via := path
-			via.relayID, via.relayCertificate, via.relayIngress, via.relayEgress = relay.ID, relay.CertificateID, ingress, egress
-			via.entrySource, via.source = entrySource, egress
-			via.relayCredential = relayEdgeCredentialID(grant.EntryID, grant.AccountID, relay.ID, entrySource, ingress, egress, grant.UDP)
-			via.landingCredential = landingHopCredentialID(grant.EntryID, grant.AccountID, relay.ID, egress, node.ID, address, exitIP, grant.UDP)
-			plans = append(plans, via)
 		}
 	}
 	return plans
+}
+
+// Keep the original connection address first. Additional addresses come from
+// explicitly configured route and relay endpoints for this identity,
+// rather than from transient listener projections or an inferred exit family.
+func groupLandingAddresses(node Node, m glivela.ImportMaterial, route glivela.PooledRoute) []string {
+	target := node.Desired.Landing
+	if target.IPv6OnlyAddress != "" {
+		return []string{target.IPv6OnlyAddress}
+	}
+	addresses := []string{target.Transport.PublicAddress, target.EgressIP}
+	var other []string
+	if route.EgressID == node.ID && route.LandingCertificateID == node.CertificateID {
+		other = append(other, route.LandingAddress)
+	}
+	for _, pool := range m.RelayPools {
+		for _, member := range pool.Members {
+			if member.NodeID == node.ID && member.CertificateID == node.CertificateID {
+				other = append(other, member.IngressIPv4, member.IngressIPv6)
+			}
+		}
+	}
+	slices.Sort(other)
+	addresses = append(addresses, other...)
+	seen := make(map[string]bool, len(addresses))
+	return slices.DeleteFunc(addresses, func(address string) bool {
+		if seen[address] || !glivela.PublicTransportIPv4(address) && !glivela.PublicTransportIPv6(address) {
+			return true
+		}
+		seen[address] = true
+		return false
+	})
 }
 
 func groupPathNodeMap(nodes map[string]Node) map[string]Node {
