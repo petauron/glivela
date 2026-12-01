@@ -7,7 +7,7 @@ const navigation = [
  {id:"routes",label:"线路",icon:Layers}, {id:"quality",label:"质量与解锁",icon:ShieldCheck}, {id:"diagnostics",label:"诊断",icon:Activity},
  {id:"settings",label:"连接维护",icon:Settings2},
 ] as const;
-export function PanelShell({page,onNavigate,subtitle,busy,onRefresh,standalone,children,actions,privacyMasked=false,onTogglePrivacy}: {page:PanelPage;onNavigate:(page:PanelPage)=>void;subtitle?:string;busy:boolean;onRefresh:()=>void;standalone:boolean;children:ReactNode;actions?:ReactNode;privacyMasked?:boolean;onTogglePrivacy?:()=>void}) {
+export function PanelShell({page,onNavigate,subtitle,busy,onRefresh,standalone,children,actions,privacyMasked=false,onTogglePrivacy}: {page:PanelPage;onNavigate:(page:PanelPage)=>void;subtitle?:ReactNode;busy:boolean;onRefresh:()=>void;standalone:boolean;children:ReactNode;actions?:ReactNode;privacyMasked?:boolean;onTogglePrivacy?:()=>void}) {
  const [menu,setMenu]=useState(false);
  const privacyLabel = privacyMasked ? "显示节点名与隐私信息（当前已隐藏）" : "隐藏节点名与隐私信息（截图脱敏）";
  const privacyTitle = privacyMasked ? "隐私模式已开启：节点名与隐私信息已隐藏，点击恢复显示" : "点击隐藏节点名与其他隐私信息，方便截图分享";

@@ -16,6 +16,7 @@ import {
   evaluateTrackedRoutesInSubscription,
   findPublishedRouteItem,
   routeSubscriptionItemId,
+  summarizeDeliveryStages,
   type RecentRouteDelivery,
   type SubscriptionOrderStatus,
   type SubscriptionOrderView,
@@ -308,6 +309,13 @@ describe("route-delivery contract helpers", () => {
     const blockedPooled: Route = { ...syncingPooled, state: "verified" };
     const blockedStage = evaluateLiveRouteStage(emptyPoolInv, blockedPooled, Date.now());
     expect(blockedStage.kind).toBe("blocked");
+    const batch = summarizeDeliveryStages([blockedStage, syncingStage]);
+    expect(batch?.label).toContain("1 条阻断或受限");
+    expect(batch?.label).toContain("1 条待核验");
+    expect(batch?.detail).toContain("不会回退直连");
+    expect(batch?.detail).toContain("查看账户订阅清单");
+    expect(batch?.detail).not.toMatch(/不会进入订阅|不会提前进入订阅/);
+    expect(summarizeDeliveryStages([syncingStage, syncingStage])?.detail).toContain("查看账户订阅清单");
 
     const pool = inv.relayPools![0];
     const offlinePoolInv = buildDeliveryInventory({
@@ -609,7 +617,7 @@ describe("RouteCanvas partial-save lock & delivery handoff boundary", () => {
 
     // Partial save locks Sheet dismiss (Esc/X/backdrop), hides Sheet-closing jumps, records only the 1 confirmed route
     expect(lockStates.at(-1)).toBe(true);
-    expect(container.textContent).not.toContain("查看该账户订阅");
+    expect(container.textContent).not.toContain("查看账户订阅清单");
     expect(container.textContent).not.toContain("查看线路");
     expect(deliveries.at(-1)?.partial).toBe(true);
     expect(deliveries.at(-1)?.routes).toHaveLength(1);
@@ -622,7 +630,7 @@ describe("RouteCanvas partial-save lock & delivery handoff boundary", () => {
     expect(lockStates.at(-1)).toBe(false);
     expect(deliveries.at(-1)?.partial).toBe(false);
     expect(deliveries.at(-1)?.routes).toHaveLength(2);
-    expect(findButtonByText(container, "查看该账户订阅")).toBeDefined();
+    expect(findButtonByText(container, "查看账户订阅清单")).toBeDefined();
   });
 });
 
@@ -668,6 +676,7 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
           failNextBusiness = true;
           return jsonRes({ accountId: String(body.accountId), desiredRevision: nextRev });
         }
+        if (op === "subscription-order") return jsonRes({ revision: "1", inventory: "", available: false, items: [] });
         if (op === "route-latencies") return jsonRes({ latencies: [] });
         if (op === "link-speeds") {
           if (typeof body.afterRevision === "string" && body.afterRevision.length > 0) {
@@ -729,19 +738,26 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
     expect(container.querySelector(".gl-delivery-missing-bar")).toBeNull();
     const newRouteId = server.routes.at(-1)!.id;
     expect(container.querySelector<HTMLElement>('aside[aria-label="线路详情"]')?.dataset.routeId).toBe(newRouteId);
+    // The inspector can point elsewhere while the banner still tracks the newly saved route.
+    await act(async () => container.querySelector<HTMLElement>('tr[data-route-id="route-existing-1"]')!.click());
+    expect(container.querySelector<HTMLElement>('aside[aria-label="线路详情"]')?.dataset.routeId).toBe("route-existing-1");
+    await act(async () => findButtonByText(container.querySelector(".gl-delivery-banner")!, "查看账户订阅清单").click());
+    expect(container.querySelector("[data-tracked-route-id]")?.getAttribute("data-tracked-route-id")).toBe(newRouteId);
   });
 
   it("tracks exact routeIds across RouteWorkspace -> AccountWorkspace, focuses subscription section with 0 auto token calls, recovers via in-section reload without revision bump, and drops late tokens on tab switch or write", async () => {
     const server = buildDeliveryInventory();
     server.routes.push({
-      id: "route-new-waiting",
+      id: "route-pool-empty",
       accountId: "acct-1",
       entryId: "entry-b",
       egressId: "landing-b",
+      relayPoolId: "pool-hk",
+      activeRelayIds: [],
       port: 24000,
       enabled: true,
       hideNative: false,
-      state: "reconciling",
+      state: "unverified",
     });
 
     let subOrderCalls = 0;
@@ -777,7 +793,7 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
             { id: "native/vless/entry-a", name: "入口 A 直连", kind: "native", protocol: "vless" },
             { id: "route/route-existing-1", name: "入口 A → 出口东京", kind: "route", protocol: "vless" },
             ...(includeNewInOrder
-              ? [{ id: "route/route-new-waiting", name: "入口 B → 出口新加坡", kind: "route", protocol: "vless" }]
+              ? [{ id: "route/route-pool-empty", name: "入口 B → 出口新加坡", kind: "route", protocol: "vless" }]
               : []),
           ];
           return jsonRes({
@@ -820,29 +836,40 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
     const container = mount(<GlivelaControl standalone initialPage="routes" initialRoutesView="list" />);
     await flushMicrotasks();
 
-    // Select route-new-waiting in RouteWorkspace and click 前往该账户页（核对订阅状态）
-    const waitingRow = container.querySelector<HTMLElement>('tr[data-route-id="route-new-waiting"]');
-    await act(async () => waitingRow?.click());
-    await act(async () => findButtonByText(container, "前往该账户页（核对订阅状态）").click());
+    // Select route-pool-empty in RouteWorkspace and click 查看账户订阅清单
+    const blockedRow = container.querySelector<HTMLElement>('tr[data-route-id="route-pool-empty"]');
+    await act(async () => blockedRow!.click());
+    const inspector = container.querySelector('aside[aria-label="线路详情"]')!;
+    expect(inspector.textContent).toContain("不会回退直连");
+    expect(subOrderCalls).toBe(0);
+    expect(subTokenCalls).toBe(0);
+    await act(async () => findButtonByText(inspector, "查看账户订阅清单").click());
     await flushMicrotasks();
 
     // Landed on AccountWorkspace, focused subscription heading, scrolled into view, ZERO automatic credential calls
     expect(subTokenCalls).toBe(0);
     expect(scrollSpy).toHaveBeenCalled();
     expect(document.activeElement?.textContent).toContain("订阅访问");
-    const trackedItem = container.querySelector<HTMLElement>('[data-tracked-route-id="route-new-waiting"]');
-    expect(trackedItem?.dataset.publishStatus).toBe("waiting");
+    const trackedItem = container.querySelector<HTMLElement>('[data-tracked-route-id="route-pool-empty"]');
+    expect(trackedItem?.dataset.publishStatus).toBe("not-listed");
+    expect(trackedItem?.textContent).toContain("本次读取的账户订阅清单未列出");
     expect(container.textContent).toContain("请在下方逐条核对本次线路");
 
-    // Node finishes applying (route/route-new-waiting enters subscription-order) WITHOUT bumping desiredRevision
+    // Only the subscription list changes. Forwarding remains blocked by the empty pool.
     includeNewInOrder = true;
     const subOrderBeforeReload = subOrderCalls;
     await act(async () => findButtonByText(container, "重新读取订阅清单").click());
     await flushMicrotasks();
     expect(subOrderCalls).toBe(subOrderBeforeReload + 1);
     expect(
-      container.querySelector<HTMLElement>('[data-tracked-route-id="route-new-waiting"]')?.dataset.publishStatus,
+      container.querySelector<HTMLElement>('[data-tracked-route-id="route-pool-empty"]')?.dataset.publishStatus,
     ).toBe("published");
+    expect(trackedItem?.textContent).toContain("已列入订阅");
+    expect(trackedItem?.textContent).toContain("转发状态");
+    expect(trackedItem?.textContent).toContain("线路转发已阻断，不会回退直连");
+    const subscriptionSection = container.querySelector('[aria-label="订阅访问"]')!;
+    expect(subscriptionSection.textContent).not.toMatch(/试连|导入验证连通性/);
+    expect(subTokenCalls).toBe(0);
 
     // Manual click 查看订阅链接 -> 1 account-subscription call, 0 redundant business refresh, shows client next step on copy
     const businessBeforeToken = businessReads;
@@ -850,7 +877,8 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
     await flushMicrotasks();
     expect(subTokenCalls).toBe(1);
     expect(businessReads).toBe(businessBeforeToken);
-    expect(container.textContent).toContain("刷新订阅后，试连新线路");
+    expect(subscriptionSection.textContent).toContain("请在客户端刷新订阅");
+    expect(subscriptionSection.textContent).not.toContain("试连");
     await act(async () => findButtonByText(container, "复制链接").click());
     await flushMicrotasks();
     expect(clipboardSpy).toHaveBeenCalledWith("https://sub.example.invalid/sub/synthetic-demo-acct-1");
@@ -883,10 +911,10 @@ describe("GlivelaControl end-to-end delivery, refresh failure safety, exact cros
     await flushMicrotasks();
     const existingRow = container.querySelector<HTMLElement>('tr[data-route-id="route-existing-1"]');
     await act(async () => existingRow?.click());
-    await act(async () => findButtonByText(container, "查看该账户订阅").click());
+    await act(async () => findButtonByText(container.querySelector('aside[aria-label="线路详情"]')!, "查看账户订阅清单").click());
     await flushMicrotasks();
     expect(container.querySelector('[data-tracked-route-id="route-existing-1"]')).not.toBeNull();
-    expect(container.querySelector('[data-tracked-route-id="route-new-waiting"]')).toBeNull();
+    expect(container.querySelector('[data-tracked-route-id="route-pool-empty"]')).toBeNull();
 
     // In-flight account-subscription invalidated by a mutating write (account-reset) -> late token must NOT restore
     vi.stubGlobal("confirm", vi.fn(() => true));
@@ -912,6 +940,8 @@ describe("SubscriptionAccess client-first selector and Shadowrocket two-button c
     });
     const issued = "https://sub.example.invalid/sub/synthetic-token-1";
     const container = mount(<SubscriptionAccess token={issued} />);
+
+    expect(container.querySelector(".gl-delivery-client-next")?.textContent).toContain("选择目标节点并试连");
 
     // Default auto mode preserves original URL and negotiation
     await act(async () => findButtonByText(container, "复制链接").click());
@@ -1229,14 +1259,14 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
     await flushMicrotasks(8);
     const triage = () => container3.querySelector<HTMLElement>('section[aria-label="断线排查与线路定位"]')!;
     expect(triage().textContent).toContain("TCP 探活连续不可达");
-    await act(async () => findButtonByText(triage(), "查看全部需关注线路（10 条）").click());
+    await act(async () => findButtonByText(triage(), "查看全部需关注的启用线路（10 条）").click());
     await flushMicrotasks(6);
     expect(container3.querySelector('tr[data-route-id="diag-unreachable-6"]')).not.toBeNull();
     expect(container3.querySelector('tr[data-route-id="diag-waiting"] .gl-status[data-tone="warning"]')?.textContent).toContain("待核验");
     expect(container3.querySelector('tr[data-route-id="diag-manually-disabled"]')).toBeNull();
     expect(container3.querySelector('tr[data-route-id="diag-verified-landing-group"]')).toBeNull();
     const filters = container3.querySelector('[aria-label="按线路状态筛选"]')!;
-    expect(findButtonByText(filters, "需关注（10）").getAttribute("aria-pressed")).toBe("true");
+    expect(findButtonByText(filters, "需关注的启用线路（10）").getAttribute("aria-pressed")).toBe("true");
     const splitRows = [...container3.querySelectorAll('tr[data-route-id="diag-split"]')];
     expect(splitRows[0]?.textContent).not.toContain("TCP 探活连续不可达");
     expect(splitRows[1]?.textContent).toContain("TCP 探活连续不可达");

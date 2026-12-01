@@ -39,6 +39,7 @@ import {
 import { EntryObservatoryEditor, RelayPoolEditor } from "./RelayPoolForms";
 import { RelayTopology } from "./RelayTopology";
 import { RouteOverview } from "./RouteOverview";
+import type { RouteListRequest } from "./node-routes";
 import { RouteWorkspace } from "./RouteWorkspace";
 import { LandingGroupWorkspace, landingGroupTopology } from "./LandingGroups";
 import type { RouteCanvasPreset } from "./route-canvas-model";
@@ -119,7 +120,7 @@ export function RelayPoolWorkspace({
   onCreateTwoHop?: () => void;
   onCreateAccount?: () => void;
   routeAttention?: ReadonlyMap<string, RouteAttention>;
-  routeListRequest?: { seq: number; filter: "all" | "attention" };
+  routeListRequest?: RouteListRequest;
   onOpenRouteDetail?: (route: Inventory["routes"][number], landingId?: string) => void;
 }) {
   const privacy = usePrivacy();

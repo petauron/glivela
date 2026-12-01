@@ -61,7 +61,7 @@ export type RouteSubscriptionPublishCheck = {
   routeRef: DeliveredRouteRef;
   matchedItem?: SubscriptionOrderItem;
   routeStage: RouteDeliveryStage;
-  status: "published" | "waiting" | "unavailable" | "loading" | "error" | "unread" | "stale-draft";
+  status: "published" | "not-listed" | "loading" | "error" | "unread" | "stale-draft";
   summary: string;
   tone: "good" | "warning" | "bad" | "muted";
 };
@@ -126,7 +126,7 @@ export function evaluateRouteDeliveryStage(
   now: number,
   refreshPending = false,
 ): RouteDeliveryStage {
-  const route = inventory.routes.find((item) => item.id === routeRef.routeId);
+  const route = inventory.routes.find((item) => item.id === routeRef.routeId && item.accountId === routeRef.accountId);
   if (!route) {
     return {
       kind: "missing",
@@ -159,7 +159,7 @@ export function evaluateLiveRouteStage(
       kind: "disabled",
       label: "线路已停用",
       tone: "muted",
-      detail: "该线路开关当前关闭，不会进入账户订阅。",
+      detail: "该线路开关当前关闭。",
     };
   }
   const account = inventory.accounts.find((item) => item.account.id === route.accountId);
@@ -168,7 +168,7 @@ export function evaluateLiveRouteStage(
       kind: "blocked",
       label: "账户已停用",
       tone: "warning",
-      detail: "配置已保存，但所属账户当前处于停用状态，暂不会进入订阅。",
+      detail: "所属账户已停用。请核对账户开关。",
     };
   }
   if (route.state === "policy-disabled") {
@@ -176,7 +176,7 @@ export function evaluateLiveRouteStage(
       kind: "blocked",
       label: "账户策略或额度受限",
       tone: "warning",
-      detail: "配置已保存，但账户额度或到期策略限制了该线路，暂不会进入订阅。",
+      detail: "账户策略限制了该线路。请核对额度与到期时间。",
     };
   }
   const activeGroup = route.landingGroup?.active ? route.landingGroup : undefined;
@@ -189,7 +189,7 @@ export function evaluateLiveRouteStage(
       kind: "blocked",
       label: "相关节点临时暂停",
       tone: "warning",
-      detail: "配置已保存，但入口、中转或落地处于临时暂停状态，恢复验证前不会进入订阅。",
+      detail: "入口、中转或落地处于临时暂停状态。请核对节点的停用与恢复状态。",
       landingId: ipv4Paused && !primaryPaused && !entryOrRelayPaused ? route.ipv4EgressId : undefined,
     };
   }
@@ -210,14 +210,14 @@ export function evaluateLiveRouteStage(
         kind: "waiting",
         label: "落地组待核验",
         tone: "warning",
-        detail: "等待入口和所选落地组确认当前路径；通过后可在账户订阅中核对。",
+        detail: "等待入口和所选落地组确认当前路径。",
       };
     }
     return {
       kind: "verified",
       label: "落地组路径已核验",
       tone: "good",
-      detail: "控制端已核验当前落地组路径；请在账户订阅中核对，并在客户端试连。",
+      detail: "控制端已核验当前落地组路径。",
     };
   }
   if (route.relayPoolId) {
@@ -229,14 +229,14 @@ export function evaluateLiveRouteStage(
           kind: "waiting",
           label: "暂未出现可用候选（等待节点同步 / 待核验）",
           tone: "warning",
-          detail: "期望配置已保存，入口或中转池成员仍在同步回执与核验中，当前暂未出现已准入候选；请等待节点应用后再核对。",
+          detail: "当前没有已准入的中转候选，等待节点同步期间不会回退直连。",
         };
       }
       return {
         kind: "blocked",
         label: "中转池暂无可用候选（已阻断）",
         tone: "bad",
-        detail: "期望配置已保存，但所选中转池当前没有可用候选成员（按安全策略不会回退直连），暂不会进入订阅。",
+        detail: "当前没有已准入的中转候选，线路转发已阻断，不会回退直连。请检查中转池成员及节点回执。",
       };
     }
     if (!entryReady || route.state !== "verified") {
@@ -244,14 +244,14 @@ export function evaluateLiveRouteStage(
         kind: "waiting",
         label: "还在等待节点同步 / 待核验",
         tone: "warning",
-        detail: "期望配置已保存，正在等待入口节点上报应用回执并完成核验；未核验前不会进入订阅。",
+        detail: "正在等待入口节点上报应用回执并完成核验。",
       };
     }
     return {
       kind: "verified",
       label: "该线路已核验",
       tone: "good",
-      detail: "控制端已核验该三跳代理的配置；请前往该账户订阅确认已出现，再由客户端导入实测连接。",
+      detail: "控制端已核验该三跳代理的配置。",
     };
   }
 
@@ -262,14 +262,33 @@ export function evaluateLiveRouteStage(
       kind: "waiting",
       label: "还在等待节点同步 / 待核验",
       tone: "warning",
-      detail: "配置已保存，正在等待相关节点同步配置并完成核验；核验通过前暂不会进入订阅。",
+      detail: "正在等待相关节点同步配置并完成核验。",
     };
   }
   return {
     kind: "verified",
     label: "该线路已核验",
     tone: "good",
-    detail: "控制端已核验该线路配置；请前往该账户订阅确认可发布节点，并在客户端导入实测连接。",
+    detail: "控制端已核验该线路配置。",
+  };
+}
+
+export function summarizeDeliveryStages(stages: readonly RouteDeliveryStage[]): RouteDeliveryStage | null {
+  if (!stages.length) return null;
+  if (stages.length === 1) return stages[0];
+  const labels = { missing: "待刷新", blocked: "阻断或受限", disabled: "已停用", waiting: "待核验", verified: "已核验" } as const;
+  const counts = { missing: 0, blocked: 0, disabled: 0, waiting: 0, verified: 0 };
+  for (const stage of stages) counts[stage.kind]++;
+  const kinds = (Object.keys(labels) as RouteDeliveryStage["kind"][]).filter((kind) => counts[kind] > 0);
+  const kind = kinds[0];
+  const details = new Set(stages.filter((stage) => stage.kind === "blocked").map((stage) => stage.detail));
+  if (counts.missing) details.add("刷新状态可读取最新线路配置。");
+  details.add("各条线路是否已列入订阅，请查看账户订阅清单。");
+  return {
+    kind,
+    label: kinds.map((key) => `${counts[key]} 条${labels[key]}`).join(" · "),
+    tone: kind === "verified" ? "good" : "warning",
+    detail: [...details].join(""),
   };
 }
 
@@ -326,7 +345,7 @@ export function evaluateTrackedRoutesInSubscription(params: {
         routeStage,
         status: "stale-draft",
         summary: matched
-          ? `已保留排序草稿（上次读取曾包含：${displayItemName(matched.name)}）；清单尚未重新读取，不能确认当前仍可发布，请先保存顺序或重新读取后再分发。`
+          ? `已保留排序草稿（上次读取曾包含：${displayItemName(matched.name)}）；清单尚未重新读取，不能确认当前仍可发布，请先保存顺序或重新读取清单。`
           : "已保留排序草稿；清单尚未重新读取，保存顺序或重新读取后可核对该线路是否已进入订阅。",
         tone: "warning",
       };
@@ -337,29 +356,15 @@ export function evaluateTrackedRoutesInSubscription(params: {
         matchedItem: matched,
         routeStage,
         status: "published",
-        summary: `已进入本账户可发布订阅（订阅内名称：${displayItemName(matched.name)}）。`,
+        summary: `已列入订阅（本次清单名称：${displayItemName(matched.name)}）。`,
         tone: "good",
-      };
-    }
-    if (routeStage.kind === "blocked" || routeStage.kind === "disabled") {
-      return {
-        routeRef,
-        routeStage,
-        status: "unavailable",
-        summary: `尚未进入本账户订阅（${routeStage.label}：${routeStage.detail}）。`,
-        tone: routeStage.tone,
       };
     }
     return {
       routeRef,
       routeStage,
-      status: "waiting",
-      summary:
-        routeStage.kind === "missing"
-          ? "尚未进入本账户订阅，且本地线路清单待刷新；请先刷新状态并等待节点核验。"
-          : routeStage.kind === "verified"
-            ? "该线路配置已核验，但暂未出现在本次读取的订阅清单中（可能受入口端点或订阅发布门禁限制）；请稍后重新读取确认。"
-            : `尚未进入本账户订阅（${routeStage.label}）；暂不建议分发链接，待节点核验通过后重新读取确认。`,
+      status: "not-listed",
+      summary: "本次读取的账户订阅清单未列出该线路。",
       tone: "warning",
     };
   });
@@ -470,7 +475,7 @@ export function diagnoseEmptySubscription(params: {
   );
   if (blockedPooled.length > 0) {
     partialHints.push({
-      cause: `有 ${blockedPooled.length} 条池化转发线路暂无可用中转候选，实际转发会被阻断。`,
+      cause: `有 ${blockedPooled.length} 条池化转发线路暂无已准入的中转候选，不会回退直连。`,
       nextStep: "前往「线路」页检查中转池成员及入口状态。",
       target: "routes",
     });
@@ -489,7 +494,7 @@ export function diagnoseEmptySubscription(params: {
       determined: false,
       items: [
         {
-          cause: "根据当前面板可读字段，无法直接判断整个订阅为何为空（可能受入口端点配置、订阅发布门禁或同步延迟影响）。",
+          cause: "根据当前面板可读字段，无法直接判断整个订阅为何为空。",
           nextStep: "请核对控制端运行日志与入口端点配置，或稍后点击上方同步按钮重新读取。",
         },
         ...partialHints,

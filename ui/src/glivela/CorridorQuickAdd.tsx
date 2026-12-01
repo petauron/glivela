@@ -956,7 +956,7 @@ export function CorridorQuickAdd({
                       variant="outline"
                       onClick={() => onViewAccountSubscription(delivery.accountId, delivery)}
                     >
-                      查看账户订阅
+                      查看账户订阅清单
                     </Button>
                   ) : null}
                   {delivery && onViewSavedRoute && firstSavedId ? (

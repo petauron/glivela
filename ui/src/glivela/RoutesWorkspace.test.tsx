@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Inventory, Route } from "./control-types";
+import { relatedRoutesForHost } from "./node-routes";
 import { GlivelaControl } from "./Control";
 
 vi.mock("@/components/SelectControl", () => ({
@@ -335,6 +336,107 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(container.textContent).toContain("新增中转池");
   });
 
+  it("opens related routes by host runtime IDs and preserves the filter across list navigation", async () => {
+    const server = unifiedInventory();
+    const hostId = "relay-hk";
+    server.runtimes.find((runtime) => runtime.id === "entry-b")!.hostId = hostId;
+    server.nodes.find((node) => node.id === "landing-jp")!.name = "香港中转";
+    server.routes[0].activeRelayIds = [];
+    server.routes[0].activeRelays = 0;
+    const unrelated = { ...server.routes[1], id: "same-label", entryId: "entry-a", egressId: "landing-jp", state: "unverified" };
+    server.routes.push(unrelated);
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const op = String(url).split("/v1/admin/")[1];
+      if (op === "business") return jsonRes(server);
+      if (op === "route-latencies") return jsonRes({ latencies: [] });
+      if (op === "link-speeds") {
+        if (JSON.parse(String(init?.body)).afterRevision) return waitForAbort(init?.signal);
+        return jsonRes({ revision: "1", channels: [], tests: [] });
+      }
+      if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+      return jsonRes({ nodes: [] });
+    }));
+    const container = mount(<GlivelaControl standalone initialPage="nodes" />);
+    await flush();
+    const openRelated = async () => {
+      const node = container.querySelector<HTMLButtonElement>('tr[data-node-id="relay-hk"] .gl-node-name')!;
+      if (node.getAttribute("aria-expanded") !== "true") await act(async () => node.click());
+      await act(async () => findButtonByText(container.querySelector(".gl-overview-detail")!, "查看关联线路（3）").click());
+      await flush();
+    };
+    await openRelated();
+    const list = container.querySelector(".gl-routes-list-pane")!;
+    const routeRow = (id: string) => list.querySelector(`tr[data-route-id="${id}"]`);
+    expect(routeRow("rt-pool-1")?.textContent).toContain("中转池成员（配置候选）");
+    expect(routeRow("rt-direct-1")?.textContent).toContain("关联角色 · 入口");
+    expect(routeRow("rt-legacy-pending")?.textContent).toMatch(/固定中转.*待切换中转池成员/);
+    expect(routeRow(unrelated.id)).toBeNull();
+    const tabs = container.querySelector('[aria-label="线路视图"]')!;
+    await act(async () => findButtonByText(tabs, "线路概览").click());
+    await act(async () => findButtonByText(tabs, "线路列表").click());
+    expect(routeRow(unrelated.id)).toBeNull();
+    await act(async () => findButtonByText(list, "清除节点筛选").click());
+    expect(routeRow(unrelated.id)).not.toBeNull();
+
+    await act(async () => findNavButton(container, "节点").click());
+    await openRelated();
+    await act(async () => findNavButton(container, "诊断").click());
+    const target = [...container.querySelectorAll(".gl-diag-route-row")]
+      .find((row) => row.textContent?.includes("待核验"))!;
+    await act(async () => findButtonByText(target, "定位线路详情").click());
+    expect(list.querySelector('aside[aria-label="线路详情"]')?.getAttribute("data-route-id")).toBe(unrelated.id);
+    expect(routeRow(unrelated.id)).not.toBeNull();
+    expect(list.textContent).not.toContain("清除节点筛选");
+
+    await act(async () => findNavButton(container, "节点").click());
+    await openRelated();
+    server.routes = [unrelated];
+    const refresh = container.querySelector<HTMLButtonElement>('.gl-page-header button[aria-label="刷新状态"]')!;
+    await act(async () => refresh.click());
+    await flush();
+    const empty = list.querySelector(".gl-empty")!;
+    expect(empty.textContent).toContain("没有匹配的线路");
+    await act(async () => findButtonByText(empty, "清除筛选").click());
+    expect(routeRow(unrelated.id)).not.toBeNull();
+  });
+
+  it("distinguishes original fixed legs from active group paths and labels relay member status", () => {
+    const inv = unifiedInventory();
+    const primary = inv.runtimes.find((node) => node.id === "landing-jp")!;
+    const v4 = inv.runtimes.find((node) => node.id === "landing-sg")!;
+    const relay = inv.runtimes.find((node) => node.id === "relay-hk")!;
+    const poolRoute = inv.routes[0];
+    const split: Route = { ...inv.routes[1], egressId: primary.id, ipv4EgressId: v4.id };
+    inv.routes = [split, poolRoute];
+    inv.landingGroups = [{ id: "group", name: "Example", revision: "1",
+      members: [{ nodeId: relay.id, certificateId: relay.certificateId! }], availableMemberIds: [relay.id] }];
+    split.landingGroup = { revision: "1", applied: true, primaryGroupId: "group", primaryReadyIds: [relay.id], ipv4ReadyIds: [] };
+    const roles = (node: typeof relay) => relatedRoutesForHost(inv, [node]);
+    expect(roles(primary).get(split.id)).toEqual(["主固定出口"]);
+    expect(roles(relay).get(split.id)).toEqual(["主落地组成员（待切换）"]);
+    expect(roles(relay).get(poolRoute.id)).toEqual(["中转池成员（已准入）"]);
+
+    split.landingGroup.active = true;
+    split.landingGroup.applied = false;
+    expect(roles(primary).get(split.id)).toEqual(["主固定出口（切换待应用）"]);
+    split.landingGroup.applied = true;
+    expect(roles(primary).get(split.id)).toEqual(["主固定出口（历史配置）"]);
+    expect(roles(v4).get(split.id)).toEqual(["IPv4 固定出口"]);
+    expect(roles(relay).get(split.id)).toEqual(["主落地组成员（路径可用）"]);
+    split.landingGroup.fixedTransportRetired = true;
+    split.landingGroup.applied = false;
+    expect(roles(primary).get(split.id)).toEqual(["主固定出口（历史配置）"]);
+    split.landingGroup.fixedTransportRetired = false;
+    split.landingGroup.applied = true;
+    split.landingGroup.primaryGroupId = undefined;
+    split.landingGroup.ipv4GroupId = "group";
+    expect(roles(primary).get(split.id)).toEqual(["主固定出口"]);
+    expect(roles(v4).get(split.id)).toEqual(["IPv4 固定出口（历史配置）"]);
+    expect(roles(relay).get(split.id)).toEqual(["IPv4 落地组成员（配置候选）"]);
+    inv.relayPools![0].members[0].drained = true;
+    expect(roles(relay).get(poolRoute.id)).toEqual(["中转池成员（已排空）"]);
+  });
+
   it("guides first use and opens the two-hop form directly from the empty overview", async () => {
     let server = unifiedInventory({ accounts: [], routes: [], relayPools: [] });
     vi.stubGlobal(
@@ -658,7 +760,7 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(container.querySelector<HTMLElement>('aside[aria-label="线路详情"]')?.dataset.routeId).toBe(savedId);
 
     // Jump to account subscription -> zero auto token fetch -> click 查看线路 returns straight to 线路列表 + exact route
-    await act(async () => findButtonByText(container, "前往该账户页（核对订阅状态）").click());
+    await act(async () => findButtonByText(container.querySelector('aside[aria-label="线路详情"]')!, "查看账户订阅清单").click());
     await flush();
     expect(subTokenCalls).toBe(0);
     expect(container.querySelector(`[data-tracked-route-id="${savedId}"]`)).not.toBeNull();

@@ -14,7 +14,7 @@ function withSubscriptionParams(raw: string, params: Record<string, string>): st
   return url.toString();
 }
 
-export function SubscriptionAccess({ token }: { token: string }) {
+export function SubscriptionAccess({ token, suggestConnection = true }: { token: string; suggestConnection?: boolean }) {
   const privacy = usePrivacy();
   const [preset, setPreset] = useState<SubscriptionPreset>("auto");
   const [notice, setNotice] = useState("");
@@ -115,8 +115,9 @@ export function SubscriptionAccess({ token }: { token: string }) {
     {isURL ? (
       <p className="gl-delivery-client-next" role="note">
         {isShadowrocketFull
-          ? "按上方两步在首页导入节点并在配置页下载配置后，刷新订阅并试连新线路。"
-          : "第一次使用时，在客户端新增 URL 订阅并粘贴此链接。更新已有订阅时，刷新订阅后，试连新线路。"}
+          ? "按上方两步在首页导入节点并在配置页下载配置，然后刷新订阅。"
+          : "第一次使用时，在客户端新增 URL 订阅并粘贴此链接。更新已有订阅时，请在客户端刷新订阅。"}
+        {suggestConnection ? "导入或刷新后，选择目标节点并试连。" : ""}
       </p>
     ) : null}
     {isShadowrocketFull ? (

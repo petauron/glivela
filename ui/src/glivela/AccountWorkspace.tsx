@@ -16,6 +16,7 @@ import {
   routeSubscriptionItemId,
   type DeliveredRouteRef,
   type RecentRouteDelivery,
+  type RouteAttention,
   type SubscriptionOrderStatus,
 } from "./route-delivery";
 import { usePrivacy } from "./PrivacyContext";
@@ -32,6 +33,7 @@ export function AccountWorkspace({
   createdAccountId,
   focusAccountRequest,
   recentDelivery,
+  routeAttention,
   names,
   regions,
   now,
@@ -57,6 +59,7 @@ export function AccountWorkspace({
     focusSection?: "subscription";
   } | null;
   recentDelivery?: RecentRouteDelivery | null;
+  routeAttention?: ReadonlyMap<string, RouteAttention>;
   names?: Map<string, string>;
   regions?: Map<string, string>;
   now?: number;
@@ -272,11 +275,13 @@ export function AccountWorkspace({
   const currentOrderMatchesAccount = orderStatus?.accountId === current?.account.id ? orderStatus : undefined;
   const anyTrackedPublished = trackedPublishChecks.some((check) => check.status === "published");
   const anyTrackedUnpublished = trackedPublishChecks.some((check) => check.status !== "published");
-  const allTrackedPublished =
-    trackedPublishChecks.length > 0 && trackedPublishChecks.every((check) => check.status === "published");
+  const anyForwardingIssue = trackedPublishChecks.some(
+    (check) => check.routeStage.kind !== "verified" || routeAttention?.has(check.routeRef.routeId),
+  );
+  const suggestConnection = !anyForwardingIssue && !anyTrackedUnpublished;
   const publishedItems =
-    currentOrderMatchesAccount?.phase === "loaded" && currentOrderMatchesAccount.view?.available
-      ? currentOrderMatchesAccount.view.items
+    currentOrderMatchesAccount?.phase === "loaded" && !currentOrderMatchesAccount.staleDueToDraft
+      ? currentOrderMatchesAccount.view?.items
       : undefined;
   const accountPublishableCount = publishedItems?.length ?? 0;
   const publishedBreakdown = useMemo(() => {
@@ -301,7 +306,7 @@ export function AccountWorkspace({
     currentOrderMatchesAccount.phase === "error" ||
     Boolean(currentOrderMatchesAccount.staleDueToDraft) ||
     accountPublishableCount === 0 ||
-    anyTrackedUnpublished;
+    anyTrackedUnpublished || anyForwardingIssue;
   const activeEndpoints = useMemo(
     () => inventory.endpoints.filter((endpoint) => !endpoint.retired),
     [inventory.endpoints],
@@ -570,8 +575,7 @@ export function AccountWorkspace({
               ) : (
                 <div className="gl-sub-empty-diagnosis">
                   <p className="gl-context-copy">
-                    本账户当前<strong>无可发布订阅节点</strong>
-                    {emptySubDiagnosis?.determined ? "（根据当前已知状态）：" : "："}
+                    本次读取的账户订阅清单为空。以下是可核对的账户与线路状态。
                   </p>
                   {emptySubDiagnosis ? (
                     <ul className="gl-sub-diagnosis-list">
@@ -602,33 +606,45 @@ export function AccountWorkspace({
 
               {trackedPublishChecks.length > 0 ? (
                 <ul className="gl-sub-tracked-list" aria-label="目标线路的订阅发布核对">
-                  {trackedPublishChecks.map((check) => (
-                    <li
-                      key={check.routeRef.routeId}
-                      data-tracked-route-id={check.routeRef.routeId}
-                      data-publish-status={check.status}
-                    >
-                      <div className="gl-sub-tracked-head">
-                        <strong>{deliveredRouteDisplayLabel(check.routeRef, resolvedNames, regions)}</strong>
-                        {onViewRoute ? (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            onClick={() => onViewRoute(check.routeRef.routeId, check.routeRef.accountId)}
-                          >
-                            查看线路
-                          </Button>
-                        ) : null}
-                      </div>
-                      <span className="gl-status" data-tone={check.tone}>
-                        {check.summary}
-                      </span>
-                    </li>
-                  ))}
+                  {trackedPublishChecks.map((check) => {
+                    const probeReason = check.routeStage.kind === "verified" ? routeAttention?.get(check.routeRef.routeId)?.reason : undefined;
+                    return (
+                      <li
+                        key={check.routeRef.routeId}
+                        data-tracked-route-id={check.routeRef.routeId}
+                        data-publish-status={check.status}
+                      >
+                        <div className="gl-sub-tracked-head">
+                          <strong>{deliveredRouteDisplayLabel(check.routeRef, resolvedNames, regions)}</strong>
+                          {onViewRoute ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              onClick={() => onViewRoute(check.routeRef.routeId, check.routeRef.accountId)}
+                            >
+                              查看线路
+                            </Button>
+                          ) : null}
+                        </div>
+                        <span className="gl-status" data-tone={check.tone}>
+                          {check.summary}
+                        </span>
+                        <div className="gl-context-copy">
+                          <span className="gl-status" data-tone={probeReason ? "warning" : check.routeStage.tone}>
+                            转发状态 · {probeReason ?? check.routeStage.label}
+                          </span>
+                          {check.routeStage.kind !== "verified" ? <p>{check.routeStage.detail}</p> : null}
+                          {probeReason ? <p>配置已核验。请查看线路探活记录。</p> : null}
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               ) : null}
 
-              {allTrackedPublished ? (
+              {anyForwardingIssue ? (
+                <p className="gl-context-copy">请先核对上方线路的转发状态，待问题解除后再验证连接。</p>
+              ) : anyTrackedPublished && !anyTrackedUnpublished ? (
                 <p className="gl-context-copy">
                   目标线路已出现在本账户可发布订阅中。请点击下方「查看订阅链接」手动获取链接，并在客户端导入验证连通性。
                 </p>
@@ -665,7 +681,7 @@ export function AccountWorkspace({
               ) : null}
             </div>
 
-            <p>点「查看订阅链接」后可复制到客户端。链接含访问凭据，请私下保存。导入后选择目标节点并试连。</p>
+            <p>点「查看订阅链接」后可复制到客户端。链接含访问凭据，请私下保存。{suggestConnection ? "导入后选择目标节点并试连。" : ""}</p>
             <Button
               variant="outline"
               className="gl-wide"
@@ -676,7 +692,7 @@ export function AccountWorkspace({
               查看订阅链接
             </Button>
             {token && tokenAccountId === current.account.id ? (
-              <SubscriptionAccess key={tokenAccountId + token} token={token} />
+              <SubscriptionAccess key={tokenAccountId + token} token={token} suggestConnection={suggestConnection} />
             ) : null}
           </section>
 

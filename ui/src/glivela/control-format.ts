@@ -93,6 +93,7 @@ export type PhysicalHostStatus = {
  kind: "ready" | "partial" | "pending" | "paused";
  label: string;
  tone: "good" | "warning" | "muted";
+ pendingRoleCount: number;
  latestReportedAt: string;
 };
 
@@ -169,22 +170,23 @@ export function summarizePhysicalHost(
   }
  }
  const total = runtimes.length;
- const pendingCount = Math.max(0, total - readyCount - pausedCount);
+ const pendingRoleCount = Math.max(0, total - readyCount - pausedCount);
  if (total > 0 && pausedCount === total) {
-  return { kind: "paused", label: "已停用", tone: "muted", latestReportedAt };
+  return { kind: "paused", label: "已停用", tone: "muted", pendingRoleCount, latestReportedAt };
  }
  if (total > 0 && readyCount === total) {
-  return { kind: "ready", label: "已应用", tone: "good", latestReportedAt };
+  return { kind: "ready", label: "已应用", tone: "good", pendingRoleCount, latestReportedAt };
  }
  if (readyCount > 0) {
   return {
    kind: "partial",
-   label: pendingCount > 0 ? "部分待核验" : "部分已停用",
+   label: pendingRoleCount > 0 ? "部分待核验" : "部分已停用",
    tone: "warning",
+   pendingRoleCount,
    latestReportedAt,
   };
  }
- return { kind: "pending", label: "待核验", tone: "warning", latestReportedAt };
+ return { kind: "pending", label: "待核验", tone: "warning", pendingRoleCount, latestReportedAt };
 }
 
 export function physicalHostDisplayName(
