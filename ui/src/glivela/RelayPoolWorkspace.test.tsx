@@ -2798,7 +2798,7 @@ it("renders pooled path telemetry and keeps pool inspection available while cand
           names={names}
           disabled={false}
           save={vi.fn(async () => true)}
-          latency={{ values: new Map(), now, error: "" }}
+          latency={{ values: new Map(), now, busy: false, error: "", refresh: vi.fn(async () => {}) }}
           loadSpeeds={vi.fn(async () => ({ revision: "0", tests: [], channels: [] }))}
           active={false}
           onOpenManagePools={openPool}
