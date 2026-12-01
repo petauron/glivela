@@ -231,7 +231,7 @@ export function RelayPoolEditor({
         <fieldset className="gl-pool-fieldset">
           <legend>中转成员（有序候选，共 {members.length} 个）</legend>
           <p className="gl-context-copy">
-            成员顺序决定候选次序和兜底优先级。离线成员也可移除，保存后控制面会向受影响的入口和下游落地提交撤销配置。
+            成员顺序决定备用优先级。移除离线成员后，保存时会更新相关节点的配置。
           </p>
           <div className="gl-pool-add-row">
             <SelectControl
@@ -253,7 +253,7 @@ export function RelayPoolEditor({
           </div>
 
           {members.length === 0 ? (
-            <p className="gl-context-copy">当前没有成员；空池保存后会触发 Fail-Closed，绑定该池的线路将处于阻断状态且不会回退直连。</p>
+            <p className="gl-context-copy">中转池为空。保存后，关联线路将停止转发。</p>
           ) : (
             <ol className="gl-pool-member-editor-list">
               {members.map((member, index) => {
@@ -533,7 +533,7 @@ export function EntryObservatoryEditor({
 
         <Field>
           <FieldLabel className="gl-toggle-label" htmlFor={`${formID}-custom-obs`}>
-            自定义 burstObservatory 探测参数
+            自定义探活
             <input
               id={`${formID}-custom-obs`}
               className="gl-toggle"
@@ -548,13 +548,13 @@ export function EntryObservatoryEditor({
             />
           </FieldLabel>
           <FieldDescription>
-            关闭时使用默认配置（{DEFAULT_OBSERVATORY_CONFIG.destination}，间隔 {DEFAULT_OBSERVATORY_CONFIG.intervalSec}s，采样 {DEFAULT_OBSERVATORY_CONFIG.sampling} 次，超时 {DEFAULT_OBSERVATORY_CONFIG.timeoutSec}s）。探测参数属进程级配置，仅在入口有使用中转池的三跳代理时启用。
+            关闭开关时使用默认设置。此设置应用于该入口的中转池三跳线路。
           </FieldDescription>
         </Field>
 
         {customObservatory ? (
           <fieldset className="gl-pool-fieldset">
-            <legend>入口 burstObservatory.pingConfig</legend>
+            <legend>探活设置</legend>
             <Field>
               <FieldLabel htmlFor={`${formID}-dest`}>
                 探测目标 URL

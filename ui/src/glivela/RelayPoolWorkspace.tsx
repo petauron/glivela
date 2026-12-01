@@ -609,6 +609,8 @@ export function RelayPoolWorkspace({
             effectiveDisabled || !onCreateRoute ? undefined : (preset) => onCreateRoute(preset)
           }
           onAddPoolExit={openAddPoolExit}
+          routeAttention={routeAttention}
+          onOpenRouteDetail={onOpenRouteDetail}
         />
       ) : null}
 
@@ -742,7 +744,7 @@ export function RelayPoolWorkspace({
 
                     {pool.members.length === 0 ? (
                       <p className="gl-context-copy">
-                        池内暂无中转成员；绑定此池的线路将按 Fail-Closed 处于阻断状态，直到加入并准入有效成员。
+                        中转池为空。关联线路需有可用成员才能转发。
                       </p>
                     ) : (
                       <ol className="gl-pool-member-list">
@@ -932,7 +934,7 @@ export function RelayPoolWorkspace({
                   <th>入口节点</th>
                   <th>应用回执与能力</th>
                   <th>公网中转源地址</th>
-                  <th>burstObservatory 探测配置</th>
+                  <th>探活设置</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -1242,7 +1244,7 @@ export function RelayPoolWorkspace({
           <SheetContent className="gl-panel-sheet overflow-y-auto" data-standalone={standalone || undefined}>
             <SheetHeader>
               <SheetTitle>入口探测与源地址 · {nodeLabelText(editingEntry.id)}</SheetTitle>
-              <SheetDescription>配置入口公网中转源地址及单进程 burstObservatory 探测参数（最小间隔 10 秒）。</SheetDescription>
+              <SheetDescription>配置公网中转源地址和探活。探活间隔至少 10 秒。</SheetDescription>
             </SheetHeader>
             <div className="gl-dialog-body">
               <EntryObservatoryEditor

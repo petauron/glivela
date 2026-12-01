@@ -12,6 +12,7 @@ import { PathMTU } from "./PathMTU";
 import { accountDisplayLabel, evaluateLiveRouteStage, type RouteAttention } from "./route-delivery";
 import {
   buildRouteChangePayload,
+  degradedLandingGroups,
   findTwoHopLatency,
   formatSampleAge,
   indexTwoHopLatencies,
@@ -22,6 +23,7 @@ import {
   type TopologySelection,
 } from "./relay-pool-model";
 import { usePrivacy } from "./PrivacyContext";
+import { LandingGroupPathDetails } from "./LandingGroupPathDetails";
 
 const proxyTypeLabels = {
   "two-hop": "双跳代理",
@@ -188,6 +190,7 @@ export function RouteWorkspace({
     return {
       isIpv4Leg,
       isSplitRoute: Boolean(row.ipv4EgressId),
+      groupId,
       groupName: groupId ? groupName(groupId) : "",
       active: Boolean(binding?.active && groupId),
       prepared: Boolean(binding && !binding.active && groupId),
@@ -362,6 +365,11 @@ export function RouteWorkspace({
         }
         if (current.landingGroup.ipv4GroupId && current.landingGroup.ipv4ReadyIds.length === 0) {
           causes.push(`IPv4 落地组「${groupName(current.landingGroup.ipv4GroupId)}」当前 0 台路径通过探测。`);
+        }
+        if (currentDeliveryStage?.kind === "verified") {
+          for (const group of degradedLandingGroups(current, landingGroupsById)) {
+            causes.push(`「${groupName(group.id)}」主用暂无可用路径，备用可用。`);
+          }
         }
       }
       if (currentPooled) {
@@ -665,12 +673,13 @@ export function RouteWorkspace({
                   landingIds(row).map((landingId, index) => {
                     const key = itemKey(row, landingId);
                     const status = evaluateLiveRouteStage(inventory, row, latency.now);
+                    const leg = legLandingGroupInfo(row, landingId);
                     const attention = routeAttention?.get(row.id);
-                    const attentionReason = !attention?.landingId || attention.landingId === landingId
+                    const attentionReason = !attention?.landingId || attention.landingId === landingId ||
+                      leg.active && attention.landingId === leg.groupId
                       ? attention?.reason
                       : undefined;
                     const summary = pooledSummary(row);
-                    const leg = legLandingGroupInfo(row, landingId);
                     const name = groupedName(row, landingId);
                     const unsupportedReason = landingUnsupportedReason(row);
                     const rowLabel = `${label(row)}${index > 0 ? ` · IPv4 ${nodeName(landingId)}` : ""}`;
@@ -967,7 +976,7 @@ export function RouteWorkspace({
           <div className="gl-route-diag-card" role="note" aria-label="断线排查与当前已知原因">
             {currentTroubleshootCauses.length > 0 ? (
               <>
-                <strong>当前已知原因：</strong>
+                <strong>排查线索</strong>
                 <ul>
                   {currentTroubleshootCauses.map((item) => (
                     <li key={item}>{item}</li>
@@ -975,12 +984,15 @@ export function RouteWorkspace({
                 </ul>
               </>
             ) : (
-              <p className="gl-context-copy">
-                控制端当前未发现明显阻断；如客户端断线或偏慢，可直接核对下方探活记录{!isThreeHop(current) && !current.landingGroup?.active ? "与线路测速" : ""}。
-              </p>
+              <p className="gl-context-copy">未发现线路阻断。</p>
             )}
             <div className="gl-overview-actions">
-              {!isThreeHop(current) && !current.landingGroup?.active ? (
+              {current.landingGroup?.active ? (
+                <Button type="button" variant="outline"
+                  onClick={() => probeSectionRef.current?.scrollIntoView?.({ block: "start", behavior: "auto" })}>
+                  查看落地组探活
+                </Button>
+              ) : !isThreeHop(current) ? (
                 <>
                   <Button
                     type="button"
@@ -1156,14 +1168,26 @@ export function RouteWorkspace({
             <p className="gl-secondary">线路 ID：{privacy.identifier(current.id)}</p>
           </details>
 
-          {current.landingGroup?.active ? null : currentPooled ? (
+          {current.landingGroup?.active ? (
             <section ref={probeSectionRef} className="gl-route-latencies">
-              <h3>完整路径探活与逐段 TCP 延迟</h3>
-              <p className="gl-context-copy">
-                端到端探活来自入口路径探活（burstObservatory）；第一跳（入口 → 中转）与第二跳（中转 → 落地）为节点间 24000 端口 TCP 建连采样，便于定位具体哪一跳异常，采样异常不会触发节点重启或配置重载。
-              </p>
+              <LandingGroupPathDetails
+                inventory={inventory}
+                route={current}
+                latencies={latency.values}
+                latencyIndex={latencyIndex}
+                now={latency.now}
+                latencyFailed={!!latency.error}
+                nodeName={nodeName}
+                regions={regions}
+              />
+            </section>
+          ) : currentPooled ? (
+            <section ref={probeSectionRef} className="gl-route-latencies">
+              <h3>路径探活</h3>
               {currentPooled.paths.length === 0 ? (
-                <p className="gl-context-copy">关联中转池当前没有成员（已按安全策略阻断，不会回退直连）。</p>
+                <p className="gl-context-copy">
+                  {currentPooled.pool && currentPooled.blockedByEmptyPool ? "中转池为空，线路已阻断。" : "暂无中转路径。"}
+                </p>
               ) : (
                 <ul className="gl-route-pool-paths">
                   {currentPooled.paths.map((path) => (
@@ -1241,9 +1265,13 @@ export function RouteWorkspace({
                   ))}
                 </ul>
               )}
+              <details className="gl-context-details">
+                <summary>探活说明</summary>
+                <p>端到端结果来自入口探活。两段 TCP 分别测试相邻节点的 24000 端口。采样失败只影响观测结果。</p>
+              </details>
             </section>
           ) : current.relayId ? (
-            <p className="gl-context-copy">三跳线路暂不显示直连测速或 MTU 结果；请通过客户端验证。</p>
+            <p className="gl-context-copy">旧三跳线路可在客户端检查连通性。</p>
           ) : (
             <>
               <section ref={probeSectionRef} className="gl-route-latencies">
