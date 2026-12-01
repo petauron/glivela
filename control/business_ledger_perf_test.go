@@ -145,7 +145,7 @@ func TestOwnedLedgerResourceComparison(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = loaded.LoadBusiness(s.business.keyPath); err != nil {
+	if err = loaded.loadBusiness(s.business.keyPath, true); err != nil {
 		t.Fatal(err)
 	}
 	want, _ := json.Marshal(s.business.material)

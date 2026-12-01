@@ -39,7 +39,7 @@ func readBusinessAdoptionIntent(directory string) (businessAdoptionIntent, error
 }
 
 func businessAdoptionStarted(directory string) (bool, error) {
-	for _, name := range []string{"business.json", "business.adoption.json"} {
+	for _, name := range []string{businessSQLiteFile, "business.adoption.json", "business.json"} {
 		if _, err := os.Lstat(filepath.Join(directory, name)); err == nil {
 			return true, nil
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -67,6 +67,9 @@ func AdoptStagedBusiness(directory, snapshotID string, ownership glivela.Busines
 		return err
 	}
 	defer unlock()
+	if _, err := os.Lstat(filepath.Join(directory, businessSQLiteFile)); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("control: SQLite business already owns this directory")
+	}
 	path := filepath.Join(directory, "business.json")
 	if _, err := os.Lstat(path); err == nil {
 		current, id, err := readOwnedBusiness(directory, storageKey)

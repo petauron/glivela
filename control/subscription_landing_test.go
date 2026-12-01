@@ -69,7 +69,7 @@ func TestSubscriptionLandingPresentationPreservesPoliciesAndReloads(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = loaded.LoadBusiness(s.business.keyPath); err != nil {
+	if err = loaded.loadBusiness(s.business.keyPath, true); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(loaded.subscriptionLandings, s.subscriptionLandings) || !reflect.DeepEqual(loaded.subscriptionNames, s.subscriptionNames) {

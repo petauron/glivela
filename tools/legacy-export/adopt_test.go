@@ -176,10 +176,15 @@ func assertOwnedMaterial(t *testing.T, directory, snapshot string, key []byte, o
 	if err := os.WriteFile(keyPath, key, 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := control.OpenStore(filepath.Join(directory, "nodes.json"))
+	migrated := filepath.Join(directory, "sqlite")
+	if err := control.MigrateBusinessSQLite(directory, keyPath, migrated); err != nil {
+		t.Fatal(err)
+	}
+	s, err := control.OpenStore(filepath.Join(migrated, "nodes.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.Close()
 	if err := s.LoadBusiness(keyPath); err != nil {
 		t.Fatal(err)
 	}

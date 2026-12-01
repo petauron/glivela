@@ -90,11 +90,14 @@ func (s *Store) saveOwnedBusinessTrafficLocked(next glivela.ImportMaterial, now 
 	return s.saveOwnedBusiness(next, true, now)
 }
 
-func (s *Store) saveOwnedBusiness(next glivela.ImportMaterial, allowArchiveCache bool, now time.Time) error {
+func (s *Store) saveOwnedBusiness(next glivela.ImportMaterial, accountingOnly bool, now time.Time) error {
 	business := s.business
 	invalid := errors.New("control: owned business write refused")
 	if business == nil || business.faulted || next.Ownership == nil || next.ServerTransportVersion != glivela.CurrentServerTransportVersion {
 		return invalid
+	}
+	if business.sqlite != nil {
+		return s.saveSQLiteBusiness(next, accountingOnly)
 	}
 	previousSHA := business.fileSHA256
 	defer func() {
@@ -121,7 +124,7 @@ func (s *Store) saveOwnedBusiness(next glivela.ImportMaterial, allowArchiveCache
 		business.faulted = true
 		return errors.New("control: immutable business archive changed; explicit offline operation required")
 	}
-	cacheFresh := allowArchiveCache &&
+	cacheFresh := accountingOnly &&
 		business.archiveSHA256 != "" &&
 		!business.archiveVerifiedAt.IsZero() &&
 		!now.Before(business.archiveVerifiedAt) &&
@@ -186,6 +189,34 @@ func (s *Store) saveOwnedBusiness(next glivela.ImportMaterial, allowArchiveCache
 		business.archiveSHA256 = archiveSHA
 		business.archiveStamp = verifiedStamp
 		business.archiveVerifiedAt = now
+	}
+	return nil
+}
+
+func (s *Store) saveSQLiteBusiness(next glivela.ImportMaterial, accountingOnly bool) error {
+	business := s.business
+	database := business.sqlite
+	key, err := readBusinessKey(business.keyPath)
+	defer clear(key)
+	intent, intentErr := readBusinessAdoptionIntent(filepath.Dir(database.path))
+	if err != nil || sha256.Sum256(key) != business.keySHA256 || intentErr != nil ||
+		!database.matchesIntent(intent, business.material) || !database.matchesIntent(intent, next) ||
+		!reflect.DeepEqual(business.material.Ownership, next.Ownership) ||
+		sha256.Sum256(next.RetainedSource) != business.sourceSHA256 ||
+		!bytes.Equal(business.material.RetainedSource, next.RetainedSource) {
+		business.faulted = true
+		s.signalBusinessChangeLocked()
+		return errors.New("control: SQLite business identity changed; explicit recovery required")
+	}
+	changed, err := database.persist(next, accountingOnly)
+	if err != nil {
+		business.faulted = true
+		s.signalBusinessChangeLocked()
+		return err
+	}
+	business.material = next
+	if changed {
+		s.signalBusinessChangeLocked()
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"os"
@@ -58,10 +59,10 @@ func openControllerBackup(raw, key []byte) (controllerBackup, error) {
 		return value, errors.New("control: controller backup authentication failed")
 	}
 	defer clear(plain)
-	if decode(bytes.NewReader(plain), &value) != nil || value.Version != 1 || value.CreatedAt.IsZero() || value.CreatedAt.After(time.Now().Add(5*time.Minute)) || len(value.Files) < 3 || len(value.Files) > 8 {
+	if decode(bytes.NewReader(plain), &value) != nil || (value.Version != 1 && value.Version != 2) || value.CreatedAt.IsZero() || value.CreatedAt.After(time.Now().Add(5*time.Minute)) || len(value.Files) < 3 || len(value.Files) > 9 {
 		return controllerBackup{}, errors.New("control: invalid controller backup contents")
 	}
-	for _, name := range []string{"nodes.json", "business.json", "business.adoption.json"} {
+	for _, name := range []string{"nodes.json", "business.adoption.json"} {
 		if !json.Valid(value.Files[name]) {
 			return controllerBackup{}, errors.New("control: incomplete controller backup")
 		}
@@ -72,16 +73,33 @@ func openControllerBackup(raw, key []byte) (controllerBackup, error) {
 			return controllerBackup{}, errors.New("control: invalid availability backup")
 		}
 	}
-	var ledger stagedImport
-	if decode(bytes.NewReader(value.Files["business.json"]), &ledger) != nil {
-		return controllerBackup{}, errors.New("control: invalid backup ledger")
-	}
-	if ledger.Version == 2 && !json.Valid(value.Files[businessArchiveFile]) {
-		return controllerBackup{}, errors.New("control: missing backup archive")
+	if value.Version == 1 {
+		var ledger stagedImport
+		if decode(bytes.NewReader(value.Files["business.json"]), &ledger) != nil {
+			return controllerBackup{}, errors.New("control: invalid backup ledger")
+		}
+		if ledger.Version == 2 && !json.Valid(value.Files[businessArchiveFile]) {
+			return controllerBackup{}, errors.New("control: missing backup archive")
+		}
+	} else {
+		var database []byte
+		if json.Unmarshal(value.Files[businessSQLiteFile], &database) != nil || !bytes.HasPrefix(database, []byte("SQLite format 3\x00")) {
+			return controllerBackup{}, errors.New("control: missing SQLite backup")
+		}
 	}
 	for name := range value.Files {
 		switch name {
-		case "nodes.json", "business.json", "business.adoption.json", "availability.json", "quality.json", subscriptionNamesFile, hostBindingsFile, businessArchiveFile:
+		case "nodes.json", "business.adoption.json", "availability.json", "quality.json", subscriptionNamesFile, hostBindingsFile:
+		case "business.json", businessArchiveFile:
+			if value.Version == 1 {
+				continue
+			}
+			return controllerBackup{}, errors.New("control: legacy file in SQLite backup")
+		case businessSQLiteFile, socketCutoversFile:
+			if value.Version == 2 {
+				continue
+			}
+			return controllerBackup{}, errors.New("control: SQLite file in legacy backup")
 		default:
 			return controllerBackup{}, errors.New("control: unknown backup file")
 		}
@@ -121,16 +139,40 @@ func (s *Store) BackupController(now time.Time) error {
 	}
 	defer clear(key)
 	directory := filepath.Dir(s.path)
-	material, snapshot, err := readOwnedBusiness(directory, key)
-	// Optional empty maps are omitted on disk. Compare their canonical JSON
-	// meaning instead of Go's nil-versus-empty representation, while retaining
-	// every serialized identity, configuration and accounting field.
-	observedMaterial, observedErr := json.Marshal(material)
-	expectedMaterial, expectedErr := json.Marshal(s.business.material)
-	if err != nil || observedErr != nil || expectedErr != nil || snapshot != s.business.snapshotID || !bytes.Equal(observedMaterial, expectedMaterial) {
-		return errors.New("control: controller backup source changed")
-	}
+	material := s.business.material
 	value := controllerBackup{Version: 1, CreatedAt: now.UTC(), Files: map[string]json.RawMessage{}}
+	if database := s.business.sqlite; database != nil {
+		intent, err := readBusinessAdoptionIntent(directory)
+		if err != nil || !database.matchesIntent(intent, material) || sha256.Sum256(key) != s.business.keySHA256 {
+			return errors.New("control: SQLite backup source changed")
+		}
+		raw, err := database.backup(key)
+		if err != nil {
+			return err
+		}
+		value.Version = 2
+		value.Files[businessSQLiteFile], err = json.Marshal(raw)
+		if err != nil {
+			return err
+		}
+		socketPath := filepath.Join(directory, socketCutoversFile)
+		if _, err := os.Lstat(socketPath); err == nil {
+			raw, err := privateBackupBytes(socketPath)
+			if err != nil {
+				return err
+			}
+			value.Files[socketCutoversFile] = raw
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	} else {
+		observed, snapshot, err := readOwnedBusiness(directory, key)
+		observedMaterial, observedErr := json.Marshal(observed)
+		expectedMaterial, expectedErr := json.Marshal(material)
+		if err != nil || observedErr != nil || expectedErr != nil || snapshot != s.business.snapshotID || !bytes.Equal(observedMaterial, expectedMaterial) {
+			return errors.New("control: controller backup source changed")
+		}
+	}
 	if len(s.hostBindings) > 0 {
 		var bindings hostBindingState
 		path := filepath.Join(directory, hostBindingsFile)
@@ -177,10 +219,16 @@ func (s *Store) BackupController(now time.Time) error {
 		return err
 	}
 	value.Files["quality.json"] = qualityRaw
-	for _, name := range []string{"nodes.json", "business.json", "business.adoption.json"} {
+	for _, name := range []string{"nodes.json", "business.adoption.json"} {
 		path := filepath.Join(directory, name)
 		if name == "nodes.json" {
 			path = s.path
+		}
+		if name == "nodes.json" && len(s.nodes) == 0 {
+			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+				value.Files[name] = json.RawMessage("[]")
+				continue
+			}
 		}
 		raw, err := privateBackupBytes(path)
 		if err != nil {
@@ -188,19 +236,26 @@ func (s *Store) BackupController(now time.Time) error {
 		}
 		value.Files[name] = raw
 	}
-	var liveEnvelope stagedImport
-	if decode(bytes.NewReader(value.Files["business.json"]), &liveEnvelope) != nil {
-		return errors.New("control: invalid live ledger backup")
-	}
-	if liveEnvelope.Version == 2 {
-		archiveRaw, archiveErr := readLedgerArchive(directory, liveEnvelope.ArchiveSHA256)
-		if archiveErr != nil {
-			return archiveErr
+	if value.Version == 1 {
+		raw, err := privateBackupBytes(filepath.Join(directory, "business.json"))
+		if err != nil {
+			return err
 		}
-		value.Files[businessArchiveFile] = archiveRaw
-	}
-	if _, _, err := decodeDetachedBusinessCheckpoint(value.Files["business.json"], value.Files[businessArchiveFile], key); err != nil {
-		return err
+		value.Files["business.json"] = raw
+		var liveEnvelope stagedImport
+		if decode(bytes.NewReader(value.Files["business.json"]), &liveEnvelope) != nil {
+			return errors.New("control: invalid live ledger backup")
+		}
+		if liveEnvelope.Version == 2 {
+			archiveRaw, archiveErr := readLedgerArchive(directory, liveEnvelope.ArchiveSHA256)
+			if archiveErr != nil {
+				return archiveErr
+			}
+			value.Files[businessArchiveFile] = archiveRaw
+		}
+		if _, _, err := decodeDetachedBusinessCheckpoint(value.Files["business.json"], value.Files[businessArchiveFile], key); err != nil {
+			return err
+		}
 	}
 	var nodes []Node
 	if json.Unmarshal(value.Files["nodes.json"], &nodes) != nil {
@@ -290,6 +345,10 @@ func (s *Store) RunControllerBackups(ctx context.Context, report func(error)) {
 // its configured directory. Partial destinations remain private evidence for
 // operator review. Activation is a separate, stopped-controller operation.
 func RestoreControllerBackup(source, keyPath, destination string) error {
+	return restoreControllerBackup(source, keyPath, destination, false)
+}
+
+func validateControllerDestination(destination string) error {
 	if !filepath.IsAbs(destination) || filepath.Clean(destination) != destination {
 		return errors.New("control: new absolute restore directory required")
 	}
@@ -302,6 +361,13 @@ func RestoreControllerBackup(source, keyPath, destination string) error {
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return errors.New("control: unsafe restore directory")
 		}
+	}
+	return nil
+}
+
+func restoreControllerBackup(source, keyPath, destination string, allowLegacy bool) error {
+	if err := validateControllerDestination(destination); err != nil {
+		return err
 	}
 	key, err := readBusinessKey(keyPath)
 	if err != nil {
@@ -317,10 +383,22 @@ func RestoreControllerBackup(source, keyPath, destination string) error {
 		return err
 	}
 	var staged stagedImport
-	if decode(bytes.NewReader(value.Files["business.json"]), &staged) != nil || !glivela.ValidIdentifier(staged.SnapshotID) {
-		return errors.New("control: invalid backup business identity")
+	var material glivela.ImportMaterial
+	var database []byte
+	if value.Version == 1 {
+		if !allowLegacy {
+			return errors.New("control: restore the legacy backup using its matching release before migrating to SQLite")
+		}
+		if decode(bytes.NewReader(value.Files["business.json"]), &staged) != nil || !glivela.ValidIdentifier(staged.SnapshotID) {
+			return errors.New("control: invalid backup business identity")
+		}
+		material, _, err = decodeDetachedBusinessCheckpoint(value.Files["business.json"], value.Files[businessArchiveFile], key)
+	} else {
+		err = json.Unmarshal(value.Files[businessSQLiteFile], &database)
+		if err == nil {
+			material, err = inspectSQLiteBackup(filepath.Dir(destination), value.Files["business.adoption.json"], database, key)
+		}
 	}
-	material, _, err := decodeDetachedBusinessCheckpoint(value.Files["business.json"], value.Files[businessArchiveFile], key)
 	if err != nil {
 		return err
 	}
@@ -391,7 +469,17 @@ func RestoreControllerBackup(source, keyPath, destination string) error {
 		}
 		value.Files["quality.json"] = raw
 	}
-	names := []string{"business.adoption.json", "business.json", "nodes.json"}
+	names := []string{"business.adoption.json", "nodes.json"}
+	if value.Version == 1 {
+		names = append(names, "business.json")
+	} else {
+		if err := writeNewBusinessFile(destination, businessSQLiteFile, database); err != nil {
+			return err
+		}
+		if _, ok := value.Files[socketCutoversFile]; ok {
+			names = append(names, socketCutoversFile)
+		}
+	}
 	if archive, ok := value.Files[businessArchiveFile]; ok {
 		// The logical backup slot restores to the digest-selected live name.
 		name := businessArchiveName(staged.ArchiveSHA256)
@@ -422,5 +510,27 @@ func RestoreControllerBackup(source, keyPath, destination string) error {
 	if err != nil {
 		return err
 	}
-	return store.LoadBusiness(keyPath)
+	defer store.Close()
+	return store.loadBusiness(keyPath, allowLegacy)
+}
+
+// Inspect a known-consistent copy without opening a second live DB connection.
+func inspectSQLiteBackup(parent string, intent, database, key []byte) (glivela.ImportMaterial, error) {
+	var empty glivela.ImportMaterial
+	directory, err := os.MkdirTemp(parent, ".business-sqlite-validate-")
+	if err != nil {
+		return empty, err
+	}
+	defer os.RemoveAll(directory)
+	if err := writeNewBusinessFile(directory, "business.adoption.json", intent); err != nil {
+		return empty, err
+	}
+	if err := writeNewBusinessFile(directory, businessSQLiteFile, database); err != nil {
+		return empty, err
+	}
+	db, material, err := openBusinessSQLite(directory, key)
+	if err != nil {
+		return empty, err
+	}
+	return material, db.db.Close()
 }

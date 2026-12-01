@@ -79,12 +79,18 @@ func TestPurgeRetiredHistoryPreservesV2LedgerAndRetries(t *testing.T) {
 				t.Fatal(err)
 			}
 			write(filepath.Join(state, "business.key"), storage)
-			store, err := control.OpenStore(filepath.Join(state, "nodes.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
 			if format == "v2" {
-				if err = store.LoadBusiness(filepath.Join(state, "business.key")); err != nil {
+				material, _, digest, err := control.ReadOwnedBusinessForHistory(state, storage)
+				if err != nil {
+					t.Fatal(err)
+				}
+				unlock, err := control.LockDirectory(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = control.ReplaceOwnedBusinessHistory(state, storage, digest, material.RetainedSource)
+				unlock()
+				if err != nil {
 					t.Fatal(err)
 				}
 			}
