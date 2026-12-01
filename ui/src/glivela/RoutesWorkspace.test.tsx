@@ -983,7 +983,7 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(container.querySelectorAll('.gl-routes tbody tr:not(.gl-route-group)')).toHaveLength(1);
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="清除搜索"]')!.click());
     expect(searchInput.value).toBe("");
-    expect(container.querySelectorAll('.gl-routes tbody tr:not(.gl-route-group)')).toHaveLength(3);
+    expect(container.querySelectorAll('.gl-routes tbody tr:not(.gl-route-group)')).toHaveLength(2);
 
     // Escape closes the route inspector and returns focus to the triggering row button
     await act(async () => {
@@ -1016,7 +1016,6 @@ describe("Unified Routes Workspace (#250)", () => {
       routes: [
         { ...base.routes[0], enabled: false },
         base.routes[1],
-        base.routes[2],
         {
           id: "rt-prepared",
           accountId: "acct-1",
