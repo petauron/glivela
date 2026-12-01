@@ -62,7 +62,7 @@ func pathMTUAllowed(d Desired, address string) bool {
 		return false
 	}
 	for _, peer := range d.Entry.Peers {
-		if peer.DialTransport().Endpoint(peer.Address) == address {
+		if peer.Transport.Endpoint(peer.Address) == address {
 			return true
 		}
 	}

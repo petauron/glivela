@@ -63,11 +63,6 @@ func (d *NativeEntryDriver) Validate(ctx context.Context, desired Desired, confi
 			}
 		}
 	}
-	for _, link := range desired.Entry.ClientLinks {
-		if err := verifyPrivateClientInterface(link.SourceInterface, link.Source); err != nil {
-			return err
-		}
-	}
 	if err := d.verifyLoadedService(ctx); err != nil {
 		return err
 	}
@@ -103,12 +98,6 @@ func verifyStartupSelfIdentity(ctx context.Context, expected landing.PeerIdentit
 func (d *NativeEntryDriver) policy(desired Desired) (landing.EntryFirewall, error) {
 	policy := landing.EntryFirewall{PublicSSH: desired.Entry.PublicSSH.Clone(), UID: d.WorkerUID, Revision: desired.Revision}
 	policy.RootOnlyRoutingAPI = desired.Entry.HasActiveLandingGroupBalancer()
-	for _, link := range desired.Entry.ClientLinks {
-		if err := verifyPrivateClientInterface(link.SourceInterface, link.Source); err != nil {
-			return landing.EntryFirewall{}, err
-		}
-		policy.PrivateClients = append(policy.PrivateClients, link)
-	}
 	for _, endpoint := range desired.Entry.RealityEndpoints {
 		if endpoint.Target == glivela.ManagedLocalTLSTarget {
 			policy.LocalTLSOrigin = true
@@ -117,7 +106,7 @@ func (d *NativeEntryDriver) policy(desired Desired) (landing.EntryFirewall, erro
 	for _, peer := range desired.EntryNetwork.Peers {
 		for _, route := range desired.Entry.Peers {
 			if route.PeerKey() == peer.PeerKey() {
-				dial := route.DialTransport()
+				dial := route.Transport
 				address := dial.Endpoint(route.Address)
 				if link := dial.PrivateLink; link != nil {
 					if err := verifyPrivateClientInterface(link.SourceInterface, link.Source); err != nil {
@@ -200,7 +189,7 @@ func (d *NativeEntryDriver) gates(desired Desired) ([]*landing.TrafficGate, erro
 		transport := glivela.PrivateTransport{}
 		for _, route := range desired.Entry.Peers {
 			if route.PeerKey() == peer.PeerKey() {
-				transport = route.DialTransport()
+				transport = route.Transport
 			}
 		}
 		gate, err := landing.NewHostGate(peer.Identity, d.WorkerGID, desired.Revision, transport)

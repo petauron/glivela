@@ -386,20 +386,6 @@ function buildSyntheticInventory(overrides?: Partial<Inventory>): Inventory {
         hideNative: false,
         state: "verified",
       },
-      // Legacy fixed-relay corridor
-      {
-        id: "rt-fixed-1",
-        accountId: "acct-1",
-        entryId: "entry-existing",
-        relayId: "relay-fixed",
-        egressId: "exit-1",
-        pendingRelayPoolId: "pool-syn-relay",
-        pendingLegacyCutover: true,
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
     ],
   };
   return { ...base, ...overrides };
@@ -410,7 +396,7 @@ function namesOf(inv: Inventory): Map<string, string> {
 }
 
 describe("corridor-quick-add-model", () => {
-  it("enables quick-add for live direct and multi-exit pool corridors, while keeping fixed-relay and unusable pools on full canvas", () => {
+  it("enables quick-add for live direct and multi-exit pool corridors, while keeping unusable pools on full canvas", () => {
     const now = Date.parse("2026-11-30T00:00:00Z");
     const inv = buildSyntheticInventory();
     const names = namesOf(inv);
@@ -424,7 +410,6 @@ describe("corridor-quick-add-model", () => {
 
     const poolCorridor = layout.corridors.find((c) => c.id === "corridor-pool-pool-syn-relay")!;
     const directCorridor = layout.corridors.find((c) => c.id === "corridor-direct-exit-direct")!;
-    const fixedCorridor = layout.corridors.find((c) => c.id === "corridor-relay-relay-fixed")!;
 
     const poolPreset = buildCorridorAddEntryPreset(poolCorridor, inv, names);
     expect(poolPreset.corridorKind).toBe("pool");
@@ -439,9 +424,6 @@ describe("corridor-quick-add-model", () => {
     expect(directPreset.corridorAccountId).toBe("acct-1");
     expect(canUseCorridorQuickAdd(directPreset, inv)).toBe(true);
 
-    const fixedPreset = buildCorridorAddEntryPreset(fixedCorridor, inv, names);
-    expect(fixedPreset.corridorKind).toBe("fixed-relay");
-    expect(canUseCorridorQuickAdd(fixedPreset, inv)).toBe(false);
 
     // Multi-account inventory preselects the corridor's common account automatically
     const multiAccountInv: Inventory = {
@@ -874,7 +856,7 @@ describe("CorridorQuickAdd UI and GlivelaControl topology routing", () => {
     expect(deliveries[0].routes).toHaveLength(2);
   });
 
-  it("routes pool/direct corridor add-entry to compact quick-add sheet and keeps fixed-relay and top-bar new route on full canvas", async () => {
+  it("routes pool/direct corridor add-entry to compact quick-add sheet and keeps top-bar new route on full canvas", async () => {
     const server = buildSyntheticInventory();
     const writes: Array<{ op: string; body: Record<string, unknown> }> = [];
 
@@ -958,16 +940,7 @@ describe("CorridorQuickAdd UI and GlivelaControl topology routing", () => {
     expect(document.body.querySelector(".gl-rc-preset-banner")?.textContent).toContain("Exit Direct");
     await act(async () => findButtonByText(document.body, "取消").click());
 
-    // 3. Clicking "+ 添加入口" on fixed-relay corridor stays on full canvas directly
-    const fixedAddBtn = container.querySelector<SVGGElement>(
-      '[data-corridor-action="add-entry"][data-corridor-id="corridor-relay-relay-fixed"]',
-    )!;
-    await act(async () => fixedAddBtn.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    expect(document.body.querySelector(".gl-route-canvas-sheet")).not.toBeNull();
-    expect(document.body.querySelector('[data-preset-kind="fixed-relay"]')).not.toBeNull();
-    await act(async () => findButtonByText(document.body, "取消").click());
-
-    // 4. Top-bar "新增线路" stays on blank full canvas
+    // 3. Top-bar "新增线路" stays on blank full canvas
     await act(async () => findButtonByText(container, "新增线路").click());
     expect(document.body.querySelector(".gl-route-canvas-sheet")).not.toBeNull();
     expect(document.body.querySelector('[data-canvas-empty="true"]')).not.toBeNull();

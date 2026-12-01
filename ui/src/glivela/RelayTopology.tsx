@@ -41,7 +41,6 @@ import {
   isRelayPoolCandidateRuntime,
   routeReadinessState,
   truncateSvgText,
-  type CorridorBlock,
   type CorridorEntryCard,
   type CorridorExitCard,
   type CorridorHubCard,
@@ -53,7 +52,7 @@ import {
   type TopologyTwoHopEdge,
 } from "./relay-pool-model";
 
-type CorridorFilter = "all" | "relay" | "pooled" | "direct";
+type CorridorFilter = "all" | "pooled" | "direct";
 
 const EMPTY_ROUTE_TRAFFIC: ReadonlyMap<string, RouteLiveTraffic> = new Map();
 
@@ -65,7 +64,6 @@ type CandidateDragState = {
   pointerId: number;
   nodeId: string;
   nodeName: string;
-  sourceKind: "landing" | "legacy-relay";
   originX: number;
   originY: number;
   startClientX: number;
@@ -77,9 +75,7 @@ type CandidateDragState = {
   hoverDuplicate: boolean;
 };
 
-function normalizeLegacyRelayId(id: string): string {
-  return id.startsWith("legacy-relay:") ? id.slice("legacy-relay:".length) : id;
-}
+
 
 function isClientPointInsideCanvas(
   canvas: HTMLDivElement | null,
@@ -487,7 +483,7 @@ export function RelayTopology({
 
   const { summary, corridors, idleHosts, topologyModel } = layout;
   const overviewCorridors = corridors.filter((corridor) => filter === "all" ||
-    corridor.kind === (filter === "pooled" ? "pool" : filter === "relay" ? "fixed-relay" : "direct"));
+    corridor.kind === (filter === "pooled" ? "pool" : "direct"));
   const liveRoutesById = useMemo(() => new Map(liveInventory.routes.map((route) => [route.id, route])), [liveInventory.routes]);
   const focusedGroup = selection?.kind === "landing" ? inventory.landingGroups?.find((group) => group.id === selection.id) : undefined;
   const hostIndex = useMemo(() => {
@@ -879,7 +875,6 @@ export function RelayTopology({
     candidate: {
       nodeId: string;
       nodeName: string;
-      sourceKind: "landing" | "legacy-relay";
       originX: number;
       originY: number;
     },
@@ -903,7 +898,6 @@ export function RelayTopology({
       pointerId: event.pointerId,
       nodeId: candidate.nodeId,
       nodeName: candidate.nodeName,
-      sourceKind: candidate.sourceKind,
       originX: candidate.originX,
       originY: candidate.originY,
       startClientX: event.clientX,
@@ -963,16 +957,6 @@ export function RelayTopology({
               (partnerEntry ? p.entryIds.includes(partnerEntry) : false)
             );
           }
-          case "legacy-relay": {
-            const rawRelayId = normalizeLegacyRelayId(visualFocus.id);
-            const relayHostId = hostIndex.hostIdOf(rawRelayId);
-            return (
-              p.hubId === rawRelayId ||
-              (p.kind === "direct" &&
-                !p.hubId &&
-                p.landingIds.some((lid) => hostIndex.hostIdOf(lid) === relayHostId))
-            );
-          }
           case "pool":
             return p.hubId === visualFocus.id;
           case "member":
@@ -988,29 +972,15 @@ export function RelayTopology({
             const te = topologyModel.twoHopEdges.find((item) => item.id === visualFocus.id);
             return Boolean(te && p.routeIds.includes(te.route.id));
           }
-          case "legacy-route": {
-            const le = topologyModel.legacyEdges.find((item) => item.id === visualFocus.id);
-            return Boolean(le && p.routeIds.includes(le.route.id));
-          }
-          case "legacy-branch": {
-            const rawRelayId = normalizeLegacyRelayId(visualFocus.relayId);
-            return (
-              p.hubId === rawRelayId &&
-              (visualFocus.side === "entry"
-                ? p.entryIds.includes(visualFocus.endpointId)
-                : p.landingIds.includes(visualFocus.endpointId))
-            );
-          }
           default:
             return true;
         }
       }
-      if (filter === "relay") return p.kind === "relay";
       if (filter === "pooled") return p.kind === "pooled";
       if (filter === "direct") return p.kind === "direct";
       return true;
     },
-    [dualEntryByLanding, dualLandingByEntry, filter, hostIndex, selectedChain, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges, visualFocus],
+    [dualEntryByLanding, dualLandingByEntry, filter, selectedChain, topologyModel.allFullPaths, topologyModel.twoHopEdges, visualFocus],
   );
 
   const matchedCorridorSet = useMemo(() => {
@@ -1045,11 +1015,6 @@ export function RelayTopology({
       if (partner) entryMatch.add(partner);
     } else if (visualFocus?.kind === "pool") {
       hubMatch.add(visualFocus.id);
-    } else if (visualFocus?.kind === "legacy-relay") {
-      const rawRelayId = normalizeLegacyRelayId(visualFocus.id);
-      hubMatch.add(rawRelayId);
-      const partner = dualEntryByLanding.get(rawRelayId);
-      if (partner) entryMatch.add(partner);
     } else if (visualFocus?.kind === "member") {
       hubMatch.add(visualFocus.poolId);
     }
@@ -1059,7 +1024,6 @@ export function RelayTopology({
   const selectedHostId = useMemo(() => {
     if (!selection || selectedChain) return null;
     if (selection.kind === "entry" || selection.kind === "landing") return hostIndex.hostIdOf(selection.id);
-    if (selection.kind === "legacy-relay") return hostIndex.hostIdOf(normalizeLegacyRelayId(selection.id));
     if (selection.kind === "member") return hostIndex.hostIdOf(selection.nodeId);
     return null;
   }, [hostIndex, selectedChain, selection]);
@@ -1098,8 +1062,6 @@ export function RelayTopology({
       const partnerLanding = group?.landingRuntime;
       const directOut = topologyModel.twoHopEdges.filter((e) => e.entryId === selection.id);
       const directIn = partnerLanding ? topologyModel.twoHopEdges.filter((e) => e.landingId === partnerLanding.id) : [];
-      const relayOut = topologyModel.legacyEdges.filter((e) => e.entryId === selection.id);
-      const relayIn = partnerLanding ? topologyModel.legacyEdges.filter((e) => e.landingId === partnerLanding.id) : [];
       const pooledOut = topologyModel.allFullPaths.filter((p) => p.entryId === selection.id);
       const pooledIn = partnerLanding ? topologyModel.allFullPaths.filter((p) => p.egressId === partnerLanding.id) : [];
       const pooledOutRoutes = inventory.routes.filter((r) => r.entryId === selection.id && !!r.relayPoolId);
@@ -1107,21 +1069,19 @@ export function RelayTopology({
         ? inventory.routes.filter((r) => r.egressId === partnerLanding.id && !!r.relayPoolId)
         : [];
       const directRoutes = dedupeById([...directOut, ...directIn]);
-      const relayRoutes = dedupeById([...relayOut, ...relayIn]);
       const pooledPaths = dedupeById([...pooledOut, ...pooledIn]);
       const pooledRouteIds = new Set([
         ...pooledOutRoutes.map((r) => r.id),
         ...pooledInRoutes.map((r) => r.id),
         ...pooledPaths.map((p) => p.route.id),
       ]);
-      if (!rt && !partnerLanding && directRoutes.length === 0 && relayRoutes.length === 0 && pooledRouteIds.size === 0) {
+      if (!rt && !partnerLanding && directRoutes.length === 0 && pooledRouteIds.size === 0) {
         return null;
       }
       const name = nodeTitle(selection.id);
       const status = hostStatusBadge(group?.runtimes ?? (rt ? [rt] : []));
       const uniqueRouteCount = new Set([
         ...directRoutes.map((e) => e.route.id),
-        ...relayRoutes.map((e) => e.route.id),
         ...pooledRouteIds,
       ]).size;
       return {
@@ -1131,9 +1091,8 @@ export function RelayTopology({
         summary:
           uniqueRouteCount === 0
             ? `${name} 当前未配置转发线路。`
-            : `${name} 当前关联 ${uniqueRouteCount} 条转发线路（双跳代理 ${directRoutes.length} · 三跳代理 ${pooledRouteIds.size} · 固定中转 ${relayRoutes.length}）。`,
+            : `${name} 当前关联 ${uniqueRouteCount} 条转发线路（双跳代理 ${directRoutes.length} · 三跳代理 ${pooledRouteIds.size}）。`,
         directRoutes,
-        relayRoutes,
         pooledPaths,
         entryRuntime: rt,
         landingRuntime: partnerLanding,
@@ -1148,64 +1107,31 @@ export function RelayTopology({
       const matchesChain = (routeId: string) => !selectedChain || selectedChain.routeIds.has(routeId);
       const directIn = topologyModel.twoHopEdges.filter((e) => e.landingId === selection.id && matchesChain(e.route.id));
       const directOut = partnerEntry ? topologyModel.twoHopEdges.filter((e) => e.entryId === partnerEntry.id) : [];
-      const relayIn = topologyModel.legacyEdges.filter((e) => e.landingId === selection.id && matchesChain(e.route.id));
-      const relayOut = partnerEntry ? topologyModel.legacyEdges.filter((e) => e.entryId === partnerEntry.id) : [];
-      const relayThrough = selectedChain ? [] : topologyModel.legacyEdges.filter((e) => hostIndex.hostIdOf(e.relayNodeId) === hostId);
       const pooledIn = topologyModel.allFullPaths.filter((p) => p.egressId === selection.id && matchesChain(p.route.id));
       const pooledOut = partnerEntry ? topologyModel.allFullPaths.filter((p) => p.entryId === partnerEntry.id) : [];
       const directRoutes = dedupeById([...directIn, ...directOut]);
-      const relayRoutes = dedupeById([...relayIn, ...relayOut]);
       const pooledPaths = dedupeById([...pooledIn, ...pooledOut]);
-      if (!rt && !partnerEntry && directRoutes.length === 0 && relayRoutes.length === 0 && relayThrough.length === 0 && pooledPaths.length === 0) {
+      if (!rt && !partnerEntry && directRoutes.length === 0 && pooledPaths.length === 0) {
         return null;
       }
       const name = nodeTitle(selection.id);
       const status = hostStatusBadge(group?.runtimes ?? (rt ? [rt] : []));
       const outRouteCount = new Set([
         ...directOut.map((e) => e.route.id),
-        ...relayOut.map((e) => e.route.id),
         ...pooledOut.map((p) => p.route.id),
       ]).size;
-      const totalIn = directIn.length + relayIn.length + new Set(pooledIn.map((p) => p.route.id)).size;
+      const totalIn = directIn.length + new Set(pooledIn.map((p) => p.route.id)).size;
       return {
         heading: focusedGroup ? `落地组 · ${name}` : `固定出口：${name}`,
         badge: status.label,
         badgeTone: status.tone as "good" | "warning" | "bad" | "muted",
         summary:
-          totalIn === 0 && relayThrough.length === 0 && outRouteCount === 0
+          totalIn === 0 && outRouteCount === 0
             ? `${name} 当前未参与转发路径，运行状态：${formatRevisionReceipt(rt?.revision, rt?.appliedRevision, Boolean(rt?.runtimeReady))}。`
-            : `${name} 作为最终出口接收 ${directIn.length} 条双跳代理、${new Set(pooledIn.map((p) => p.route.id)).size} 条三跳代理和 ${relayIn.length} 条固定中转线路。${relayThrough.length > 0 ? `该主机同时承担固定中转（转发 ${relayThrough.length} 条至其他出口，点选中间中转枢纽可查看完整中转路径）。` : ""}${outRouteCount > 0 ? `同时作为入口发起 ${outRouteCount} 条转发线路。` : ""}`,
+            : `${name} 作为最终出口接收 ${directIn.length} 条双跳代理、${new Set(pooledIn.map((p) => p.route.id)).size} 条三跳代理。${outRouteCount > 0 ? `同时作为入口发起 ${outRouteCount} 条转发线路。` : ""}`,
         directRoutes,
-        relayRoutes,
         pooledPaths,
         entryRuntime: partnerEntry,
-        landingRuntime: rt,
-        poolView: undefined as RelayPoolView | undefined,
-      };
-    }
-    if (selection.kind === "legacy-relay") {
-      const rawRelayId = normalizeLegacyRelayId(selection.id);
-      const hostId = hostIndex.hostIdOf(rawRelayId);
-      const group = hostIndex.groupById.get(hostId);
-      const rt = hostIndex.runtimesById.get(rawRelayId) ?? group?.landingRuntime;
-      const relayThrough = topologyModel.legacyEdges.filter((e) => e.relayNodeId === rawRelayId);
-      const directSelf = topologyModel.twoHopEdges.filter((e) => hostIndex.hostIdOf(e.landingId) === hostId);
-      if (!rt && relayThrough.length === 0 && directSelf.length === 0) return null;
-      const name = nodeTitle(rawRelayId);
-      const status = hostStatusBadge(group?.runtimes ?? (rt ? [rt] : []));
-      const destCount = new Set(relayThrough.map((e) => e.landingId)).size;
-      return {
-        heading: `固定中转枢纽：${name}`,
-        badge: status.label,
-        badgeTone: status.tone as "good" | "warning" | "bad" | "muted",
-        summary:
-          directSelf.length > 0
-            ? `${name} 当前是 ${directSelf.length} 条双跳代理的出口，也是 ${relayThrough.length} 条线路的固定中转节点（通往 ${destCount} 个固定出口）。`
-            : `${name} 当前作为固定单中转，转发 ${relayThrough.length} 条线路至 ${destCount} 个固定出口。`,
-        directRoutes: directSelf,
-        relayRoutes: relayThrough,
-        pooledPaths: [] as FullPathStatus[],
-        entryRuntime: group?.entryRuntime,
         landingRuntime: rt,
         poolView: undefined as RelayPoolView | undefined,
       };
@@ -1249,7 +1175,6 @@ export function RelayTopology({
                     : ""
               }`,
         directRoutes: [] as TopologyTwoHopEdge[],
-        relayRoutes: [] as typeof topologyModel.legacyEdges,
         pooledPaths: poolPaths,
         entryRuntime: undefined as Runtime | undefined,
         landingRuntime: undefined as Runtime | undefined,
@@ -1275,7 +1200,6 @@ export function RelayTopology({
           | "muted",
         summary: `期望配置：${member.drained ? "成员已排空" : "参与选路"} · 节点回执：${member.runtimeReady ? "已就绪" : "未就绪"} · 涉及 ${memberPaths.length} 条完整三跳路径。实时上下行按整池线路测量，不代表单个中转成员的独立流量。`,
         directRoutes: [] as TopologyTwoHopEdge[],
-        relayRoutes: [] as typeof topologyModel.legacyEdges,
         pooledPaths: memberPaths,
         entryRuntime: undefined as Runtime | undefined,
         landingRuntime: inventory.runtimes.find((r) => r.id === selection.nodeId),
@@ -1283,7 +1207,7 @@ export function RelayTopology({
       };
     }
     return null;
-  }, [allInventoryPools, focusedGroup, hostIndex, inventory.availability, inventory.routes, inventory.runtimes, missingSelectedChain, nodeTitle, now, privacy, selectedChain, selection, topologyModel.allFullPaths, topologyModel.legacyEdges, topologyModel.twoHopEdges]);
+  }, [allInventoryPools, focusedGroup, hostIndex, inventory.availability, inventory.routes, inventory.runtimes, missingSelectedChain, nodeTitle, now, privacy, selectedChain, selection, topologyModel.allFullPaths, topologyModel.twoHopEdges]);
 
   // Execute Overview -> Topology focus transfer, falling back to topology <h2> if target is missing
   useEffect(() => {
@@ -1305,18 +1229,12 @@ export function RelayTopology({
     if (hovered?.kind === "landing") {
       return `落地 ${nodeTitle(hovered.id)}，点击查看详情。`;
     }
-    if (hovered?.kind === "legacy-relay") {
-      return `固定中转枢纽 ${nodeTitle(normalizeLegacyRelayId(hovered.id))}：点击可查看同机落地和经此中转的路径。`;
-    }
     if (hovered?.kind === "pool") {
       const pool = allInventoryPools.find((p) => p.id === hovered.id);
       return `动态中转池「${privacy.poolName(hovered.id, pool?.name ?? hovered.id)}」：点击可查看成员状态与各条完整路径。`;
     }
     if (hovered?.kind === "member") {
       return `池成员 ${nodeTitle(hovered.nodeId)}：点击可查看路径状态（实时上下行按整池线路测量，不代表单成员独立流量）。`;
-    }
-    if (filter === "relay") {
-      return `当前高亮 ${summary.fixedRelayRouteCount} 条固定中转线路。`;
     }
     if (filter === "pooled") {
       return `当前高亮 ${summary.pooledRouteCount} 条使用中转池的三跳代理（共 ${summary.activePoolCount} 个在用中转池）。`;
@@ -1329,7 +1247,6 @@ export function RelayTopology({
     }
     const parts: string[] = [`共 ${summary.totalRouteCount} 条转发线路`];
     if (summary.directRouteCount > 0) parts.push(`${summary.directRouteCount} 条双跳代理`);
-    if (summary.fixedRelayRouteCount > 0) parts.push(`${summary.fixedRelayRouteCount} 条固定中转`);
     if (summary.pooledRouteCount > 0) parts.push(`${summary.pooledRouteCount} 条三跳代理`);
     return `点击或悬停任意节点即可高亮其完整走向（从哪进 → 经过哪里 → 到哪出）。当前${parts.join("，")}。`;
   }, [allInventoryPools, filter, focusContent, hovered, nodeTitle, privacy, summary]);
@@ -1558,18 +1475,6 @@ export function RelayTopology({
             >
               全部线路（{summary.totalRouteCount}）
             </button>
-            {summary.fixedRelayRouteCount > 0 ? (
-              <button
-                type="button"
-                aria-pressed={filter === "relay"}
-                onClick={() => {
-                  setFilter("relay");
-                  setSelection(null);
-                }}
-              >
-                固定中转（{summary.fixedRelayRouteCount}）
-              </button>
-            ) : null}
             {summary.pooledRouteCount > 0 ? (
               <button
                 type="button"
@@ -1597,12 +1502,6 @@ export function RelayTopology({
           </div>
 
           <div className="gl-corridor-legend" aria-label="图例">
-            {summary.fixedRelayRouteCount > 0 ? (
-              <span className="gl-corridor-legend-item">
-                <span className="gl-corridor-swatch-line" data-tone="relay" />
-                固定中转
-              </span>
-            ) : null}
             {summary.pooledRouteCount > 0 ? (
               <span className="gl-corridor-legend-item">
                 <span className="gl-corridor-swatch-line" data-tone="pooled" />
@@ -1688,7 +1587,6 @@ export function RelayTopology({
                 {(
                   [
                     ["direct", "var(--gl-topo-direct, #0284c7)"],
-                    ["relay", "var(--gl-topo-relay, #0d9488)"],
                     ["pooled", "var(--gl-topo-pooled, #6366f1)"],
                     ["warning", "var(--gl-warning, #d97706)"],
                     ["blocked", "var(--destructive, #dc2626)"],
@@ -1733,7 +1631,7 @@ export function RelayTopology({
                       ]
                     : []),
                   ...c.exits.map((ex) => {
-                    const compactExitRef = Boolean(ex.isHostRef && !ex.sameHostDirectOut);
+                    const compactExitRef = Boolean(ex.isHostRef);
                     const refH = 48 + (ex.landingMembers?.length ?? 0) * CORRIDOR_LANDING_MEMBER_ROW_HEIGHT;
                     const refY = Math.round(ex.y + (ex.height - refH) / 2);
                     return (
@@ -1798,28 +1696,9 @@ export function RelayTopology({
                     y={corridor.y + 25}
                     className="gl-corridor-band-sub"
                   >
-                    {truncateSvgText(corridor.subtitle, corridor.headerBadge ? 540 : 880, 12)}
+                    {truncateSvgText(corridor.subtitle, 880, 12)}
                   </text>
 
-                  {/* Optional right-aligned corridor status badge (e.g. pending legacy cutover observability) */}
-                  {corridor.headerBadge ? (() => {
-                    const hb = corridor.headerBadge;
-                    const hbW = Math.min(360, Math.max(96, Math.ceil(estimateSvgTextWidth(hb.text, 10.5) + 22)));
-                    const hbX = corridor.x + corridor.width - hbW - 16;
-                    const hbY = corridor.y + 10;
-                    return (
-                      <g
-                        className="gl-corridor-inline-badge gl-corridor-header-badge"
-                        data-tone={hb.tone}
-                        pointerEvents="none"
-                      >
-                        <rect x={hbX} y={hbY} width={hbW} height={22} rx={11} />
-                        <text x={hbX + hbW / 2} y={hbY + 14.5} textAnchor="middle">
-                          {truncateSvgText(hb.text, hbW - 14, 10.5)}
-                        </text>
-                      </g>
-                    );
-                  })() : null}
 
                   {/* Corridor-local entry group frame + contextual "＋ 添加入口" trigger */}
                   {corridor.entryGroup ? (() => {
@@ -2192,28 +2071,22 @@ export function RelayTopology({
                     );
                   })}
 
-                  {/* Center Hub Card (Active Bound Pool or Fixed Relay) */}
+                  {/* Relay pool */}
                   {corridor.hub ? (() => {
                     const hub: CorridorHubCard = corridor.hub;
-                    const isPool = hub.kind === "pool";
-                    const selected = isPool
-                      ? selection?.kind === "pool" && selection.id === hub.id
-                      : selection?.kind === "legacy-relay" && normalizeLegacyRelayId(selection.id) === hub.id;
                     const matchesChain = !selectedChain || selectedChain.corridorId === corridor.id;
+                    const selected = selection?.kind === "pool" && selection.id === hub.id;
                     const matched = !isFilteringOrFocused || matchesChain && matchedCorridorSet.hubMatch.has(hub.id);
                     const clipId = `${svgId}-clip-hub-${hub.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
-                    const selPayload: Exclude<TopologySelection, null> = isPool
-                      ? { kind: "pool", id: hub.id }
-                      : { kind: "legacy-relay", id: `legacy-relay:${hub.id}` };
                     const badgeW = Math.min(200, Math.max(120, Math.ceil(estimateSvgTextWidth(hub.badgeText, 11) + 22)));
                     const statusW = Math.min(130, Math.max(76, Math.ceil(estimateSvgTextWidth(hub.statusText, 11) + 18)));
+                    const selPayload = { kind: "pool", id: hub.id } as const;
                     const alreadyContainsDragged =
-                      isPool &&
                       !!activeDrag &&
-                      Boolean(hub.pool?.members.some((m) => m.nodeId === activeDrag.nodeId));
-                    const dropEligible = isPool && !!activeDrag && !alreadyContainsDragged;
+                      Boolean(hub.pool.members.some((m) => m.nodeId === activeDrag.nodeId));
+                    const dropEligible = !!activeDrag && !alreadyContainsDragged;
                     const dropActive = dropEligible && activeDrag.hoverPoolId === hub.id;
-                    const dropDuplicate = isPool && !!activeDrag && alreadyContainsDragged;
+                    const dropDuplicate = !!activeDrag && alreadyContainsDragged;
                     const dropHintText = dropActive
                       ? "松手加入此池"
                       : dropEligible
@@ -2226,12 +2099,7 @@ export function RelayTopology({
                     const dropHintWidth = dropHintText
                       ? Math.max(76, Math.ceil(estimateSvgTextWidth(dropHintText, 10) + 16))
                       : 0;
-                    const hubRuntime = !isPool ? inventory.runtimes.find((r) => r.id === hub.id) : undefined;
-                    const hubDraggable = !isPool && canDragToPool && isRelayPoolCandidateRuntime(hubRuntime);
-                    const isDraggingHub = !isPool && activeDrag?.sourceKind === "legacy-relay" && activeDrag.nodeId === hub.id;
-                    const hubHandleX = hub.x + hub.width - 30;
-                    const hubHandleY = hub.y + 14;
-                    const hubDisplayName = isPool ? hub.name : nodeTitle(hub.hostId ?? hub.id, hub.name);
+                    const hubDisplayName = hub.name;
                     const hubInnerBody = (
                       <>
                         <title>{hubDisplayName}</title>
@@ -2241,10 +2109,9 @@ export function RelayTopology({
                           width={hub.width}
                           height={hub.height}
                           rx={13}
-                          className={`gl-corridor-hub-box${isPool ? " gl-topo-pool-box" : ""}`}
-                          data-kind={hub.kind}
+                          className="gl-corridor-hub-box gl-topo-pool-box"
                           data-blocked={hub.blocked ? "true" : undefined}
-                          strokeDasharray={isPool || hub.blocked ? "6 4" : undefined}
+                          strokeDasharray="6 4"
                         />
                         <rect
                           x={hub.x + 1}
@@ -2253,7 +2120,6 @@ export function RelayTopology({
                           height={5}
                           rx={2.5}
                           className="gl-corridor-hub-accent"
-                          data-kind={hub.kind}
                           data-blocked={hub.blocked ? "true" : undefined}
                         />
                         <rect
@@ -2263,7 +2129,6 @@ export function RelayTopology({
                           height={22}
                           rx={11}
                           className="gl-corridor-hub-badge"
-                          data-kind={hub.kind}
                           data-blocked={hub.blocked ? "true" : undefined}
                         />
                         <text x={hub.x + 14 + badgeW / 2} y={hub.y + 30} textAnchor="middle" className="gl-corridor-hub-badge-text">
@@ -2300,96 +2165,13 @@ export function RelayTopology({
                         </text>
 
                         {/* Fixed-relay summary chip + optional pending cutover observability note */}
-                        {!isPool ? (
-                          <>
-                            <rect x={hub.x + 14} y={hub.y + 94} width={hub.width - 28} height={32} rx={8} className="gl-corridor-subchip" data-tone="relay" />
-                            <text x={hub.x + 26} y={hub.y + 114} className="gl-corridor-subchip-title" data-tone="relay">
-                              固定单中转转发 · {hub.transitCount} 条线路
-                            </text>
-                            {hub.pendingCutoverNote ? (
-                              <g className="gl-corridor-hub-cutover-note">
-                                <rect
-                                  x={hub.x + 14}
-                                  y={hub.y + 134}
-                                  width={hub.width - 28}
-                                  height={46}
-                                  rx={8}
-                                  className="gl-corridor-hub-cutover-box"
-                                />
-                                <text x={hub.x + 24} y={hub.y + 152} className="gl-corridor-hub-cutover-title">
-                                  {truncateSvgText(hub.pendingCutoverNote.title, hub.width - 48, 11)}
-                                </text>
-                                <text x={hub.x + 24} y={hub.y + 169} className="gl-corridor-node-sub">
-                                  {truncateSvgText(hub.pendingCutoverNote.detail, hub.width - 48, 10.5)}
-                                </text>
-                              </g>
-                            ) : null}
-                          </>
-                        ) : null}
-
-                        {isPool && hub.members.length === 0 ? (
+                        {hub.members.length === 0 ? (
                           <text x={hub.x + 14} y={hub.y + 114} className="gl-corridor-blocked-note">
                             池内暂无成员（按 Fail-Closed 阻断，不回退直连）
                           </text>
                         ) : null}
                       </>
                     );
-                    if (!isPool) {
-                      return (
-                        <g
-                          className="gl-corridor-node gl-topo-card"
-                          data-node-kind="legacy-relay"
-                          data-node-id={hub.id}
-                          data-host-id={hub.hostId}
-                          data-selected={selected || undefined}
-                          data-dragging={isDraggingHub || undefined}
-                          data-dimmed={(!matched && !activeDrag) || undefined}
-                          role="button"
-                          tabIndex={0}
-                          aria-pressed={selected}
-                          aria-label={`固定中转 ${hub.name} · ${hub.statusText}`}
-                          onMouseEnter={() => setHovered(selPayload)}
-                          onMouseLeave={() => setHovered((prev) => (JSON.stringify(prev) === JSON.stringify(selPayload) ? null : prev))}
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            togglePointerSelection(selPayload);
-                          }}
-                          onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection(selPayload))}
-                        >
-                          {hubInnerBody}
-                          {hubDraggable ? (
-                            <g
-                              className="gl-topo-drag-handle"
-                              data-drag-handle="legacy-relay"
-                              data-node-id={hub.id}
-                              aria-hidden="true"
-                              onClick={(ev) => ev.stopPropagation()}
-                              onPointerDown={(ev) =>
-                                startCandidateDrag(ev, {
-                                  nodeId: hub.id,
-                                  nodeName: hub.name,
-                                  sourceKind: "legacy-relay",
-                                  originX: hubHandleX + 11,
-                                  originY: hubHandleY + 11,
-                                })
-                              }
-                              onLostPointerCapture={() => {
-                                if (dragRef.current) cancelDrag();
-                              }}
-                            >
-                              <title>{`拖动「${hub.name}」加入现有中转池`}</title>
-                              <rect x={hubHandleX} y={hubHandleY} width={22} height={22} rx={5} className="gl-topo-drag-handle-box" />
-                              <circle cx={hubHandleX + 8} cy={hubHandleY + 7} r={1.25} className="gl-topo-drag-handle-dot" />
-                              <circle cx={hubHandleX + 14} cy={hubHandleY + 7} r={1.25} className="gl-topo-drag-handle-dot" />
-                              <circle cx={hubHandleX + 8} cy={hubHandleY + 11} r={1.25} className="gl-topo-drag-handle-dot" />
-                              <circle cx={hubHandleX + 14} cy={hubHandleY + 11} r={1.25} className="gl-topo-drag-handle-dot" />
-                              <circle cx={hubHandleX + 8} cy={hubHandleY + 15} r={1.25} className="gl-topo-drag-handle-dot" />
-                              <circle cx={hubHandleX + 14} cy={hubHandleY + 15} r={1.25} className="gl-topo-drag-handle-dot" />
-                            </g>
-                          ) : null}
-                        </g>
-                      );
-                    }
                     return (
                       <g
                         className="gl-corridor-node gl-topo-pool-group"
@@ -2497,7 +2279,7 @@ export function RelayTopology({
                     const landingSelection: Exclude<TopologySelection, null> =
                       directSelected && selection?.kind === "landing" ? selection : { kind: "landing", id: ex.landingId };
                     const sameHostSelected = Boolean(
-                      matchesChain && !ex.sameHostDirectOut && selectedHostId && ex.hostId === selectedHostId,
+                      matchesChain && selectedHostId && ex.hostId === selectedHostId,
                     );
                     const selected = directSelected || sameHostSelected;
                     const matched = !isFilteringOrFocused || matchesChain && matchedCorridorSet.landingMatch.has(ex.landingId);
@@ -2510,12 +2292,12 @@ export function RelayTopology({
                       ? Math.min(144, Math.max(58, Math.ceil(estimateSvgTextWidth(ex.secondaryBadge, 10.5) + 18)))
                       : 0;
                     const isRef = Boolean(ex.isHostRef);
-                    const compactExitRef = Boolean(isRef && !ex.sameHostDirectOut);
+                    const compactExitRef = isRef;
                     const exitRt = inventory.runtimes.find((r) => r.id === ex.landingId);
                     const exitDraggable =
-                      !isRef && !ex.sameHostDirectOut && canDragToPool && isRelayPoolCandidateRuntime(exitRt);
+                      !isRef && canDragToPool && isRelayPoolCandidateRuntime(exitRt);
                     const isDraggingExit =
-                      exitDraggable && activeDrag?.sourceKind === "landing" && activeDrag.nodeId === ex.landingId;
+                      exitDraggable && activeDrag?.nodeId === ex.landingId;
                     const exitHandleX = ex.x + ex.width - 28;
                     const exitHandleY = ex.y + 8;
                     const exitDisplayName = nodeTitle(ex.hostId, ex.name);
@@ -2543,7 +2325,6 @@ export function RelayTopology({
                         data-node-id={ex.landingId}
                         data-host-id={ex.hostId}
                         data-host-ref={isRef ? "true" : undefined}
-                        data-same-host-direct={ex.sameHostDirectOut ? "true" : undefined}
                         data-tone={ex.tone}
                         data-blocked={ex.blocked ? "true" : undefined}
                         data-selected={selected || undefined}
@@ -2562,7 +2343,7 @@ export function RelayTopology({
                         }}
                         onKeyDown={(ev) => handleSvgActivate(ev, () => toggleSelection(landingSelection))}
                       >
-                        <title>{ex.sameHostDirectOut ? `${exitDisplayName}（${badgeText} · 同节点引用）` : isRef ? `${exitDisplayName}（同节点引用 · ${refSubText}）` : exitDisplayName}</title>
+                        <title>{isRef ? `${exitDisplayName}（同节点引用 · ${refSubText}）` : exitDisplayName}</title>
                         {memberRows?.length ? (
                           <desc id={membersDescriptionId}>{memberRows.map((member) => `${member.name} ${member.status}`).join("，")}</desc>
                         ) : null}
@@ -2625,7 +2406,6 @@ export function RelayTopology({
                               rx={11}
                               className={isRef ? "gl-corridor-ref-box" : "gl-corridor-exit-box"}
                               data-tone={ex.tone}
-                              data-same-host-direct={ex.sameHostDirectOut ? "true" : undefined}
                               strokeDasharray={ex.blocked ? "6 4" : isRef ? "4 3" : undefined}
                             />
                             <rect x={ex.x + 12} y={ex.y + 11} width={badgeW} height={20} rx={10} className="gl-corridor-exit-badge" data-tone={ex.tone} />
@@ -2703,7 +2483,6 @@ export function RelayTopology({
                                   startCandidateDrag(ev, {
                                     nodeId: ex.landingId,
                                     nodeName: ex.name,
-                                    sourceKind: "landing",
                                     originX: exitHandleX + 11,
                                     originY: exitHandleY + 11,
                                   })
@@ -3014,55 +2793,6 @@ export function RelayTopology({
             </div>
           ) : null}
 
-          {focusContent.relayRoutes.length > 0 ? (
-            <div className="gl-corridor-focus-list">
-              <h4>固定中转线路（{focusContent.relayRoutes.length} 条）</h4>
-              <ul>
-                {focusContent.relayRoutes.map((edge) => {
-                  const readiness = routeReadinessState(edge.route, edge.suspended);
-                  const tone =
-                    readiness === "verified" && edge.entryReady && edge.relayReady && edge.landingReady
-                      ? "good"
-                      : readiness === "disabled"
-                        ? "muted"
-                        : "warning";
-                  const label =
-                    readiness === "disabled"
-                      ? "线路已停用"
-                      : readiness === "temporarily-suspended"
-                        ? "临时暂停"
-                        : readiness === "policy-disabled"
-                          ? "策略停用"
-                          : !edge.entryReady || !edge.relayReady || !edge.landingReady
-                            ? "节点未就绪"
-                            : readiness === "unverified"
-                              ? "待核验"
-                              : "已核验启用（无独立 RTT 探测）";
-                  const rate = formatRouteTrafficBadge(resolvedRouteTraffic.get(edge.route.id));
-                  return (
-                    <li key={edge.id}>
-                      <span>
-                        <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={nodeRegion(edge.entryId)} /></strong> →{" "}
-                        <NodeLabel name={nodeName(edge.relayNodeId)} regionCode={nodeRegion(edge.relayNodeId)} /> →{" "}
-                        <strong><NodeLabel name={nodeName(edge.landingId)} regionCode={nodeRegion(edge.landingId)} /></strong>
-                        {inventory.accounts.length > 1 ? ` · ${accountName(edge.route.accountId)} · #${privacy.identifier(edge.route.id)}` : ""}
-                      </span>
-                      <span className="gl-corridor-focus-meta">
-                        {rate ? (
-                          <span className="gl-corridor-rate-tag" data-state={rate.state}>
-                            {rate.text}
-                          </span>
-                        ) : null}
-                        <span className="gl-status" data-tone={tone}>
-                          {label}
-                        </span>
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ) : null}
 
           {pooledFocusRouteRates.length > 0 ? (
             <div className="gl-corridor-focus-list">

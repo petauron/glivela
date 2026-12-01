@@ -25,7 +25,6 @@ type ServerTransportView struct {
 	AccountID string   `json:"accountId"`
 	EntryID   string   `json:"entryId"`
 	EgressID  string   `json:"egressId"`
-	RelayID   string   `json:"relayId,omitempty"`
 	Port      int      `json:"port"`
 	RouteIDs  []string `json:"routeIds"`
 }
@@ -62,11 +61,7 @@ func (s *Store) ChangeServerTransport(ctx context.Context, c ServerTransportChan
 		return bad
 	}
 	if c.Delete {
-		ids := []string{old.EntryID, old.EgressID}
-		if old.Peer.Relay != nil {
-			ids = append(ids, old.Peer.Relay.NodeID)
-		}
-		for _, id := range ids {
+		for _, id := range []string{old.EntryID, old.EgressID} {
 			fresh := false
 			for _, node := range s.nodes {
 				if node.ID == id && runtimeFresh(node, time.Now()) {
@@ -103,19 +98,8 @@ func (s *Store) ChangeServerTransport(ctx context.Context, c ServerTransportChan
 				target = n
 			}
 		}
-		if _, ok := serverTransportIdentity(s.nodes, next, c.Resource, entry, target, c.Resource.Peer); !ok || !runtimeFresh(entry, time.Now()) || !runtimeFresh(target, time.Now()) || !slices.Contains(target.Desired.Landing.ClientListeners, c.Resource.Listener) {
+		if _, ok := serverTransportIdentity(c.Resource, entry, target, c.Resource.Peer); !ok || !runtimeFresh(entry, time.Now()) || !runtimeFresh(target, time.Now()) || !slices.Contains(target.Desired.Landing.ClientListeners, c.Resource.Listener) {
 			return bad
-		}
-		if c.Resource.Peer.Relay != nil {
-			found := false
-			for _, n := range s.nodes {
-				if n.ID == c.Resource.Peer.Relay.NodeID && runtimeFresh(n, time.Now()) && n.Desired.Landing != nil && slices.Contains(n.Desired.Landing.ClientListeners, *c.Resource.RelayListener) {
-					found = true
-				}
-			}
-			if !found {
-				return bad
-			}
 		}
 	}
 	if exists && !c.Delete && reflect.DeepEqual(old, c.Resource) {

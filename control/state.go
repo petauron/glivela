@@ -127,6 +127,14 @@ func OpenStore(path string) (*Store, error) {
 	}
 	seen := map[string]bool{}
 	for _, node := range nodes {
+		if err := validateSupportedEntry(node.Desired); err != nil {
+			return nil, err
+		}
+		if node.TransportPrevious != nil {
+			if err := validateSupportedEntry(*node.TransportPrevious); err != nil {
+				return nil, err
+			}
+		}
 		if node.TransportPrevious != nil && (node.TransportPrevious.Validate() != nil || node.TransportPrevious.Revision >= node.Desired.Revision || (node.TransportPrevious.Entry == nil) != (node.Desired.Entry == nil)) {
 			return nil, errors.New("control: invalid previous transport configuration")
 		}
@@ -231,6 +239,9 @@ func (s *Store) put(node Node, previousVerifierCertificate string) error {
 }
 
 func (s *Store) putLocked(node Node, previousVerifierCertificate string) error {
+	if err := validateSupportedEntry(node.Desired); err != nil {
+		return err
+	}
 	if s.business != nil {
 		for _, entry := range s.business.material.PrunedEntries {
 			if entry.CertificateID == node.CertificateID {
@@ -471,27 +482,6 @@ func (s *Store) Exchange(ctx context.Context, certificate string, receipt *Obser
 				if err := s.saveOwnedBusinessLocked(prunedMat); err != nil {
 					return Desired{}, err
 				}
-			}
-		}
-		if node.Desired.Entry != nil && len(s.business.material.PooledRoutes) > 0 {
-			retiredMat := s.business.material
-			if retireCompletedLegacyThreeHops(&retiredMat, next, now) {
-				gcUnreferencedRelayPoolCredentials(&retiredMat, next, s.socketCutovers)
-				landingChanged, err := projectServerLandings(next, retiredMat, now, s.socketCutovers)
-				if err != nil {
-					return Desired{}, err
-				}
-				var eihChanged bool
-				if len(retiredMat.TwoHopEIHBindings) > 0 {
-					eihChanged, err = projectRelayPools(next, retiredMat, now, func(id string) bool { return s.suspended(id, now) }, s.socketCutovers)
-					if err != nil {
-						return Desired{}, err
-					}
-				}
-				if err := s.saveOwnedBusinessLocked(retiredMat); err != nil {
-					return Desired{}, err
-				}
-				poolChanged = poolChanged || landingChanged || eihChanged
 			}
 		}
 	}

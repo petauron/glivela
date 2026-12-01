@@ -18,7 +18,6 @@ import (
 type PublicPeerVerifier func(context.Context, Desired, EntryPeer) landing.LinkResult
 
 type publicPeerProof struct {
-	ClientChainID       string               `json:"clientChainId,omitempty"`
 	EntryID             string               `json:"entryId"`
 	LandingID           string               `json:"landingId"`
 	Revision            uint64               `json:"revision"`
@@ -63,17 +62,11 @@ func (s *Store) publicPeerAcceptanceLocked(cert string, request landingAcceptanc
 			return publicPeerProof{}, refused
 		}
 		if route.Transport.ClientListenerID != "" {
-			r, ok := s.boundServerTransport(entry, target, route)
+			_, ok := s.boundServerTransport(entry, target, route)
 			if !ok {
 				return publicPeerProof{}, refused
 			}
-			if route.Relay != nil {
-				relay, hasRelay := s.nodes[route.Relay.CertificateID]
-				if !hasRelay || relay.ID != route.Relay.NodeID || relay.Desired.Landing == nil || !s.availableRuntime(relay, now) || relay.Receipt.ManagementIdentity == nil || peer.RelayIdentity == nil || *relay.Receipt.ManagementIdentity != *peer.RelayIdentity || peer.RelayIdentity.Address != relay.Desired.Landing.Address || r.RelayListener == nil || !slices.Contains(relay.Desired.Landing.ClientListeners, *r.RelayListener) {
-					return publicPeerProof{}, refused
-				}
-			}
-			return publicPeerProof{peer.ClientChainID, entry.ID, target.ID, entry.Desired.Revision, entry.Desired.ConfigSHA256, peer.Identity, target.Desired.Revision, target.Desired.ConfigSHA256, now}, nil
+			return publicPeerProof{entry.ID, target.ID, entry.Desired.Revision, entry.Desired.ConfigSHA256, peer.Identity, target.Desired.Revision, target.Desired.ConfigSHA256, now}, nil
 		}
 		authorized, found := target.RouteEntries[entry.ID]
 		source := entry.Desired.EntryNetwork.Source
@@ -100,7 +93,7 @@ func (s *Store) publicPeerAcceptanceLocked(cert string, request landingAcceptanc
 			if !matched {
 				return publicPeerProof{}, refused
 			}
-			return publicPeerProof{peer.ClientChainID, entry.ID, target.ID, entry.Desired.Revision, entry.Desired.ConfigSHA256, peer.Identity, target.Desired.Revision, target.Desired.ConfigSHA256, now}, nil
+			return publicPeerProof{entry.ID, target.ID, entry.Desired.Revision, entry.Desired.ConfigSHA256, peer.Identity, target.Desired.Revision, target.Desired.ConfigSHA256, now}, nil
 		}
 		if !reflect.DeepEqual(route.Transport, target.Desired.Landing.Transport) || route.Port != target.Desired.Landing.Transport.ListenerPort() {
 			return publicPeerProof{}, refused
@@ -110,7 +103,7 @@ func (s *Store) publicPeerAcceptanceLocked(cert string, request landingAcceptanc
 		}) {
 			return publicPeerProof{}, refused
 		}
-		return publicPeerProof{peer.ClientChainID, entry.ID, target.ID, entry.Desired.Revision, entry.Desired.ConfigSHA256, peer.Identity, target.Desired.Revision, target.Desired.ConfigSHA256, now}, nil
+		return publicPeerProof{entry.ID, target.ID, entry.Desired.Revision, entry.Desired.ConfigSHA256, peer.Identity, target.Desired.Revision, target.Desired.ConfigSHA256, now}, nil
 	}
 	return publicPeerProof{}, refused
 }
@@ -137,7 +130,7 @@ func (c *Client) VerifyPublicPeer(ctx context.Context, desired Desired, peer Ent
 		now := time.Now().UTC()
 		timedOut := err != nil && errors.Is(check.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		if err == nil && check.Err() == nil && proof.EntryID == id && proof.LandingID == peer.EgressID && proof.Revision == desired.Revision && proof.ConfigSHA256 == desired.ConfigSHA256 &&
-			proof.ClientChainID == peer.ClientChainID && proof.Identity == peer.Identity && proof.LandingRevision > 0 && glivela.ValidIdentity(proof.LandingConfigSHA256) && !proof.CheckedAt.Before(result.StartedAt.Add(-5*time.Second)) && !proof.CheckedAt.After(now.Add(5*time.Second)) {
+			proof.Identity == peer.Identity && proof.LandingRevision > 0 && glivela.ValidIdentity(proof.LandingConfigSHA256) && !proof.CheckedAt.Before(result.StartedAt.Add(-5*time.Second)) && !proof.CheckedAt.After(now.Add(5*time.Second)) {
 			result.State, result.Reason = "authenticated", "management_identity_verified"
 		}
 		stop()

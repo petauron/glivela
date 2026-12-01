@@ -475,14 +475,6 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 				}
 				w.WriteHeader(http.StatusAccepted)
 				_ = json.NewEncoder(w).Encode(view)
-			case "cutover-legacy":
-				result, err := store.CutoverLegacyPooledRoute(r.Context(), input.GrantID)
-				if err != nil {
-					http.Error(w, "legacy three-hop cutover not ready", http.StatusConflict)
-					return
-				}
-				w.WriteHeader(http.StatusAccepted)
-				_ = json.NewEncoder(w).Encode(result)
 			default:
 				http.Error(w, "unsupported socket cutover action", http.StatusBadRequest)
 			}

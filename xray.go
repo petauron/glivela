@@ -219,7 +219,7 @@ type XrayPlan struct {
 // Bit zero retains the REALITY UDP 443 policy. Bit one removes the retired
 // management-port blacklist. Bit two enables automatic TCP family fallback.
 // Bit three selects IPv6 resolver transport for explicit IPv6-only entries.
-// Bit four permits explicitly scoped provider-LAN client sockets.
+// Bit four is reserved for the historical private-socket render format.
 // Bit five enables explicitly authorized UDP-over-TCP server routes.
 // Bit six disables Xray access logging while retaining warning/error logs.
 // Bit seven enables dynamic relay pools, burstObservatory and ObservatoryService.
@@ -237,9 +237,6 @@ func renderXrayConfiguration(plan XrayPlan, version uint8) ([]byte, error) {
 	}
 	if base >= 2 {
 		plan.PublicSSH = nil // Retired field is read only for historical artifacts.
-	}
-	if len(plan.ClientLinks) != 0 && base&16 == 0 {
-		return nil, errors.New("glivela: private client links require the current runtime")
 	}
 	if base&32 == 0 && slices.ContainsFunc(plan.Grants, func(g RouteGrant) bool { return g.UDP }) {
 		return nil, errors.New("glivela: UDP forwarding requires the current entry format")
@@ -361,22 +358,6 @@ func renderXrayConfiguration(plan XrayPlan, version uint8) ([]byte, error) {
 		addresses := slices.Clone(plan.PublicSSH.HostPublicAddresses)
 		slices.Sort(addresses)
 		rules = append(rules, map[string]any{"type": "field", "network": "tcp", "port": "22", "ip": addresses, "outboundTag": "blocked"})
-	}
-	for _, link := range plan.ClientLinks {
-		tag := "private-client-" + link.ID
-		users := []string{}
-		for _, material := range plan.Credentials {
-			c := material.Credential
-			if c.Enabled && c.Kind == NativeCredential && c.AccountID == link.AccountID {
-				users = append(users, c.User)
-			}
-		}
-		slices.Sort(users)
-		outbounds = append(outbounds, map[string]any{"tag": tag, "protocol": "freedom", "sendThrough": link.Source, "settings": map[string]any{"domainStrategy": "UseIPv4", "finalRules": []any{
-			map[string]any{"action": "allow", "ip": []string{link.Address + "/32"}, "port": strconv.Itoa(link.Port), "network": "tcp"},
-			map[string]any{"action": "block", "ip": []string{"0.0.0.0/0", "::/0"}},
-		}}})
-		rules = append(rules, map[string]any{"type": "field", "user": users, "network": "tcp", "ip": []string{link.Address + "/32"}, "port": strconv.Itoa(link.Port), "outboundTag": tag})
 	}
 	composite := false
 	balancers := []any{}
@@ -697,18 +678,8 @@ func prepareXrayProjection(plan XrayPlan) (xrayProjection, error) {
 	if plan.Revision == 0 || len(plan.RealityEndpoints)+len(plan.HysteriaEndpoints) == 0 || len(plan.RealityEndpoints)+len(plan.HysteriaEndpoints) > 256 || len(plan.Credentials) > 65536 || len(plan.Grants) > 65536 || len(plan.Peers) > 1024 || len(plan.RelayEdges) > 1024 || len(plan.RelayPools) > 1024 {
 		return xrayProjection{}, errors.New("glivela: invalid Xray plan")
 	}
-	if len(plan.ClientLinks) > 1000 {
-		return xrayProjection{}, errors.New("glivela: too many private client links")
-	}
-	seenLinks, sockets := map[string]bool{}, map[string]bool{}
-	for _, link := range plan.ClientLinks {
-		socket := link.AccountID + "/" + link.Address + ":" + strconv.Itoa(link.Port)
-		if link.PrivateClientLink.Validate() != nil || !ValidIdentifier(link.ID) || !ValidIdentifier(link.AccountID) || link.Port < 24000 || link.Port > 24999 || seenLinks[link.ID] || sockets[socket] || !slices.ContainsFunc(plan.Credentials, func(m CredentialMaterial) bool {
-			return m.Credential.Enabled && m.Credential.AccountID == link.AccountID && m.Credential.Kind == NativeCredential
-		}) {
-			return xrayProjection{}, errors.New("glivela: invalid private client policy")
-		}
-		seenLinks[link.ID], sockets[socket] = true, true
+	if len(plan.ClientLinks) != 0 {
+		return xrayProjection{}, errors.New("glivela: private client links have been retired")
 	}
 	projection := xrayProjection{credentials: map[string][]CredentialMaterial{}, peers: map[string]RoutePeer{}, relayPools: map[string]EntryRelayPool{}}
 	entryTags, routeTags, tags, ports := map[string][]string{}, map[string]string{}, map[string]bool{}, map[string]bool{}
@@ -743,7 +714,7 @@ func prepareXrayProjection(plan XrayPlan) (xrayProjection, error) {
 		tags[endpoint.InboundTag], ports[portKey] = true, true
 	}
 	for _, peer := range plan.Peers {
-		if peer.Validate() != nil || projection.peers[peer.PeerKey()].EgressID != "" {
+		if peer.Relay != nil || peer.Validate() != nil || projection.peers[peer.PeerKey()].EgressID != "" {
 			return xrayProjection{}, errors.New("glivela: conflicting route peer")
 		}
 		projection.peers[peer.PeerKey()] = peer
@@ -799,6 +770,9 @@ func prepareXrayProjection(plan XrayPlan) (xrayProjection, error) {
 	slices.SortFunc(grants, func(a, b RouteGrant) int { return strings.Compare(a.ID, b.ID) })
 	seenGrants, usedRoutes := map[string]bool{}, map[string]bool{}
 	for _, grant := range grants {
+		if grant.ClientChainID != "" && grant.Deployable() {
+			return xrayProjection{}, errors.New("glivela: fixed relay grants have been retired")
+		}
 		base, hasBase := materialByID[grant.Base.ID]
 		route, hasRoute := materialByID[grant.Route.ID]
 		if grant.Validate() != nil || seenGrants[grant.ID] || !hasBase || !hasRoute || base.Credential != grant.Base || route.Credential != grant.Route || usedRoutes[grant.Route.ID] || routeTags[grant.EntryID] != grant.InboundTag || !grant.Deployable() && route.Credential.Enabled {

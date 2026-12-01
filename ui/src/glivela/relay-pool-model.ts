@@ -109,7 +109,7 @@ export type PooledRouteSummary = {
   awaitingAdmission: boolean;
 };
 
-export type RouteTopologyKind = "pooled" | "legacy-three-hop" | "two-hop";
+export type RouteTopologyKind = "pooled" | "two-hop";
 
 export type TopologyFilter = "all" | "pooled" | "two-hop" | "attention";
 
@@ -117,9 +117,6 @@ export type TopologySelection =
   | { kind: "entry"; id: string }
   | { kind: "pool"; id: string }
   | { kind: "member"; poolId: string; nodeId: string }
-  | { kind: "legacy-relay"; id: string }
-  | { kind: "legacy-route"; id: string }
-  | { kind: "legacy-branch"; relayId: string; side: "entry" | "landing"; endpointId: string }
   | { kind: "landing"; id: string; corridorId?: string }
   | { kind: "two-hop"; id: string }
   | { kind: "path"; id: string }
@@ -139,7 +136,6 @@ export type TopologyEntryNode = {
   customObservatory: boolean;
   routeCount: number;
   pooledRouteCount: number;
-  legacyThreeHopCount: number;
   twoHopRouteCount: number;
 };
 
@@ -168,21 +164,6 @@ export type TopologyPoolNode = {
   activeMemberCount: number;
   revocationPending: number;
   admittedRouteCount: number;
-  pendingCutoverCount: number;
-};
-
-export type TopologyLegacyRelayNode = {
-  id: string;
-  relayNodeId: string;
-  name: string;
-  pendingPoolIds: string[];
-  routeIds: string[];
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  runtime?: Runtime;
-  suspended: boolean;
 };
 
 export type TopologyLandingNode = {
@@ -196,7 +177,6 @@ export type TopologyLandingNode = {
   suspended: boolean;
   incomingTwoHop: number;
   incomingPooled: number;
-  incomingLegacyThreeHop: number;
 };
 
 export type TopologyTwoHopEdge = {
@@ -223,21 +203,6 @@ export type TopologyTwoHopEdge = {
   labelY: number;
 };
 
-export type TopologyLegacyEdge = {
-  id: string;
-  route: Route;
-  entryId: string;
-  legacyRelayNodeId: string;
-  relayNodeId: string;
-  landingId: string;
-  pendingRelayPoolId?: string;
-  desiredEnabled: boolean;
-  entryReady: boolean;
-  relayReady: boolean;
-  landingReady: boolean;
-  suspended: boolean;
-};
-
 type TopologyConnection = { d: string; labelX: number; labelY: number };
 
 export type TwoHopStatusCounts = {
@@ -258,16 +223,6 @@ export type TopologyTwoHopGroup = TopologyConnection & {
   labelText: string;
   pillWidth: number;
   status: TwoHopStatusCounts;
-};
-
-export type TopologyLegacyBranch = TopologyConnection & {
-  id: string;
-  relayId: string;
-  side: "entry" | "landing";
-  endpointId: string;
-  edges: TopologyLegacyEdge[];
-  pendingCount: number;
-  labelHidden: boolean;
 };
 
 export type TopologyEntryPoolEdge = {
@@ -660,12 +615,9 @@ export type TopologyModel = {
   corridor: TopologyCorridorSummary;
   entries: TopologyEntryNode[];
   pools: TopologyPoolNode[];
-  legacyRelays: TopologyLegacyRelayNode[];
   landings: TopologyLandingNode[];
   twoHopEdges: TopologyTwoHopEdge[];
   twoHopGroups: TopologyTwoHopGroup[];
-  legacyEdges: TopologyLegacyEdge[];
-  legacyBranches: TopologyLegacyBranch[];
   entryPoolEdges: TopologyEntryPoolEdge[];
   poolLandingEdges: TopologyPoolLandingEdge[];
   allFullPaths: FullPathStatus[];
@@ -709,13 +661,12 @@ export function isZeroTimestamp(value?: string): boolean {
 
 export function routeTopologyKind(route: Route): RouteTopologyKind {
   if (route.relayPoolId) return "pooled";
-  if (route.relayId || route.pendingLegacyCutover) return "legacy-three-hop";
   return "two-hop";
 }
 
 // Matches control/socket_cutover.go cutoverConsumerMigratable().
 export function isCutoverConsumerMigratable(kind: string): boolean {
-  return kind === "two-hop-source" || kind === "two-hop-transport" || kind === "legacy-three-hop-landing";
+  return kind === "two-hop-source" || kind === "two-hop-transport";
 }
 
 export function cutoverConsumerKindLabel(kind: string): string {
@@ -724,10 +675,6 @@ export function cutoverConsumerKindLabel(kind: string): string {
       return "双跳代理共享监听源授权";
     case "two-hop-transport":
       return "双跳代理服务端传输";
-    case "legacy-three-hop-landing":
-      return "旧三跳下游落地";
-    case "legacy-three-hop-relay":
-      return "旧三跳中转入站（需先迁移旧三跳）";
     case "pooled-route-landing":
       return "三跳代理固定出口（中转池）";
     case "pooled-route-relay":
@@ -1301,7 +1248,7 @@ export function buildTopologyModel(params: {
 
   const routeMatchesFilter = (route: Route): boolean => {
     const kind = routeTopologyKind(route);
-    if (filter === "pooled") return kind === "pooled" || kind === "legacy-three-hop";
+    if (filter === "pooled") return kind === "pooled";
     if (filter === "two-hop") return kind === "two-hop";
     if (filter === "attention") {
       if (kind === "pooled") {
@@ -1313,13 +1260,9 @@ export function buildTopologyModel(params: {
           s.unhealthyCount > 0 ||
           s.staleCount > 0 ||
           s.noSampleCount > 0 ||
-          !!route.retiringLegacyTransport ||
           !route.enabled ||
           route.state !== "verified"
         );
-      }
-      if (kind === "legacy-three-hop") {
-        return !!route.pendingLegacyCutover || !route.enabled || route.state !== "verified";
       }
       const primaryLat = findTwoHopLatency(latencies, route, route.egressId, route.port, latencyIndex);
       const splitLat =
@@ -1342,7 +1285,6 @@ export function buildTopologyModel(params: {
 
   const routes = routesRaw.filter(routeMatchesFilter);
   const twoHopRoutes = routes.filter((r) => routeTopologyKind(r) === "two-hop");
-  const legacyThreeHopRoutes = routes.filter((r) => routeTopologyKind(r) === "legacy-three-hop");
   const pooledRoutes = routes.filter((r) => routeTopologyKind(r) === "pooled");
 
   const entryIds = new Set<string>();
@@ -1353,10 +1295,7 @@ export function buildTopologyModel(params: {
   }
   for (const route of routes) entryIds.add(route.entryId);
 
-  const referencedPools = new Set([
-    ...pooledRoutes.map((route) => route.relayPoolId),
-    ...legacyThreeHopRoutes.map((route) => route.pendingRelayPoolId),
-  ]);
+  const referencedPools = new Set(pooledRoutes.map((route) => route.relayPoolId));
   const visiblePools =
     filter === "two-hop"
       ? []
@@ -1387,12 +1326,12 @@ export function buildTopologyModel(params: {
   // Sort pool / three-hop participating entries and landings first so active relay-pool
   // flows align horizontally near the top of the viewport instead of sitting far below two-hop-only nodes.
   const entryTier = (id: string) => {
-    if (pooledRoutes.some((r) => r.entryId === id) || legacyThreeHopRoutes.some((r) => r.entryId === id)) return 0;
+    if (pooledRoutes.some((r) => r.entryId === id)) return 0;
     if (twoHopRoutes.some((r) => r.entryId === id)) return 1;
     return 2;
   };
   const landingTier = (id: string) => {
-    if (pooledRoutes.some((r) => r.egressId === id) || legacyThreeHopRoutes.some((r) => r.egressId === id)) return 0;
+    if (pooledRoutes.some((r) => r.egressId === id)) return 0;
     if (twoHopRoutes.some((r) => r.egressId === id || r.ipv4EgressId === id)) return 1;
     return 2;
   };
@@ -1462,7 +1401,6 @@ export function buildTopologyModel(params: {
       customObservatory: custom,
       routeCount: entryRoutes.length,
       pooledRouteCount: entryRoutes.filter((r) => routeTopologyKind(r) === "pooled").length,
-      legacyThreeHopCount: entryRoutes.filter((r) => routeTopologyKind(r) === "legacy-three-hop").length,
       twoHopRouteCount: entryRoutes.filter((r) => routeTopologyKind(r) === "two-hop").length,
     };
   });
@@ -1483,7 +1421,6 @@ export function buildTopologyModel(params: {
   };
 
   const fullPoolAdmitted = new Map<string, Set<string>>();
-  const fullPoolPending = new Map<string, number>();
   for (const route of inventory.routes) {
     const kind = routeTopologyKind(route);
     if (kind === "pooled" && route.relayPoolId) {
@@ -1492,8 +1429,6 @@ export function buildTopologyModel(params: {
         if (set) set.add(route.id);
         else fullPoolAdmitted.set(route.relayPoolId, new Set([route.id]));
       }
-    } else if (kind === "legacy-three-hop" && route.pendingLegacyCutover && route.pendingRelayPoolId) {
-      fullPoolPending.set(route.pendingRelayPoolId, (fullPoolPending.get(route.pendingRelayPoolId) ?? 0) + 1);
     }
   }
 
@@ -1532,45 +1467,13 @@ export function buildTopologyModel(params: {
       activeMemberCount: pool.members.filter((m) => !m.drained && !m.nodeSuspended && m.runtimeReady).length,
       revocationPending: revPending,
       admittedRouteCount: fullPoolAdmitted.get(pool.id)?.size ?? 0,
-      pendingCutoverCount: fullPoolPending.get(pool.id) ?? 0,
     };
   });
-
-  // Group legacy single-relay 3-hop routes in the middle column beneath relay pools
-  const legacyGroupMap = new Map<string, { relayNodeId: string; pendingPoolIds: Set<string>; routeIds: string[] }>();
-  for (const route of legacyThreeHopRoutes) {
-    const relayNodeId = route.relayId || `legacy-${route.id}`;
-    const existing = legacyGroupMap.get(relayNodeId) ?? { relayNodeId, pendingPoolIds: new Set<string>(), routeIds: [] };
-    if (route.pendingRelayPoolId) existing.pendingPoolIds.add(route.pendingRelayPoolId);
-    existing.routeIds.push(route.id);
-    legacyGroupMap.set(relayNodeId, existing);
-  }
-  const legacyRelays: TopologyLegacyRelayNode[] = [...legacyGroupMap.values()]
-    .sort((a, b) => nodeName(a.relayNodeId).localeCompare(nodeName(b.relayNodeId)))
-    .map((group) => {
-      const h = 56;
-      const y = middleCursorY;
-      middleCursorY += h + 12;
-      return {
-        id: `legacy-relay:${group.relayNodeId}`,
-        relayNodeId: group.relayNodeId,
-        name: nodeName(group.relayNodeId),
-        pendingPoolIds: [...group.pendingPoolIds].sort(),
-        routeIds: group.routeIds,
-        x: colPoolX,
-        y,
-        width: poolW,
-        height: h,
-        runtime: runtimesById.get(group.relayNodeId),
-        suspended: isSuspensionActive(inventory.availability?.nodes[group.relayNodeId], now),
-      };
-    });
 
   const landings: TopologyLandingNode[] = sortedLandingIds.map((id, index) => {
     const rt = runtimesById.get(id);
     const incomingTwoHop = twoHopRoutes.filter((r) => r.egressId === id || r.ipv4EgressId === id).length;
     const incomingPooled = pooledRoutes.filter((r) => r.egressId === id).length;
-    const incomingLegacyThreeHop = legacyThreeHopRoutes.filter((r) => r.egressId === id).length;
     return {
       id,
       name: nodeName(id),
@@ -1582,13 +1485,11 @@ export function buildTopologyModel(params: {
       suspended: isSuspensionActive(inventory.availability?.nodes[id], now),
       incomingTwoHop,
       incomingPooled,
-      incomingLegacyThreeHop,
     };
   });
 
   const entryById = new Map(entries.map((e) => [e.id, e]));
   const poolById = new Map(pools.map((p) => [p.id, p]));
-  const legacyRelayByRelayId = new Map(legacyRelays.map((r) => [r.relayNodeId, r]));
   const landingById = new Map(landings.map((l) => [l.id, l]));
 
   // Build two-hop direct segmented corridor paths:
@@ -1760,107 +1661,6 @@ export function buildTopologyModel(params: {
     }
   }
 
-  // Keep complete legacy routes for detail, with one drawn branch per shared segment.
-  const bezierPoint = (t: number, p0: number, p1: number, p2: number, p3: number) => {
-    const u = 1 - t;
-    return Math.round((u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3) * 10) / 10;
-  };
-  const legacyEdges: TopologyLegacyEdge[] = [];
-  const legacyBranchMap = new Map<
-    string,
-    { branch: TopologyLegacyBranch; sx: number; sy: number; midX: number; tx: number; ty: number }
-  >();
-  for (const route of legacyThreeHopRoutes) {
-    const entryNode = entryById.get(route.entryId);
-    const relayKey = route.relayId || `legacy-${route.id}`;
-    const legacyRelayNode = legacyRelayByRelayId.get(relayKey);
-    const landingNode = landingById.get(route.egressId);
-    if (!entryNode || !legacyRelayNode || !landingNode) continue;
-    const suspended =
-      route.state === "temporarily-suspended" ||
-      isSuspensionActive(inventory.availability?.nodes[route.entryId], now) ||
-      isSuspensionActive(inventory.availability?.nodes[relayKey], now) ||
-      isSuspensionActive(inventory.availability?.nodes[route.egressId], now);
-    const edge: TopologyLegacyEdge = {
-      id: `legacy:${route.id}`,
-      route,
-      entryId: route.entryId,
-      legacyRelayNodeId: legacyRelayNode.id,
-      relayNodeId: relayKey,
-      landingId: route.egressId,
-      pendingRelayPoolId: route.pendingRelayPoolId,
-      desiredEnabled: route.enabled,
-      entryReady: entryNode.runtime?.runtimeReady ?? false,
-      relayReady: legacyRelayNode.runtime?.runtimeReady ?? false,
-      landingReady: landingNode.runtime?.runtimeReady ?? false,
-      suspended,
-    };
-    legacyEdges.push(edge);
-    const recordBranch = (side: TopologyLegacyBranch["side"], endpointId: string, sx: number, sy: number, tx: number, ty: number) => {
-      const id = `${legacyRelayNode.id}:${side}:${endpointId}`;
-      let entry = legacyBranchMap.get(id);
-      if (!entry) {
-        const midX = (sx + tx) / 2;
-        const defaultT = side === "entry" ? 0.24 : 0.76;
-        entry = {
-          sx,
-          sy,
-          midX,
-          tx,
-          ty,
-          branch: {
-            id,
-            relayId: legacyRelayNode.id,
-            side,
-            endpointId,
-            edges: [],
-            pendingCount: 0,
-            d: `M ${sx} ${sy} C ${midX} ${sy}, ${midX} ${ty}, ${tx} ${ty}`,
-            labelX: bezierPoint(defaultT, sx, midX, midX, tx),
-            labelY: bezierPoint(defaultT, sy, sy, ty, ty),
-            labelHidden: false,
-          },
-        };
-        legacyBranchMap.set(id, entry);
-      }
-      entry.branch.edges.push(edge);
-      if (route.pendingLegacyCutover) entry.branch.pendingCount++;
-    };
-    const ry = legacyRelayNode.y + legacyRelayNode.height / 2;
-    recordBranch("entry", entryNode.id, entryNode.x + entryNode.width, entryNode.y + entryNode.height - 14, legacyRelayNode.x, ry);
-    recordBranch("landing", landingNode.id, legacyRelayNode.x + legacyRelayNode.width, ry, landingNode.x, landingNode.y + landingNode.height - 14);
-  }
-
-  // Place legacy branch pills along each Bézier curve with 2D collision avoidance (pill is 44x18; enforce 46x20 spacing).
-  // Branches sharing an entry/landing toward adjacent legacy relays shift horizontally to opposite ends of the gutter;
-  // in dense meshes where no slot is collision-free, hide the unselected pill so click targets never cover each other.
-  const placedLegacyPills: Record<TopologyLegacyBranch["side"], Array<{ x: number; y: number }>> = {
-    entry: [],
-    landing: [],
-  };
-  const legacyBranches: TopologyLegacyBranch[] = [];
-  for (const item of legacyBranchMap.values()) {
-    const candidates = item.branch.side === "entry" ? [0.24, 0.78, 0.2, 0.82, 0.5] : [0.76, 0.22, 0.8, 0.18, 0.5];
-    const placed = placedLegacyPills[item.branch.side];
-    let matched = false;
-    for (const t of candidates) {
-      const cx = bezierPoint(t, item.sx, item.midX, item.midX, item.tx);
-      const cy = bezierPoint(t, item.sy, item.sy, item.ty, item.ty);
-      if (!placed.some((p) => Math.abs(p.x - cx) < 46 && Math.abs(p.y - cy) < 20)) {
-        item.branch.labelX = cx;
-        item.branch.labelY = cy;
-        item.branch.labelHidden = false;
-        placed.push({ x: cx, y: cy });
-        matched = true;
-        break;
-      }
-    }
-    if (!matched) {
-      item.branch.labelHidden = true;
-    }
-    legacyBranches.push(item.branch);
-  }
-
   // Build Entry -> RelayPool trunk edges
   const entryPoolMap = new Map<string, Route[]>();
   const allFullPaths: FullPathStatus[] = [];
@@ -1947,12 +1747,9 @@ export function buildTopologyModel(params: {
     corridor,
     entries,
     pools,
-    legacyRelays,
     landings,
     twoHopEdges,
     twoHopGroups,
-    legacyEdges,
-    legacyBranches,
     entryPoolEdges,
     poolLandingEdges,
     allFullPaths,
@@ -1973,9 +1770,6 @@ export function isPathSelectedOrConnected(selection: TopologySelection, path: Fu
     case "path":
       return path.id === selection.id;
     case "two-hop":
-    case "legacy-relay":
-    case "legacy-route":
-    case "legacy-branch":
       return false;
   }
 }
@@ -1989,27 +1783,6 @@ export function isTwoHopSelectedOrConnected(selection: TopologySelection, edge: 
       return edge.landingId === selection.id;
     case "two-hop":
       return edge.id === selection.id;
-    default:
-      return false;
-  }
-}
-
-export function isLegacyEdgeSelectedOrConnected(selection: TopologySelection, edge: TopologyLegacyEdge): boolean {
-  if (!selection) return true;
-  switch (selection.kind) {
-    case "entry":
-      return edge.entryId === selection.id;
-    case "landing":
-      return edge.landingId === selection.id;
-    case "legacy-relay":
-      return edge.legacyRelayNodeId === selection.id;
-    case "legacy-route":
-      return edge.id === selection.id;
-    case "legacy-branch":
-      return edge.legacyRelayNodeId === selection.relayId &&
-        (selection.side === "entry" ? edge.entryId : edge.landingId) === selection.endpointId;
-    case "pool":
-      return !!edge.pendingRelayPoolId && edge.pendingRelayPoolId === selection.id;
     default:
       return false;
   }
@@ -2029,9 +1802,6 @@ export function isEntryPoolSelectedOrConnected(selection: TopologySelection, edg
     case "path":
       return allPaths.some((p) => p.id === selection.id && p.entryId === edge.entryId && p.poolId === edge.poolId);
     case "two-hop":
-    case "legacy-relay":
-    case "legacy-route":
-    case "legacy-branch":
       return false;
   }
 }
@@ -2129,41 +1899,12 @@ export type RouteOverviewPooledGroup = {
   unverifiedRouteCount: number;
   minLatencyMs?: number;
   maxLatencyMs?: number;
-  pendingCutoverCount: number;
-  needsAttention: boolean;
-  topologySelection: Exclude<TopologySelection, null>;
-};
-
-export type RouteOverviewLegacyDestination = {
-  landingId: string;
-  name: string;
-  edges: TopologyLegacyEdge[];
-};
-
-export type RouteOverviewLegacyGroup = {
-  kind: "legacy";
-  id: string;
-  legacyRelayId: string;
-  relayNodeId: string;
-  relayName: string;
-  edges: TopologyLegacyEdge[];
-  destinations: RouteOverviewLegacyDestination[];
-  entryCount: number;
-  activeRunningCount: number;
-  notReadyCount: number;
-  unverifiedCount: number;
-  policyDisabledCount: number;
-  suspendedCount: number;
-  disabledCount: number;
-  pendingCount: number;
-  pendingPoolNames: string[];
   needsAttention: boolean;
   topologySelection: Exclude<TopologySelection, null>;
 };
 
 export type ConfiguredPoolStatusKind =
   | "active"
-  | "pending-cutover"
   | "unbound"
   | "unavailable";
 
@@ -2193,9 +1934,6 @@ export type RouteOverviewConfiguredPool = {
   members: RouteOverviewConfiguredPoolMember[];
   activeGroup?: RouteOverviewPooledGroup;
   switchedRouteCount: number;
-  pendingCutoverEdges: TopologyLegacyEdge[];
-  pendingDestinations: RouteOverviewLegacyDestination[];
-  pendingCutoverCount: number;
   destinations: Array<{ landingId: string; name: string; count: number }>;
   admittedRelayNames: string[];
   minLatencyMs?: number;
@@ -2205,15 +1943,13 @@ export type RouteOverviewConfiguredPool = {
 
 export type RouteOverviewGroup =
   | RouteOverviewDirectGroup
-  | RouteOverviewPooledGroup
-  | RouteOverviewLegacyGroup;
+  | RouteOverviewPooledGroup;
 
 export type RouteOverviewModel = {
   groups: RouteOverviewGroup[];
   configuredPools: RouteOverviewConfiguredPool[];
   directGroupCount: number;
   pooledGroupCount: number;
-  legacyGroupCount: number;
   totalRouteCount: number;
   splitPathCount: number;
   attentionGroupCount: number;
@@ -2317,7 +2053,7 @@ export function buildRouteOverview(
     .sort((a, b) => b.edges.length - a.edges.length || a.landingName.localeCompare(b.landingName));
 
   // 2. Active pooled 3-hop groups (strictly pools that actually carry pooled routes;
-  //    unused target pools waiting for legacy cutover are NOT listed as active routes).
+  //    unbound pools are shown separately).
   const pathsByRouteId = new Map<string, FullPathStatus[]>();
   for (const path of model.allFullPaths) {
     const bucket = pathsByRouteId.get(path.route.id);
@@ -2342,7 +2078,7 @@ export function buildRouteOverview(
     const routesMap = pooledRoutesByPool.get(poolNode.id);
     const activeRoutes = routesMap ? [...routesMap.values()] : [];
     if (activeRoutes.length === 0) {
-      if (poolNode.pendingCutoverCount === 0) unusedStandbyPoolCount++;
+      unusedStandbyPoolCount++;
       continue;
     }
 
@@ -2460,7 +2196,6 @@ export function buildRouteOverview(
       unverifiedRouteCount,
       minLatencyMs: samples.length > 0 ? Math.min(...samples) : undefined,
       maxLatencyMs: samples.length > 0 ? Math.max(...samples) : undefined,
-      pendingCutoverCount: poolNode.pendingCutoverCount,
       needsAttention:
         blockedRouteCount > 0 ||
         unhealthyRouteCount > 0 ||
@@ -2476,115 +2211,10 @@ export function buildRouteOverview(
   }
   pooledGroups.sort((a, b) => b.routes.length - a.routes.length || a.poolName.localeCompare(b.poolName));
 
-  // 3. Legacy single-relay 3-hop groups aggregated by actual legacy relay node with per-landing counts
-  const legacyByRelay = new Map<string, TopologyLegacyEdge[]>();
-  for (const edge of model.legacyEdges) {
-    const bucket = legacyByRelay.get(edge.legacyRelayNodeId);
-    if (bucket) bucket.push(edge);
-    else legacyByRelay.set(edge.legacyRelayNodeId, [edge]);
-  }
-  const legacyGroups: RouteOverviewLegacyGroup[] = [];
-  for (const relay of model.legacyRelays) {
-    const edges = legacyByRelay.get(relay.id) ?? [];
-    if (edges.length === 0) continue;
-    const byLanding = new Map<string, TopologyLegacyEdge[]>();
-    let pendingCount = 0;
-    let activeRunningCount = 0;
-    let notReadyCount = 0;
-    let unverifiedCount = 0;
-    let policyDisabledCount = 0;
-    let suspendedCount = 0;
-    let disabledCount = 0;
-    for (const edge of edges) {
-      const bucket = byLanding.get(edge.landingId);
-      if (bucket) bucket.push(edge);
-      else byLanding.set(edge.landingId, [edge]);
-      if (edge.route.pendingLegacyCutover) pendingCount++;
-      const readiness = routeReadinessState(edge.route, edge.suspended);
-      if (readiness === "disabled") {
-        disabledCount++;
-      } else if (readiness === "temporarily-suspended") {
-        suspendedCount++;
-      } else if (readiness === "policy-disabled") {
-        policyDisabledCount++;
-      } else if (!edge.entryReady || !edge.relayReady || !edge.landingReady) {
-        notReadyCount++;
-      } else if (readiness === "unverified") {
-        unverifiedCount++;
-      } else {
-        activeRunningCount++;
-      }
-    }
-    const destinations: RouteOverviewLegacyDestination[] = [...byLanding.entries()]
-      .map(([landingId, destEdges]) => ({ landingId, name: nodeName(landingId), edges: destEdges }))
-      .sort(
-        (a, b) =>
-          b.edges.length - a.edges.length ||
-          (landingOrder.get(a.landingId) ?? 999) - (landingOrder.get(b.landingId) ?? 999) ||
-          a.name.localeCompare(b.name),
-      );
-    const pendingPoolNames = relay.pendingPoolIds.map(
-      (id) => inventory.relayPools?.find((p) => p.id === id)?.name ?? id,
-    );
-    legacyGroups.push({
-      kind: "legacy",
-      id: `legacy:${relay.id}`,
-      legacyRelayId: relay.id,
-      relayNodeId: relay.relayNodeId,
-      relayName: relay.name,
-      edges,
-      destinations,
-      entryCount: new Set(edges.map((e) => e.entryId)).size,
-      activeRunningCount,
-      notReadyCount,
-      unverifiedCount,
-      policyDisabledCount,
-      suspendedCount,
-      disabledCount,
-      pendingCount,
-      pendingPoolNames,
-      needsAttention:
-        policyDisabledCount > 0 ||
-        suspendedCount > 0 ||
-        unverifiedCount > 0 ||
-        notReadyCount > 0 ||
-        disabledCount > 0 ||
-        pendingCount > 0,
-      topologySelection: { kind: "legacy-relay", id: relay.id },
-    });
-  }
-  legacyGroups.sort((a, b) => b.edges.length - a.edges.length || a.relayName.localeCompare(b.relayName));
-
   const pooledGroupByPoolId = new Map(pooledGroups.map((g) => [g.poolId, g]));
-  const pendingEdgesByPoolId = new Map<string, TopologyLegacyEdge[]>();
-  for (const edge of model.legacyEdges) {
-    if (!edge.pendingRelayPoolId) continue;
-    const bucket = pendingEdgesByPoolId.get(edge.pendingRelayPoolId);
-    if (bucket) bucket.push(edge);
-    else pendingEdgesByPoolId.set(edge.pendingRelayPoolId, [edge]);
-  }
-
   const configuredPools: RouteOverviewConfiguredPool[] = model.pools.map((poolNode) => {
     const activeGroup = pooledGroupByPoolId.get(poolNode.id);
     const switchedRouteCount = activeGroup?.routes.length ?? 0;
-    const pendingCutoverEdges = pendingEdgesByPoolId.get(poolNode.id) ?? [];
-    const pendingCutoverCount = pendingCutoverEdges.length;
-
-    const pendingByLanding = new Map<string, TopologyLegacyEdge[]>();
-    for (const edge of pendingCutoverEdges) {
-      const bucket = pendingByLanding.get(edge.landingId);
-      if (bucket) bucket.push(edge);
-      else pendingByLanding.set(edge.landingId, [edge]);
-    }
-    const pendingDestinations: RouteOverviewLegacyDestination[] = [...pendingByLanding.entries()]
-      .map(([landingId, destEdges]) => ({ landingId, name: nodeName(landingId), edges: destEdges }))
-      .sort(
-        (a, b) =>
-          b.edges.length - a.edges.length ||
-          (landingOrder.get(a.landingId) ?? 999) - (landingOrder.get(b.landingId) ?? 999) ||
-          a.name.localeCompare(b.name),
-      );
-
     const admittedIdSet = new Set<string>();
     if (activeGroup) {
       for (const routeItem of activeGroup.routes) {
@@ -2635,8 +2265,6 @@ export function buildRouteOverview(
       } else {
         statusKind = "active";
       }
-    } else if (pendingCutoverCount > 0) {
-      statusKind = availableMemberCount === 0 ? "unavailable" : "pending-cutover";
     } else {
       statusKind = "unbound";
     }
@@ -2655,9 +2283,6 @@ export function buildRouteOverview(
       members,
       activeGroup,
       switchedRouteCount,
-      pendingCutoverEdges,
-      pendingDestinations,
-      pendingCutoverCount,
       destinations: activeGroup?.destinations ?? [],
       admittedRelayNames: activeGroup?.admittedRelayNames ?? [],
       minLatencyMs: activeGroup?.minLatencyMs,
@@ -2669,18 +2294,16 @@ export function buildRouteOverview(
   const poolRank: Record<ConfiguredPoolStatusKind, number> = {
     unavailable: 0,
     active: 1,
-    "pending-cutover": 2,
     unbound: 3,
   };
   configuredPools.sort(
     (a, b) =>
       poolRank[a.statusKind] - poolRank[b.statusKind] ||
       b.switchedRouteCount - a.switchedRouteCount ||
-      b.pendingCutoverCount - a.pendingCutoverCount ||
       a.poolName.localeCompare(b.poolName),
   );
 
-  const groups: RouteOverviewGroup[] = [...directGroups, ...pooledGroups, ...legacyGroups];
+  const groups: RouteOverviewGroup[] = [...directGroups, ...pooledGroups];
   // Deduplicate totalRouteCount by route.id so cross-exit IPv4 split grants are counted once.
   const uniqueRouteIds = new Set<string>();
   let splitPathCount = 0;
@@ -2691,16 +2314,11 @@ export function buildRouteOverview(
   for (const g of pooledGroups) {
     for (const r of g.routes) uniqueRouteIds.add(r.route.id);
   }
-  for (const g of legacyGroups) {
-    for (const e of g.edges) uniqueRouteIds.add(e.route.id);
-  }
-
   return {
     groups,
     configuredPools,
     directGroupCount: directGroups.length,
     pooledGroupCount: pooledGroups.length,
-    legacyGroupCount: legacyGroups.length,
     totalRouteCount: uniqueRouteIds.size,
     splitPathCount,
     attentionGroupCount: groups.filter((g) => g.needsAttention).length,
@@ -2712,8 +2330,8 @@ export function buildRouteOverview(
 // Horizontal Corridor Flow Topology Layout (#250 B-Design, 100% Inventory-Driven)
 // ---------------------------------------------------------------------------
 
-export type CorridorKind = "pool" | "fixed-relay" | "direct";
-export type CorridorPathTone = "direct" | "relay" | "pooled" | "warning" | "blocked" | "muted";
+export type CorridorKind = "pool" | "direct";
+export type CorridorPathTone = "direct" | "pooled" | "warning" | "blocked" | "muted";
 
 export type CorridorDualRoleHost = {
   hostKey: string;
@@ -2728,7 +2346,7 @@ export type CorridorEntryGroupBox = {
   width: number;
   height: number;
   label: string;
-  tone: "direct" | "relay" | "pooled";
+  tone: "direct" | "pooled";
 };
 
 export type CorridorEntryCard = {
@@ -2766,11 +2384,8 @@ export type CorridorHubMemberRow = {
 };
 
 export type CorridorHubCard = {
-  kind: "pool" | "fixed-relay";
   id: string;
-  hostId?: string;
-  runtimeId?: string;
-  pool?: RelayPoolView;
+  pool: RelayPoolView;
   name: string;
   x: number;
   y: number;
@@ -2780,13 +2395,8 @@ export type CorridorHubCard = {
   statusText: string;
   statusTone: "good" | "warning" | "bad" | "muted";
   subtitle: string;
-  transitCount: number;
   blocked: boolean;
   observatoryText?: string;
-  pendingCutoverNote?: {
-    title: string;
-    detail: string;
-  };
   members: CorridorHubMemberRow[];
   routeIds: string[];
 };
@@ -2800,14 +2410,13 @@ export type CorridorExitCard = {
   hostId: string;
   isHostRef?: boolean;
   name: string;
-  sameHostDirectOut: boolean;
   x: number;
   y: number;
   width: number;
   height: number;
   badgeText: string;
   secondaryBadge?: string;
-  secondaryBadgeTone?: "direct" | "relay" | "pooled" | "dual" | "warning" | "blocked" | "muted";
+  secondaryBadgeTone?: "direct" | "pooled" | "dual" | "warning" | "blocked" | "muted";
   subtitle: string;
   latencyText?: string;
   metaText: string;
@@ -3079,7 +2688,7 @@ export type CorridorTopologyTrafficSummary = {
 export type CorridorPathEdge = {
   id: string;
   d: string;
-  kind: "direct" | "relay" | "pooled";
+  kind: "direct" | "pooled";
   segment?: "branch" | "trunk";
   tone: CorridorPathTone;
   dashed: boolean;
@@ -3110,10 +2719,6 @@ export type CorridorBlock = {
   height: number;
   title: string;
   subtitle: string;
-  headerBadge?: {
-    text: string;
-    tone: CorridorPathTone;
-  };
   entryGroup?: CorridorEntryGroupBox;
   entries: CorridorEntryCard[];
   hub?: CorridorHubCard;
@@ -3163,7 +2768,6 @@ export type CorridorTopologySummary = {
   dualRoleHosts: CorridorDualRoleHost[];
   totalRouteCount: number;
   directRouteCount: number;
-  fixedRelayRouteCount: number;
   pooledRouteCount: number;
   activePoolCount: number;
   blockedPooledRouteCount: number;
@@ -3225,15 +2829,6 @@ function isDirectEdgeFlowEligible(edge: TopologyTwoHopEdge): boolean {
     edge.entryReady &&
     edge.landingReady &&
     edge.latencyState !== "unavailable"
-  );
-}
-
-function isLegacyEdgeFlowEligible(edge: TopologyLegacyEdge): boolean {
-  return (
-    routeReadinessState(edge.route, edge.suspended) === "verified" &&
-    edge.entryReady &&
-    edge.relayReady &&
-    edge.landingReady
   );
 }
 
@@ -3417,9 +3012,8 @@ export function buildCorridorTopologyLayout(params: {
   }
   dualRoleHosts.sort((a, b) => a.name.localeCompare(b.name));
 
-  // Route classification (zero legacy-cutover planning pools drawn as active paths)
-  const directRoutes = inventory.routes.filter((r) => !r.relayId && !r.relayPoolId);
-  const fixedRelayRoutes = inventory.routes.filter((r) => !!r.relayId && !r.relayPoolId);
+  // Route classification
+  const directRoutes = inventory.routes.filter((r) => !r.relayPoolId);
   const pooledRoutes = inventory.routes.filter((r) => !!r.relayPoolId);
 
   const pooledByPoolId = new Map<string, Route[]>();
@@ -3437,14 +3031,6 @@ export function buildCorridorTopologyLayout(params: {
         a.name.localeCompare(b.name),
     );
 
-  // Fixed-relay groups (by actual relayNodeId)
-  const legacyByRelayId = new Map<string, TopologyLegacyEdge[]>();
-  for (const edge of topologyModel.legacyEdges) {
-    const list = legacyByRelayId.get(edge.relayNodeId) ?? [];
-    list.push(edge);
-    legacyByRelayId.set(edge.relayNodeId, list);
-  }
-
   // Two-hop direct edges grouped by landingId
   const twoHopByLandingId = new Map<string, TopologyTwoHopEdge[]>();
   for (const edge of topologyModel.twoHopEdges) {
@@ -3453,45 +3039,12 @@ export function buildCorridorTopologyLayout(params: {
     twoHopByLandingId.set(edge.landingId, list);
   }
 
-  const directLandingsByHostId = new Map<string, string[]>();
-  for (const landingId of twoHopByLandingId.keys()) {
-    const hostId = hostIdOf(landingId);
-    const list = directLandingsByHostId.get(hostId) ?? [];
-    list.push(landingId);
-    directLandingsByHostId.set(hostId, list);
-  }
-  for (const list of directLandingsByHostId.values()) {
-    list.sort(
-      (a, b) =>
-        (twoHopByLandingId.get(b)?.length ?? 0) - (twoHopByLandingId.get(a)?.length ?? 0) ||
-        nodeName(a).localeCompare(nodeName(b)) ||
-        a.localeCompare(b),
-    );
-  }
-  const companionDirectRouteCount = (relayId: string): number =>
-    (directLandingsByHostId.get(hostIdOf(relayId)) ?? []).reduce(
-      (sum, lid) => sum + (twoHopByLandingId.get(lid)?.length ?? 0),
-      0,
-    );
-
-  const fixedRelayIds = [...legacyByRelayId.keys()].sort((a, b) => {
-    const relayDiff = (legacyByRelayId.get(b)?.length ?? 0) - (legacyByRelayId.get(a)?.length ?? 0);
-    if (relayDiff !== 0) return relayDiff;
-    const directDiff = companionDirectRouteCount(b) - companionDirectRouteCount(a);
-    if (directDiff !== 0) return directDiff;
-    return nodeName(a).localeCompare(nodeName(b));
-  });
-  const fixedRelayHostIds = new Set<string>(fixedRelayIds.map((id) => hostIdOf(id)));
-  const poolsById = new Map((inventory.relayPools ?? []).map((p) => [p.id, p]));
-
-  const pureDirectLandingIds = [...twoHopByLandingId.keys()]
-    .filter((id) => !fixedRelayHostIds.has(hostIdOf(id)))
+  const directLandingIds = [...twoHopByLandingId.keys()]
     .sort(
       (a, b) =>
         (twoHopByLandingId.get(b)?.length ?? 0) - (twoHopByLandingId.get(a)?.length ?? 0) ||
         nodeName(a).localeCompare(nodeName(b)),
     );
-  const emittedDirectLandingIds = new Set<string>();
 
   // Geometry constants matching crisp B-draft proportions
   const SVG_WIDTH = 1360;
@@ -3633,7 +3186,6 @@ export function buildCorridorTopologyLayout(params: {
     });
 
     const hub: CorridorHubCard = {
-      kind: "pool",
       id: poolNode.id,
       pool: poolNode.pool,
       name: poolNode.name,
@@ -3649,7 +3201,6 @@ export function buildCorridorTopologyLayout(params: {
       statusText: `${poolNode.activeMemberCount}/${poolNode.pool.members.length} 成员可用`,
       statusTone: poolAllBlocked ? "bad" : blockedCount > 0 ? "warning" : poolNode.activeMemberCount > 0 ? "good" : "warning",
       subtitle: `${routes.length} 条已绑定三跳代理${blockedCount > 0 && !poolAllBlocked ? `（${blockedCount} 条受阻）` : ""} · ${observatoryText}`,
-      transitCount: routes.length,
       blocked: poolAllBlocked,
       observatoryText,
       members: memberRows,
@@ -3785,7 +3336,6 @@ export function buildCorridorTopologyLayout(params: {
         landingId,
         hostId: hostIdOf(landingId),
         name: nodeName(landingId),
-        sameHostDirectOut: false,
         x: EXIT_X,
         y,
         width: EXIT_W,
@@ -3872,7 +3422,6 @@ export function buildCorridorTopologyLayout(params: {
   const pushDirectCorridor = (
     landingId: string,
     edges: readonly TopologyTwoHopEdge[],
-    options?: { sameHostRelayId?: string; sharedRelayEntryHostIds?: ReadonlySet<string> },
   ) => {
     if (edges.length === 0) return;
     activeLandingIds.add(landingId);
@@ -3884,15 +3433,7 @@ export function buildCorridorTopologyLayout(params: {
       list.push(e);
       byEntry.set(e.entryId, list);
     }
-    const sharedRelayEntryHostIds = options?.sharedRelayEntryHostIds;
-    const entryIds = [...byEntry.keys()].sort((a, b) => {
-      if (sharedRelayEntryHostIds) {
-        const aShared = sharedRelayEntryHostIds.has(hostIdOf(a)) ? 0 : 1;
-        const bShared = sharedRelayEntryHostIds.has(hostIdOf(b)) ? 0 : 1;
-        if (aShared !== bShared) return aShared - bShared;
-      }
-      return nodeName(a).localeCompare(nodeName(b));
-    });
+    const entryIds = [...byEntry.keys()].sort((a, b) => nodeName(a).localeCompare(nodeName(b)));
 
     const ENTRY_H = 40;
     const ENTRY_GAP = 8;
@@ -3920,7 +3461,6 @@ export function buildCorridorTopologyLayout(params: {
     const uniqueRouteCount = uniqueRouteIds.length;
     const verifiedUniqueRouteCount = new Set(eligibleEdges.map((e) => e.route.id)).size;
     const dualEntryId = dualEntryByLanding.get(landingId);
-    const sameHostDirectOut = Boolean(options?.sameHostRelayId);
 
     const directBadgeText = partialWarning
       ? `双跳（${uniqueRouteCount} 条 · ${verifiedUniqueRouteCount} 可用）`
@@ -4027,13 +3567,12 @@ export function buildCorridorTopologyLayout(params: {
         landingId,
         hostId: hostIdOf(landingId),
         name: nodeName(landingId),
-        sameHostDirectOut,
         x: EXIT_X,
         y: exitY,
         width: EXIT_W,
         height: exitHeight,
         landingMembers,
-        badgeText: sameHostDirectOut ? "同机落地" : "落地",
+        badgeText: "落地",
         secondaryBadge: partialWarning
           ? `${uniqueRouteCount} 条 · ${verifiedUniqueRouteCount} 可用`
           : `${uniqueRouteCount} 条双跳代理`,
@@ -4042,9 +3581,7 @@ export function buildCorridorTopologyLayout(params: {
         latencyText,
         metaText: ready
           ? verifiedEnabledCount === edges.length
-            ? sameHostDirectOut
-              ? `● 节点就绪 · 与中转枢纽同主机`
-              : `● 节点就绪 · 全部 ${uniqueRouteCount} 条已核验启用`
+            ? `● 节点就绪 · 全部 ${uniqueRouteCount} 条已核验启用`
             : `● 节点就绪 · ${verifiedEnabledCount}/${edges.length} 条可用`
           : suspended
             ? "节点临时暂停"
@@ -4066,7 +3603,7 @@ export function buildCorridorTopologyLayout(params: {
       width: CORRIDOR_W,
       height: corridorH,
       title: `双跳代理 · ${nodeName(landingId)}`,
-      subtitle: `${entryIds.length} 个入口 → ${nodeName(landingId)}（${uniqueRouteCount} 条${sameHostDirectOut ? " · 落地与中转同主机" : ""}）`,
+      subtitle: `${entryIds.length} 个入口 → ${nodeName(landingId)}（${uniqueRouteCount} 条）`,
       entryGroup: {
         x: ENTRY_GROUP_X,
         y: entryGroupY,
@@ -4090,289 +3627,8 @@ export function buildCorridorTopologyLayout(params: {
     cursorY += corridorH + 16;
   };
 
-  // 2) Active Fixed-Relay Corridors (cleanly separated from any same-host direct-out corridor)
-  for (const relayId of fixedRelayIds) {
-    const relayEdges = legacyByRelayId.get(relayId) ?? [];
-    activeLandingIds.add(relayId);
-
-    const relayByEntry = new Map<string, TopologyLegacyEdge[]>();
-    const relayByExit = new Map<string, TopologyLegacyEdge[]>();
-    const uniqueRelayRoutesById = new Map<string, Route>();
-    for (const e of relayEdges) {
-      activeEntryIds.add(e.entryId);
-      activeLandingIds.add(e.landingId);
-      if (!uniqueRelayRoutesById.has(e.route.id)) uniqueRelayRoutesById.set(e.route.id, e.route);
-      const eg = relayByEntry.get(e.entryId) ?? [];
-      eg.push(e);
-      relayByEntry.set(e.entryId, eg);
-      const lg = relayByExit.get(e.landingId) ?? [];
-      lg.push(e);
-      relayByExit.set(e.landingId, lg);
-    }
-
-    const relayEntryIds = [...relayByEntry.keys()].sort((a, b) => nodeName(a).localeCompare(nodeName(b)));
-    const exitIds = [...relayByExit.keys()].sort(
-      (a, b) => (relayByExit.get(b)?.length ?? 0) - (relayByExit.get(a)?.length ?? 0) || nodeName(a).localeCompare(nodeName(b)),
-    );
-
-    const uniqueRelayRoutes = [...uniqueRelayRoutesById.values()];
-    const hubRelayRouteCount = uniqueRelayRoutes.length;
-    const pendingCutoverRoutes = uniqueRelayRoutes.filter((r) => Boolean(r.pendingLegacyCutover || r.pendingRelayPoolId));
-    const pendingPoolIds = [
-      ...new Set(uniqueRelayRoutes.map((r) => r.pendingRelayPoolId).filter((id): id is string => Boolean(id))),
-    ];
-    const pendingPools = pendingPoolIds
-      .map((id) => poolsById.get(id))
-      .filter((p): p is RelayPoolView => Boolean(p));
-    const pendingBoundCount = pendingPools.reduce((sum, p) => sum + (pooledByPoolId.get(p.id)?.length ?? 0), 0);
-
-    let headerBadge: CorridorBlock["headerBadge"];
-    let pendingCutoverNote: CorridorHubCard["pendingCutoverNote"];
-    if (pendingCutoverRoutes.length > 0) {
-      headerBadge = {
-        text:
-          pendingPools.length > 0
-            ? `${pendingCutoverRoutes.length} 条待切换 · 中转池当前 ${pendingBoundCount} 条接入`
-            : `${pendingCutoverRoutes.length} 条待切换`,
-        tone: "warning",
-      };
-      if (pendingPools.length === 1) {
-        const plannedPool = pendingPools[0];
-        const activeMembers = plannedPool.members.filter(
-          (m) => !m.drained && !m.nodeSuspended && m.runtimeReady,
-        ).length;
-        const boundCount = pooledByPoolId.get(plannedPool.id)?.length ?? 0;
-        pendingCutoverNote = {
-          title: `预置中转池 · ${plannedPool.name}`,
-          detail: `${activeMembers}/${plannedPool.members.length} 成员可用 · 当前 ${boundCount} 条接入（仍走固定中转）`,
-        };
-      } else if (pendingPools.length > 1) {
-        pendingCutoverNote = {
-          title: `已关联 ${pendingPools.length} 个预置中转池`,
-          detail: `${pendingCutoverRoutes.length} 条待切换 · 当前 ${pendingBoundCount} 条接入池化`,
-        };
-      } else {
-        pendingCutoverNote = {
-          title: `${pendingCutoverRoutes.length} 条固定中转待切换`,
-          detail: "当前仍按固定单中转运行，尚未接入中转池",
-        };
-      }
-    }
-
-    const MULTI_H = 42;
-    const MULTI_GAP = 10;
-    const HUB_H = pendingCutoverNote ? 192 : 138;
-
-    const entriesInnerH = relayEntryIds.length * MULTI_H + Math.max(0, relayEntryIds.length - 1) * MULTI_GAP;
-    const entryGroupH = ENTRY_GROUP_HEADER_H + entriesInnerH + ENTRY_GROUP_PAD_BOTTOM;
-    const { height: rightItemsH, slots: exitSlots } = measureExitColumn(exitIds, 82, 16);
-
-    const bodyH = Math.max(entryGroupH, HUB_H + 20, rightItemsH);
-    const corridorH = 44 + bodyH + 18;
-    const bodyTop = cursorY + 40;
-    const entryGroupY = bodyTop + Math.round((bodyH - entryGroupH) / 2);
-    const entriesTop = entryGroupY + ENTRY_GROUP_HEADER_H;
-
-    const entryCards: CorridorEntryCard[] = [];
-    const exitCards: CorridorExitCard[] = [];
-    const paths: CorridorPathEdge[] = [];
-
-    const relayRt = runtimesById.get(relayId);
-    const relaySuspended = isSuspended(relayId);
-    const relayReady = Boolean(relayRt?.runtimeReady) && !relaySuspended;
-    const hubY = bodyTop + Math.round((bodyH - HUB_H) / 2);
-
-    const hub: CorridorHubCard = {
-      kind: "fixed-relay",
-      id: relayId,
-      hostId: hostIdOf(relayId),
-      runtimeId: relayId,
-      name: nodeName(relayId),
-      x: HUB_X,
-      y: hubY,
-      width: HUB_W,
-      height: HUB_H,
-      badgeText: "当前运行 · 固定中转枢纽",
-      statusText: relayReady ? "● 节点就绪" : relaySuspended ? "节点暂停" : "节点未就绪",
-      statusTone: relayReady ? "good" : relaySuspended ? "warning" : "muted",
-      subtitle: `经固定单中转转发至 ${exitIds.length} 个固定出口（${hubRelayRouteCount} 条）`,
-      transitCount: hubRelayRouteCount,
-      blocked: false,
-      pendingCutoverNote,
-      members: [],
-      routeIds: uniqueRelayRoutes.map((r) => r.id),
-    };
-
-    relayEntryIds.forEach((entryId, idx) => {
-      const rList = relayByEntry.get(entryId) ?? [];
-      const rt = runtimesById.get(entryId);
-      const suspended = isSuspended(entryId);
-      const ready = Boolean(rt?.runtimeReady) && !suspended;
-      const relayEligible = rList.some(isLegacyEdgeFlowEligible);
-      const relayDisabled = rList.every((e) => !e.desiredEnabled);
-      const relayTone: CorridorPathTone = relayDisabled ? "muted" : relayEligible ? "relay" : "warning";
-
-      const y = entriesTop + idx * (MULTI_H + MULTI_GAP);
-      const cy = y + MULTI_H / 2;
-      const hubPortY =
-        relayEntryIds.length === 1
-          ? hubY + HUB_H / 2
-          : hubY + 34 + (idx / Math.max(1, relayEntryIds.length - 1)) * Math.max(24, HUB_H - 68);
-
-      const hideNative = rList.some((e) => e.route.hideNative);
-      const subParts: string[] = [`${rList.length} 条经固定中转`];
-      if (hideNative) subParts.push("隐藏单跳 VLESS");
-
-      entryCards.push({
-        key: `${relayId}:e:${entryId}`,
-        entryId,
-        hostId: hostIdOf(entryId),
-        name: nodeName(entryId),
-        x: ENTRY_X,
-        y,
-        width: ENTRY_W,
-        height: MULTI_H,
-        ready,
-        suspended,
-        sublabel: subParts.join(" · "),
-        hideNative,
-        tone: relayTone,
-        dualLandingId: dualLandingByEntry.get(entryId),
-        routeIds: [...new Set(rList.map((e) => e.route.id))],
-      });
-
-      const rExits = [...new Set(rList.map((e) => e.landingId))];
-      const eligibleRelayInRoutes = rList.filter(isLegacyEdgeFlowEligible).map((e) => e.route);
-      recordPathEligibleRoutes(eligibleRelayInRoutes);
-      paths.push({
-        id: `corridor-relay-in-${relayId}-${entryId}`,
-        d: corridorCubic(ENTRY_X + ENTRY_W, cy, HUB_X, hubPortY, 0.5),
-        kind: "relay",
-        tone: relayTone,
-        dashed: !relayEligible,
-        flowEligible: relayEligible,
-        traffic: aggregateCorridorPathTraffic(eligibleRelayInRoutes, routeTrafficById, { rejectIpv4Split: true }),
-        arrowEnd: false,
-        entryIds: [entryId],
-        hubId: relayId,
-        landingIds: rExits,
-        routeIds: [...new Set(rList.map((e) => e.route.id))],
-        dualHostMatched: Boolean(dualLandingByEntry.has(entryId) || rExits.some((l) => dualEntryByLanding.has(l))),
-      });
-    });
-
-    const exitY = bodyTop + Math.max(0, Math.round((bodyH - rightItemsH) / 2));
-    exitIds.forEach((landingId, idx) => {
-      const list = relayByExit.get(landingId) ?? [];
-      const rt = runtimesById.get(landingId);
-      const suspended = isSuspended(landingId);
-      const ready = Boolean(rt?.runtimeReady) && !suspended;
-      const eligible = list.some(isLegacyEdgeFlowEligible);
-      const allDisabled = list.every((e) => !e.desiredEnabled);
-      const tone: CorridorPathTone = allDisabled ? "muted" : eligible ? "relay" : "warning";
-      const dualEntryId = dualEntryByLanding.get(landingId);
-      const branchEntries = [...new Set(list.map((e) => e.entryId))];
-      const { height, landingMembers, offsetY } = exitSlots[idx];
-      const y = exitY + offsetY;
-      const cy = y + height / 2;
-      const hubOutY =
-        exitIds.length === 1
-          ? hubY + Math.round(HUB_H / 2)
-          : hubY + 38 + (idx / Math.max(1, exitIds.length - 1)) * Math.max(24, HUB_H - 76);
-
-      exitCards.push({
-        key: `${relayId}:l:${landingId}`,
-        landingId,
-        hostId: hostIdOf(landingId),
-        name: nodeName(landingId),
-        sameHostDirectOut: false,
-        x: EXIT_X,
-        y,
-        width: EXIT_W,
-        height,
-        landingMembers,
-        badgeText: "固定出口",
-        secondaryBadge: `${list.length} 条固定中转`,
-        secondaryBadgeTone: tone,
-        subtitle: `来自 ${branchEntries.length} 个入口 · 经固定中转`,
-        metaText: ready ? (allDisabled ? "线路已停用" : "● 节点就绪 · 已配置启用") : suspended ? "节点临时暂停" : "节点未就绪",
-        ready,
-        suspended,
-        blocked: false,
-        tone,
-        dualEntryId,
-        routeIds: [...new Set(list.map((e) => e.route.id))],
-      });
-
-      const eligibleRelayOutRoutes = list.filter(isLegacyEdgeFlowEligible).map((e) => e.route);
-      recordPathEligibleRoutes(eligibleRelayOutRoutes);
-      paths.push({
-        id: `corridor-relay-out-${relayId}-${landingId}`,
-        d: corridorCubic(HUB_X + HUB_W, hubOutY, EXIT_X - 4, cy, 0.45),
-        kind: "relay",
-        tone,
-        dashed: !eligible,
-        flowEligible: eligible,
-        traffic: aggregateCorridorPathTraffic(eligibleRelayOutRoutes, routeTrafficById, { rejectIpv4Split: true }),
-        arrowEnd: true,
-        entryIds: branchEntries,
-        hubId: relayId,
-        landingIds: [landingId],
-        routeIds: [...new Set(list.map((e) => e.route.id))],
-        dualHostMatched: Boolean(dualEntryId || branchEntries.some((e) => dualLandingByEntry.has(e))),
-        badge: {
-          x: RIGHT_BADGE_X,
-          y: hubOutY + (cy - hubOutY) * 0.6,
-          text: `${list.length} 条`,
-          tone,
-        },
-      });
-    });
-
-    corridors.push({
-      id: `corridor-relay-${relayId}`,
-      kind: "fixed-relay",
-      x: CORRIDOR_X,
-      y: cursorY,
-      width: CORRIDOR_W,
-      height: corridorH,
-      title: `固定中转走廊 · ${nodeName(relayId)}`,
-      subtitle: `${relayEntryIds.length} 个入口 → 经固定中转去往 ${exitIds.length} 个固定出口（${hubRelayRouteCount} 条）`,
-      headerBadge,
-      entryGroup: {
-        x: ENTRY_GROUP_X,
-        y: entryGroupY,
-        width: ENTRY_GROUP_W,
-        height: entryGroupH,
-        label: `中转入口 · ${relayEntryIds.length} 台`,
-        tone: "relay",
-      },
-      entries: entryCards,
-      hub,
-      exits: exitCards,
-      paths,
-    });
-    cursorY += corridorH + 16;
-
-    // Companion independent direct-out corridor(s) when the same physical host also terminates direct 2-hop routes
-    const companionDirectLandings = directLandingsByHostId.get(hostIdOf(relayId)) ?? [];
-    const sharedRelayEntryHostIds = new Set(relayEntryIds.map((id) => hostIdOf(id)));
-    for (const companionLandingId of companionDirectLandings) {
-      if (emittedDirectLandingIds.has(companionLandingId)) continue;
-      const sameHostDirectEdges = twoHopByLandingId.get(companionLandingId);
-      if (!sameHostDirectEdges || sameHostDirectEdges.length === 0) continue;
-      emittedDirectLandingIds.add(companionLandingId);
-      pushDirectCorridor(companionLandingId, sameHostDirectEdges, {
-        sameHostRelayId: relayId,
-        sharedRelayEntryHostIds,
-      });
-    }
-  }
-
-  // 3) Remaining Direct 2-Hop Corridors (one independent corridor per direct landing)
-  for (const landingId of pureDirectLandingIds) {
-    if (emittedDirectLandingIds.has(landingId)) continue;
-    emittedDirectLandingIds.add(landingId);
+  // 2) Direct two-hop corridors
+  for (const landingId of directLandingIds) {
     pushDirectCorridor(landingId, twoHopByLandingId.get(landingId) ?? []);
   }
 
@@ -4380,13 +3636,8 @@ export function buildCorridorTopologyLayout(params: {
   // mark every additional geometric occurrence of the same physical host as a compact reference.
   const primaryHostIds = new Set<string>();
   for (const corridor of corridors) {
-    if (corridor.hub?.kind === "fixed-relay" && corridor.hub.hostId) {
-      primaryHostIds.add(corridor.hub.hostId);
-    }
-  }
-  for (const corridor of corridors) {
     for (const ex of corridor.exits) {
-      if (ex.sameHostDirectOut || primaryHostIds.has(ex.hostId)) {
+      if (primaryHostIds.has(ex.hostId)) {
         ex.isHostRef = true;
       } else {
         primaryHostIds.add(ex.hostId);
@@ -4505,9 +3756,8 @@ export function buildCorridorTopologyLayout(params: {
       entryRoleCount: entryRuntimes.length,
       landingRoleCount: landingRuntimes.length,
       dualRoleHosts,
-      totalRouteCount: directRoutes.length + fixedRelayRoutes.length + pooledRoutes.length,
+      totalRouteCount: directRoutes.length + pooledRoutes.length,
       directRouteCount: directRoutes.length,
-      fixedRelayRouteCount: fixedRelayRoutes.length,
       pooledRouteCount: pooledRoutes.length,
       activePoolCount: activePoolNodes.length,
       blockedPooledRouteCount,

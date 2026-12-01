@@ -160,12 +160,7 @@ export type RouteTrafficSample = {
 export type Route = {
   landingGroup?: LandingGroupBinding;
   udp?: boolean;
-  clientChainId?: string;
   relayPoolId?: string;
-  pendingRelayPoolId?: string;
-  pendingLegacyCutover?: boolean;
-  retiringLegacyTransport?: boolean;
-  relayId?: string;
   activeRelays?: number;
   activeRelayIds?: string[];
   landingAddress?: string;

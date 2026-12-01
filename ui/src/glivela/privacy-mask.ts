@@ -168,7 +168,6 @@ export function buildPrivacyIndex(params: {
   }
   for (const route of inventory?.routes ?? []) {
     if (route.relayPoolId) poolIdSet.add(route.relayPoolId);
-    if (route.pendingRelayPoolId) poolIdSet.add(route.pendingRelayPoolId);
   }
   const poolIds = [...poolIdSet].sort((a, b) => a.localeCompare(b));
   const poolLabels = new Map<string, string>();
@@ -230,7 +229,6 @@ export function buildPrivacyIndex(params: {
     recordNodeId(route.entryId);
     recordNodeId(route.egressId);
     recordNodeId(route.ipv4EgressId);
-    recordNodeId(route.relayId);
   }
   for (const pool of inventory?.relayPools ?? []) {
     for (const member of pool.members) recordNodeId(member.nodeId);

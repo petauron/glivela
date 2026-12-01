@@ -228,7 +228,7 @@ func ensurePooledRouteCredentials(nodes map[string]Node, m *glivela.ImportMateri
 	grantsByID := map[string]glivela.RouteGrant{}
 	for _, a := range m.Plan.Accounts {
 		for _, g := range a.Grants {
-			if !m.DeletedRoutes[g.ID] && (g.RelayPoolID != "" || m.PooledRoutes[g.ID].PendingLegacyCutover || m.LandingGroupBindings[g.ID].Revision != 0) {
+			if !m.DeletedRoutes[g.ID] && (g.RelayPoolID != "" || m.LandingGroupBindings[g.ID].Revision != 0) {
 				grantsByID[g.ID] = g
 			}
 		}
@@ -279,8 +279,8 @@ func ensurePooledRouteCredentials(nodes map[string]Node, m *glivela.ImportMateri
 	return nil
 }
 
-// twoHopEIHBindingReferenced reports whether any non-deleted grant, retiring
-// legacy three-hop transition, or active cutover still references this EIH binding.
+// twoHopEIHBindingReferenced reports whether a grant or cutover still
+// references this EIH binding.
 func twoHopEIHBindingReferenced(m glivela.ImportMaterial, b glivela.TwoHopEIHBinding, cutovers map[string]SocketCutover) bool {
 	for _, c := range cutovers {
 		for _, consumer := range c.Consumers {
@@ -299,13 +299,8 @@ func twoHopEIHBindingReferenced(m glivela.ImportMaterial, b glivela.TwoHopEIHBin
 				if !ok || r.AccountID != g.AccountID || r.EntryID != g.EntryID || r.EgressID != g.EgressID || g.EgressID != b.EgressID {
 					continue
 				}
-				if g.RelayPoolID == "" && g.ClientChainID == r.Peer.ClientChainID {
+				if g.RelayPoolID == "" && g.ClientChainID == "" {
 					return true
-				}
-				if r.Peer.Relay != nil && g.RelayPoolID != "" {
-					if pr, ok := m.PooledRoutes[g.ID]; ok && pr.RetiringLegacyTransport && pr.LegacyTransportID == r.ID {
-						return true
-					}
 				}
 			} else if g.RelayPoolID == "" && g.ClientChainID == "" && (g.EgressID == b.EgressID || g.IPv4EgressID == b.EgressID) {
 				return true
@@ -315,11 +310,9 @@ func twoHopEIHBindingReferenced(m glivela.ImportMaterial, b glivela.TwoHopEIHBin
 	return false
 }
 
-// twoHopEIHBindingActive computes live EIH user activation and UDP permission
-// strictly from currently enabled grants (including a cut-over legacy three-hop
-// landing retained until the entry confirms its RelayPool receipt) so disabling
-// a grant or revoking UDP takes effect immediately, even mid-cutover.
-func twoHopEIHBindingActive(nodes map[string]Node, m glivela.ImportMaterial, grants map[string]glivela.RouteGrant, b glivela.TwoHopEIHBinding, now time.Time) (active bool, udp bool) {
+// twoHopEIHBindingActive derives live EIH activation and UDP permission from
+// enabled grants, including during a socket cutover.
+func twoHopEIHBindingActive(nodes map[string]Node, m glivela.ImportMaterial, grants map[string]glivela.RouteGrant, b glivela.TwoHopEIHBinding) (active bool, udp bool) {
 	foundEntry := false
 	for _, n := range nodes {
 		if n.ID == b.EntryID && n.Desired.Entry != nil && !entryRetired(m, n.ID) {
@@ -339,13 +332,7 @@ func twoHopEIHBindingActive(nodes map[string]Node, m glivela.ImportMaterial, gra
 			if !ok || r.AccountID != g.AccountID || r.EntryID != g.EntryID || r.EgressID != g.EgressID || g.EgressID != b.EgressID {
 				continue
 			}
-			matched := g.RelayPoolID == "" && g.ClientChainID == r.Peer.ClientChainID
-			if !matched && r.Peer.Relay != nil && g.RelayPoolID != "" {
-				if pr, ok := m.PooledRoutes[g.ID]; ok && pr.RetiringLegacyTransport && pr.LegacyTransportID == r.ID && isRetainedLegacyThreeHop(nodes, m, r.ID, now) {
-					matched = true
-				}
-			}
-			if !matched {
+			if g.RelayPoolID != "" || g.ClientChainID != "" {
 				continue
 			}
 			active = true
@@ -415,7 +402,7 @@ func gcUnreferencedRelayPoolCredentials(m *glivela.ImportMaterial, nodes map[str
 	grantsByID := map[string]glivela.RouteGrant{}
 	for _, a := range m.Plan.Accounts {
 		for _, g := range a.Grants {
-			if !m.DeletedRoutes[g.ID] && (g.RelayPoolID != "" || m.PooledRoutes[g.ID].PendingLegacyCutover || m.LandingGroupBindings[g.ID].Revision != 0) {
+			if !m.DeletedRoutes[g.ID] && (g.RelayPoolID != "" || m.LandingGroupBindings[g.ID].Revision != 0) {
 				grantsByID[g.ID] = g
 			}
 		}
@@ -671,7 +658,7 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 	slices.Sort(bindingIDs)
 	for _, id := range bindingIDs {
 		b := m.TwoHopEIHBindings[id]
-		active, udp := twoHopEIHBindingActive(nodes, m, serverGrants, b, now)
+		active, udp := twoHopEIHBindingActive(nodes, m, serverGrants, b)
 		if !active {
 			continue
 		}
@@ -692,9 +679,7 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 		}
 	}
 
-	// Compute relay & landing EIH users for all active pooled grants (including
-	// PendingLegacyCutover routes so downstream EIH 24000 receipts can be gathered
-	// before switching the live entry away from its legacy three-hop path).
+	// Compute relay and landing EIH users for active pooled grants.
 	routeIDs := make([]string, 0, len(m.PooledRoutes))
 	for id := range m.PooledRoutes {
 		routeIDs = append(routeIDs, id)
@@ -771,12 +756,10 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 				UDP:      g.UDP,
 				EgressIP: pr.EgressIP,
 			}
-			relayReadyForPending := !pr.PendingLegacyCutover || relay.MaxLandingRenderVersion >= landing.RenderVersion
-			targetReadyForPending := !pr.PendingLegacyCutover || target.MaxLandingRenderVersion >= landing.RenderVersion
-			if relayReadyForPending && !socketOccupiedBySingleUser(*relay.Desired.Landing, relayIngress) && !activeListenerCutoverBlocked(cutovers, member.NodeID, relayIngress) {
+			if !socketOccupiedBySingleUser(*relay.Desired.Landing, relayIngress) && !activeListenerCutoverBlocked(cutovers, member.NodeID, relayIngress) {
 				addRelayTarget(member.NodeID, relayIngress, relayUser, landing.EIHRelayTarget{Address: pr.LandingAddress, Port: glivela.RelayPoolPort})
 			}
-			if targetReadyForPending && !socketOccupiedBySingleUser(*target.Desired.Landing, pr.LandingAddress) && !activeListenerCutoverBlocked(cutovers, pr.EgressID, pr.LandingAddress) {
+			if !socketOccupiedBySingleUser(*target.Desired.Landing, pr.LandingAddress) && !activeListenerCutoverBlocked(cutovers, pr.EgressID, pr.LandingAddress) {
 				if err := addLandingUser(pr.EgressID, pr.LandingAddress, landingUser); err != nil {
 					return false, err
 				}
@@ -1115,8 +1098,6 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 			}
 		}
 
-		// Clean up any retired single-relay three-hop legacy peers once their
-		// explicit cutover has completed; never strip a PendingLegacyCutover peer.
 		retiredPeers := retiredFixedLandingPeers(plan.Grants, m)
 		for _, peer := range plan.Peers {
 			if _, enrolled := byID[peer.EgressID].RouteEntries[node.ID]; enrolled {
@@ -1124,13 +1105,13 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 			}
 		}
 		plan.Peers = slices.DeleteFunc(plan.Peers, func(p glivela.RoutePeer) bool {
-			return retiredPeers[p.PeerKey()] || p.Relay != nil && !isPendingLegacyThreeHop(m, p.Transport.ClientListenerID)
+			return retiredPeers[p.PeerKey()]
 		})
 		if len(plan.Peers) == 0 {
 			plan.Peers = nil
 		}
 		network.Peers = slices.DeleteFunc(network.Peers, func(p EntryPeer) bool {
-			return retiredPeers[p.PeerKey()] || p.RelayIdentity != nil && !isPendingLegacyThreeHop(m, p.ClientChainID)
+			return retiredPeers[p.PeerKey()]
 		})
 		if len(network.Peers) == 0 {
 			network.Peers = nil
@@ -1168,213 +1149,6 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 		changed = true
 	}
 	return changed, nil
-}
-
-// CutoverLegacyPooledRoute switches a migrated v1 three-hop grant from its
-// retained legacy single-relay runtime onto its v2 RelayPool ONLY after BOTH
-// the relay and downstream landing have confirmed applied EIH 24000 receipts
-// and the entry reports RelayPool render capability. Existing traffic stays on
-// the legacy three-hop path whenever the relay is offline or port 24000 is
-// still occupied.
-func (s *Store) CutoverLegacyPooledRoute(ctx context.Context, grantID string) (AccountChangeResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	refused := errors.New("control: legacy three-hop cutover not ready")
-	if ctx.Err() != nil {
-		return AccountChangeResult{}, ctx.Err()
-	}
-	if !glivela.ValidIdentifier(grantID) || s.business == nil || s.business.faulted || s.business.material.Ownership == nil || s.business.material.ServerTransportVersion != glivela.CurrentServerTransportVersion {
-		return AccountChangeResult{}, refused
-	}
-	now := time.Now().UTC()
-	next := s.business.material
-	pr, ok := next.PooledRoutes[grantID]
-	if !ok || !pr.PendingLegacyCutover || next.DeletedRoutes[grantID] {
-		return AccountChangeResult{}, refused
-	}
-	pool, hasPool := next.RelayPools[pr.RelayPoolID]
-	if !hasPool {
-		return AccountChangeResult{}, refused
-	}
-	byID := make(map[string]Node, len(s.nodes))
-	for _, n := range s.nodes {
-		byID[n.ID] = n
-	}
-	entry, hasEntry := byID[pr.EntryID]
-	target, hasTarget := byID[pr.EgressID]
-	if !hasEntry || entry.Desired.Entry == nil || !hasTarget || target.Desired.Landing == nil || target.CertificateID != pr.LandingCertificateID {
-		return AccountChangeResult{}, refused
-	}
-	if !entrySupportsRelayPool(entry, now) || !landingSupportsEIH(target, now) || s.suspended(entry.ID, now) || s.suspended(target.ID, now) || socketOccupiedBySingleUser(*target.Desired.Landing, pr.LandingAddress) {
-		return AccountChangeResult{}, refused
-	}
-	for _, c := range s.socketCutovers {
-		if c.TargetNodeID == pr.EgressID && c.Address == pr.LandingAddress {
-			return AccountChangeResult{}, errors.New("control: active socket cutover must finish before legacy three-hop cutover")
-		}
-		for _, consumer := range c.Consumers {
-			if (pr.LegacyTransportID != "" && consumer.ServerTransportID == pr.LegacyTransportID) || consumer.GrantID == grantID {
-				return AccountChangeResult{}, errors.New("control: active socket cutover must finish before legacy three-hop cutover")
-			}
-		}
-	}
-
-	// Verify at least one compatible pool member AND target landing already have
-	// fresh applied EIH 24000 receipts so entry switches straight to a live candidate.
-	_, serverGrants, err := effectiveBusinessCredentials(next, now)
-	if err != nil {
-		return AccountChangeResult{}, err
-	}
-	g, hasGrant := serverGrants[grantID]
-	if !hasGrant || !g.Enabled || !g.Route.Enabled {
-		return AccountChangeResult{}, refused
-	}
-	cfg := entryEffectiveRelayConfig(entry, next)
-	readyCandidates := 0
-	for _, member := range pool.Members {
-		if member.IsDrained(now) || s.suspended(member.NodeID, now) || entryRetired(next, member.NodeID) {
-			continue
-		}
-		relay, hasRelay := byID[member.NodeID]
-		if !hasRelay || relay.Desired.Landing == nil || relay.CertificateID != member.CertificateID || !landingSupportsEIH(relay, now) {
-			continue
-		}
-		entrySrc, relayIngress, _, relayEgress, _, compat := resolveRelayMemberHops(entry, cfg, member, pr)
-		if !compat || socketOccupiedBySingleUser(*relay.Desired.Landing, relayIngress) {
-			continue
-		}
-		edgeCredID := relayEdgeCredentialID(pr.EntryID, pr.AccountID, member.NodeID, entrySrc, relayIngress, relayEgress, g.UDP)
-		hopCredID := landingHopCredentialID(pr.EntryID, pr.AccountID, member.NodeID, relayEgress, pr.EgressID, pr.LandingAddress, pr.EgressIP, g.UDP)
-		edgeSecret := next.RelayPoolCredentials[edgeCredID]
-		hopSecret := next.RelayPoolCredentials[hopCredID]
-		if edgeSecret == "" || hopSecret == "" {
-			continue
-		}
-		// Verify applied EIH users exist on BOTH relay (covering target) and target landing.
-		relayReady := runtimeFresh(relay, now) && relay.Receipt != nil && relay.Receipt.ManagementIdentity != nil && relay.Receipt.ManagementIdentity.Address == relay.Desired.Landing.Address
-		if relayReady {
-			foundRelayUser := false
-			for _, l := range relay.Desired.Landing.EIHListeners {
-				if l.Address != relayIngress || l.Port != glivela.RelayPoolPort {
-					continue
-				}
-				for _, u := range l.Users {
-					if u.ID == edgeCredID && u.Role == "relay" && u.Key == edgeSecret && u.Source == entrySrc && u.EgressIP == relayEgress && slices.Contains(u.RelayTargets, landing.EIHRelayTarget{Address: pr.LandingAddress, Port: glivela.RelayPoolPort}) {
-						foundRelayUser = true
-					}
-				}
-			}
-			relayReady = foundRelayUser
-		}
-		landingUser := landing.EIHUser{
-			ID:       hopCredID,
-			Email:    eihUserEmail(hopCredID),
-			Key:      hopSecret,
-			Source:   relayEgress,
-			Role:     "landing",
-			UDP:      g.UDP,
-			EgressIP: pr.EgressIP,
-		}
-		if relayReady && nodeHasAppliedEIHUser(target, pr.LandingCertificateID, pr.LandingAddress, landingUser, now) {
-			readyCandidates++
-		}
-	}
-	if readyCandidates == 0 {
-		return AccountChangeResult{}, errors.New("control: downstream EIH 24000 receipts pending; keeping legacy three-hop active")
-	}
-
-	// Atomically rebind the grant from legacy ClientChainID -> RelayPoolID.
-	accounts := slices.Clone(next.Plan.Accounts)
-	rebound := false
-	for i := range accounts {
-		if accounts[i].Account.ID != pr.AccountID {
-			continue
-		}
-		accounts[i].Grants = slices.Clone(accounts[i].Grants)
-		for j := range accounts[i].Grants {
-			if accounts[i].Grants[j].ID != grantID {
-				continue
-			}
-			if accounts[i].Grants[j].DesiredRev == math.MaxUint64 || accounts[i].Account.DesiredRevision == math.MaxUint64 {
-				return AccountChangeResult{}, refused
-			}
-			accounts[i].Grants[j].ClientChainID = ""
-			accounts[i].Grants[j].RelayPoolID = pr.RelayPoolID
-			accounts[i].Grants[j].DesiredRev++
-			accounts[i].Account.DesiredRevision++
-			rebound = true
-		}
-	}
-	if !rebound {
-		return AccountChangeResult{}, refused
-	}
-	next.Plan, err = glivela.PlanImport(accounts)
-	if err != nil {
-		return AccountChangeResult{}, err
-	}
-	next.PooledRoutes = maps.Clone(next.PooledRoutes)
-	pr.PendingLegacyCutover = false
-	pr.RetiringLegacyTransport = pr.LegacyTransportID != ""
-	next.PooledRoutes[grantID] = pr
-	// Retain the legacy ServerTransport until the cut-over entry confirms an
-	// applied receipt for its new RelayPool revision so relay/landing keep their
-	// legacy listeners AND fresh EIH receipts intact during entry switchover.
-	if err := ensurePooledRouteCredentials(s.nodes, &next); err != nil {
-		return AccountChangeResult{}, err
-	}
-	gcUnreferencedRelayPoolCredentials(&next, s.nodes, s.socketCutovers)
-	projected, changed, err := s.projectBusinessLocked(s.nodes, next, now)
-	if err != nil {
-		return AccountChangeResult{}, err
-	}
-	if err := s.saveOwnedBusinessLocked(next); err != nil {
-		return AccountChangeResult{}, err
-	}
-	if changed {
-		if err := s.commit(projected); err != nil {
-			return AccountChangeResult{}, err
-		}
-	}
-	return s.accountChangeResult(pr.AccountID, now), nil
-}
-
-// retireCompletedLegacyThreeHops removes legacy single-relay ServerTransports
-// and clears RetiringLegacyTransport flags only after explicit cutover AND
-// fresh applied receipts on every cut-over entry.
-func retireCompletedLegacyThreeHops(m *glivela.ImportMaterial, nodes map[string]Node, now time.Time) bool {
-	if len(m.ServerTransports) == 0 && len(m.PooledRoutes) == 0 {
-		return false
-	}
-	retiredIDs := map[string]bool{}
-	for id, r := range m.ServerTransports {
-		if (r.Peer.Relay != nil || r.RelayListener != nil) && !isRetainedLegacyThreeHop(nodes, *m, id, now) {
-			retiredIDs[id] = true
-		}
-	}
-	retiringCleared := false
-	for grantID, pr := range m.PooledRoutes {
-		if pr.RetiringLegacyTransport && !isRetainedLegacyThreeHop(nodes, *m, pr.LegacyTransportID, now) {
-			if !retiringCleared {
-				m.PooledRoutes = maps.Clone(m.PooledRoutes)
-				retiringCleared = true
-			}
-			pr.RetiringLegacyTransport = false
-			m.PooledRoutes[grantID] = pr
-		}
-	}
-	if len(retiredIDs) == 0 && !retiringCleared {
-		return false
-	}
-	if len(retiredIDs) > 0 {
-		m.ServerTransports = maps.Clone(m.ServerTransports)
-		for id := range retiredIDs {
-			delete(m.ServerTransports, id)
-		}
-		if len(m.ServerTransports) == 0 {
-			m.ServerTransports = nil
-		}
-	}
-	return true
 }
 
 // ChangeRelayPool creates, updates (including member reorder, strategy edits,
