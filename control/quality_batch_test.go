@@ -73,6 +73,7 @@ func TestQualityTargetKeepsSameRuntimeOnDualRoleHost(t *testing.T) {
 				Reality: glivela.RealityEndpoint{EntryID: entry.ID, AdvertiseHost: address}, ServiceID: "service",
 			}},
 			References: glivela.ImportReferences{
+				Nodes:        map[string]glivela.ImportNode{exit.ID: {ServiceAddress: address}},
 				Services:     map[string]glivela.ImportService{"service": {ApplicationID: "app"}},
 				Applications: map[string]glivela.ImportApplication{"app": {NodeID: exit.ID}},
 			},
