@@ -189,8 +189,9 @@ it("renders distinct state-specific guidance for empty, awaiting-handover, and s
  } finally { await act(async () => root.unmount()); div.remove(); vi.unstubAllGlobals(); }
 });
 
-it("targets only due outlets by default and includes fresh outlets when their host is selected", async () => {
+it("targets only due outlets by default and supports explicit retests and selected hosts", async () => {
  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+ vi.stubGlobal("crypto", {getRandomValues: crypto.getRandomValues.bind(crypto)});
  const inventory: Inventory = {
   state: "owned", accounts: [], endpoints: [], routes: [],
   nodes: [{ id: "host-dual", name: "Dual Stack Example" }],
@@ -227,13 +228,22 @@ it("targets only due outlets by default and includes fresh outlets when their ho
   expect(document.querySelector(".gl-node-confirmation")?.textContent).toContain("1 个节点 · 1 个可检测出口");
   await click(document, "开始检测");
   expect(startBatch.mock.calls[0]?.[0]).toMatchObject({onlyDue: true, targets: [{address: v6.address}]});
+  expect(startBatch.mock.calls[0]?.[0].id).toMatch(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+  await click(document, "取消");
+  const batchMenu = container.querySelector<HTMLButtonElement>('[aria-label="更多检测操作"]')!;
+  await act(async () => batchMenu.click());
+  const retest = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  expect(retest.textContent).toBe("重测筛选全部（2）");
+  await act(async () => retest.click());
+  await click(document, "开始检测");
+  expect(startBatch.mock.calls[1]?.[0]).toMatchObject({onlyDue: false, targets: [{address: v4.address}, {address: v6.address}]});
   await click(document, "取消");
   const checkbox = container.querySelector<HTMLElement>('[aria-label="勾选 Dual Stack Example"]')!;
   await act(async () => checkbox.click());
   await click(container, "检测选中（2）");
   expect(document.querySelector(".gl-node-confirmation")?.textContent).toContain("1 个节点 · 2 个可检测出口");
   await click(document, "开始检测");
-  expect(startBatch.mock.calls[1]?.[0]).toMatchObject({onlyDue: false, targets: [{address: v4.address}, {address: v6.address}]});
+  expect(startBatch.mock.calls[2]?.[0]).toMatchObject({onlyDue: false, targets: [{address: v4.address}, {address: v6.address}]});
  } finally {
   await act(async () => root.unmount());
   container.remove();

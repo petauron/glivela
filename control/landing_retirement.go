@@ -562,7 +562,8 @@ func (s *Store) cleanLandingHistoryLocked(id string) error {
 	}
 	before := len(history.Checks)
 	history.Checks = slices.DeleteFunc(history.Checks, func(c QualityCheck) bool { return c.NodeID == id })
-	if len(history.Checks) != before {
+	batchChanged := history.removeRetiredBatchItems(id)
+	if len(history.Checks) != before || batchChanged {
 		if err := s.saveQualityLocked(history); err != nil {
 			return err
 		}

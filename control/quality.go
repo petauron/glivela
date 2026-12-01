@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	glivela "github.com/petauron/glivela"
@@ -152,10 +153,18 @@ func (s *Store) saveQualityLocked(h QualityHistory) error {
 // detector contacts fixed providers and must prove the same actual source IP.
 // They never grant proxy, transport, configuration or publication authority.
 func (s *Store) qualityTargetsLocked(checks []QualityCheck, now time.Time) []QualityTarget {
+	return slices.DeleteFunc(s.qualityCandidatesLocked(checks, now), func(target QualityTarget) bool {
+		return !qualityPublic(target.Address)
+	})
+}
+
+func (s *Store) qualityCandidatesLocked(checks []QualityCheck, now time.Time) []QualityTarget {
 	out := []QualityTarget{}
 	seen := map[string]bool{}
 	available := make(map[string]bool, len(s.nodes))
+	nodes := make([]Node, 0, len(s.nodes))
 	for cert, node := range s.nodes {
+		nodes = append(nodes, node)
 		last := s.qualityPolls[cert]
 		available[node.ID] = !last.IsZero() && now.Sub(last) < 20*time.Second &&
 			!node.ReportedAt.IsZero() && now.Sub(node.ReportedAt) < time.Minute
@@ -168,15 +177,20 @@ func (s *Store) qualityTargetsLocked(checks []QualityCheck, now time.Time) []Qua
 	}
 	add := func(node, runtime, address string) {
 		key := node + "/" + address
-		if qualityPublic(address) && !seen[key] {
+		if !seen[key] {
 			seen[key] = true
 			out = append(out, QualityTarget{NodeID: node, RuntimeID: runtime, Address: address, Available: available[runtime]})
 		}
 	}
-	for _, n := range s.nodes {
+	// An explicit landing egress takes precedence over entry address hints.
+	// Resolve any remaining ties by runtime ID so polls cannot swap identities.
+	slices.SortFunc(nodes, func(a, b Node) int { return strings.Compare(a.ID, b.ID) })
+	for _, n := range nodes {
 		if n.Desired.Landing != nil {
 			add(n.ID, n.ID, n.Desired.Landing.EgressIP)
 		}
+	}
+	for _, n := range nodes {
 		if n.Desired.Entry != nil && s.business != nil {
 			for _, e := range s.business.material.Endpoints {
 				if e.Reality.EntryID != n.ID || e.Retired {
@@ -267,7 +281,7 @@ func (s *Store) manageQuality(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "quality batch changed or active", http.StatusConflict)
 				return
 			}
-			h.Batch = s.prepareQualityBatch(*in.Batch, targetByKey, h.Checks, now)
+			h.Batch = s.prepareQualityBatch(*in.Batch, targetByKey, h, now)
 			for _, item := range h.Batch.Items {
 				if item.State == "queued" {
 					wake = append(wake, item.Certificate)

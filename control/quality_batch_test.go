@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	glivela "github.com/petauron/glivela"
 	"github.com/petauron/glivela/ipquality"
+	"github.com/petauron/glivela/landing"
 )
 
 func TestQualityBatchWaitsForSiblingLease(t *testing.T) {
@@ -56,5 +58,77 @@ func TestQualityBatchRetainsPreviousReportOnRecheck(t *testing.T) {
 	}
 	if len(h.Checks) != 1 || h.Checks[0].ID != record.ID || h.Checks[0].Report != report || h.Checks[0].CheckedAt != "2026-01-01T00:00:00Z" {
 		t.Fatal("a new check must retain the existing report time for the exact outlet")
+	}
+}
+
+func TestQualityTargetKeepsSameRuntimeOnDualRoleHost(t *testing.T) {
+	const address = "192.0.2.2"
+	now := time.Now()
+	entry := Node{ID: "entry", Desired: Desired{Entry: &glivela.XrayPlan{}}, ReportedAt: now}
+	exit := Node{ID: "host", Desired: Desired{Landing: &landing.Plan{EgressIP: address}}, ReportedAt: now}
+	s := &Store{
+		nodes: map[string]Node{"entry-cert": entry, "landing-cert": exit},
+		business: &businessState{material: glivela.ImportMaterial{
+			Endpoints: []glivela.ImportEndpoint{{
+				Reality: glivela.RealityEndpoint{EntryID: entry.ID, AdvertiseHost: address}, ServiceID: "service",
+			}},
+			References: glivela.ImportReferences{
+				Services:     map[string]glivela.ImportService{"service": {ApplicationID: "app"}},
+				Applications: map[string]glivela.ImportApplication{"app": {NodeID: exit.ID}},
+			},
+		}},
+	}
+	for range 30 {
+		targets := s.qualityCandidatesLocked(nil, now)
+		if len(targets) != 1 || targets[0].RuntimeID != exit.ID || targets[0].Address != address {
+			t.Fatalf("exact landing outlet must have a stable runtime: %+v", targets)
+		}
+	}
+}
+
+func TestQualityBatchQueuesFailedOutletWithOlderFreshReport(t *testing.T) {
+	now := time.Now().UTC()
+	target := qualityBatchTarget{NodeID: "host", RuntimeID: "runtime", Address: "192.0.2.2"}
+	node := Node{ID: target.RuntimeID, CertificateID: strings.Repeat("a", 64)}
+	node.Desired.Revision = 1
+	s := &Store{nodes: map[string]Node{node.CertificateID: node}}
+	history := QualityHistory{
+		Checks: []QualityCheck{{
+			NodeID: target.NodeID, Address: target.Address, State: "succeeded",
+			Report:    &ipquality.Report{Address: target.Address},
+			CheckedAt: now.Add(-2 * time.Minute).Format(time.RFC3339Nano),
+			UpdatedAt: now.Add(-2 * time.Minute).Format(time.RFC3339Nano),
+		}},
+		Batch: &qualityBatch{CreatedAt: now.Add(-time.Minute), Items: []qualityBatchItem{{
+			qualityBatchResult: qualityBatchResult{qualityBatchTarget: target, State: "failed", Error: "target_unavailable"},
+		}}},
+	}
+	targets := map[string]QualityTarget{target.key(): {NodeID: target.NodeID, RuntimeID: target.RuntimeID, Address: target.Address, Available: true}}
+	request := qualityBatchRequest{OnlyDue: true, Targets: []qualityBatchTarget{target}}
+	if item := s.prepareQualityBatch(request, targets, history, now).Items[0]; item.State != "queued" {
+		t.Fatalf("failed before claiming must remain due even with a fresh older report: %+v", item)
+	}
+	history.Checks[0].UpdatedAt = now.Format(time.RFC3339Nano)
+	if item := s.prepareQualityBatch(request, targets, history, now).Items[0]; item.Error != "already_current" {
+		t.Fatalf("a newer success must supersede the failed attempt: %+v", item)
+	}
+}
+
+func TestPermanentRetirementRemovesOnlyItsQualityBatchItems(t *testing.T) {
+	const retired = "retired-entry"
+	now := time.Now()
+	history := QualityHistory{Version: 1, Batch: &qualityBatch{
+		ID: "11111111-1111-4111-8111-111111111111", CreatedAt: now,
+		Items: []qualityBatchItem{
+			{qualityBatchResult: qualityBatchResult{qualityBatchTarget: qualityBatchTarget{NodeID: "retired-host", RuntimeID: retired, Address: "192.0.2.2"}, State: "failed"}},
+			{qualityBatchResult: qualityBatchResult{qualityBatchTarget: qualityBatchTarget{NodeID: "surviving-host", RuntimeID: "surviving-runtime", Address: "192.0.2.3"}, State: "succeeded"}},
+		},
+	}}
+	survivor := history.Batch.Items[1]
+	if !history.removeRetiredBatchItems(retired) || history.Batch == nil || len(history.Batch.Items) != 1 || history.Batch.Items[0] != survivor {
+		t.Fatalf("retirement must remove only the former runtime's result: %+v", history.Batch)
+	}
+	if !history.removeRetiredBatchItems(survivor.NodeID) || history.Batch != nil {
+		t.Fatal("the batch must be cleared when its last host is removed")
 	}
 }

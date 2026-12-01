@@ -10,6 +10,7 @@ transport is only an authenticated reverse proxy, not a business API.
 The node inventory groups runtimes by physical host. **检测待更新** queues
 unchecked, failed or expired egresses within the current filters. **检测选中**
 queues eligible egresses of the selected hosts, including current results.
+The menu beside the batch action can also retest all filtered egresses.
 Confirmation shows host and exact egress counts. Each probe produces both the IP
 assessment and service unlock report.
 

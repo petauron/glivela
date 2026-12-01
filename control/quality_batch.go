@@ -94,6 +94,21 @@ func (b *qualityBatch) clone() *qualityBatch {
 	return &copy
 }
 
+func (h *QualityHistory) removeRetiredBatchItems(id string) bool {
+	if h.Batch == nil {
+		return false
+	}
+	before := len(h.Batch.Items)
+	h.Batch.Items = slices.DeleteFunc(h.Batch.Items, func(item qualityBatchItem) bool {
+		return item.NodeID == id || item.RuntimeID == id
+	})
+	if len(h.Batch.Items) == 0 {
+		h.Batch = nil
+		return true
+	}
+	return len(h.Batch.Items) != before
+}
+
 func (b *qualityBatch) valid() bool {
 	if b == nil {
 		return true
@@ -134,14 +149,24 @@ func (item *qualityBatchItem) finish(state, reason string) {
 	item.Certificate, item.Revision, item.CheckID = "", 0, ""
 }
 
-func (s *Store) prepareQualityBatch(request qualityBatchRequest, targets map[string]QualityTarget, checks []QualityCheck, now time.Time) *qualityBatch {
+func (s *Store) prepareQualityBatch(request qualityBatchRequest, targets map[string]QualityTarget, history QualityHistory, now time.Time) *qualityBatch {
 	nodes := make(map[string]Node, len(s.nodes))
 	for _, node := range s.nodes {
 		nodes[node.ID] = node
 	}
-	byKey := make(map[string]QualityCheck, len(checks))
-	for _, check := range checks {
+	byKey := make(map[string]QualityCheck, len(history.Checks))
+	for _, check := range history.Checks {
 		byKey[check.NodeID+"/"+check.Address] = check
+	}
+	failedRuntimes := make(map[string]string)
+	var previousStart time.Time
+	if request.OnlyDue && history.Batch != nil {
+		previousStart = history.Batch.CreatedAt
+		for _, item := range history.Batch.Items {
+			if item.State == "failed" {
+				failedRuntimes[item.key()] = item.RuntimeID
+			}
+		}
 	}
 	batch := &qualityBatch{ID: request.ID, CreatedAt: now, Items: make([]qualityBatchItem, 0, len(request.Targets))}
 	for _, selection := range request.Targets {
@@ -156,7 +181,7 @@ func (s *Store) prepareQualityBatch(request qualityBatchRequest, targets map[str
 			item.finish("skipped", "target_unavailable")
 		case qualityCheckInFlight(check, now):
 			item.finish("skipped", "already_checking")
-		case request.OnlyDue && !qualityCheckDue(check, now):
+		case request.OnlyDue && !qualityCheckDue(check, failedRuntimes[selection.key()] == selection.RuntimeID, previousStart, now):
 			item.finish("skipped", "already_current")
 		default:
 			item.Certificate, item.Revision = node.CertificateID, node.Desired.Revision
@@ -260,9 +285,15 @@ func qualityCheckInFlight(check QualityCheck, now time.Time) bool {
 	return (check.State == "pending" || check.State == "running") && now.Before(check.ExpiresAt)
 }
 
-func qualityCheckDue(check QualityCheck, now time.Time) bool {
+func qualityCheckDue(check QualityCheck, batchFailed bool, batchStart, now time.Time) bool {
 	if check.State != "succeeded" {
 		return !qualityCheckInFlight(check, now)
+	}
+	if batchFailed {
+		updatedAt, err := time.Parse(time.RFC3339Nano, check.UpdatedAt)
+		if err != nil || updatedAt.Before(batchStart) {
+			return true
+		}
 	}
 	assessment := ipquality.Assess(check.Report, check.CheckedAt, false, now, ipquality.DefaultPreferences())
 	return assessment.Status == "expired" || assessment.Status == "ip_changed"

@@ -1,7 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Search } from "lucide-react";
+import { ChevronDown, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Input } from "@/components/ui/input";
 import { SelectControl } from "@/components/SelectControl";
@@ -38,6 +39,15 @@ const pageSize = 50;
 const emptyFilters = { query: "", region: "all", role: "all", freshness: "all", purpose: "all", order: "name" };
 const range = (values: number[]) => Math.min(...values) === Math.max(...values) ? String(Math.min(...values)) : `${Math.min(...values)}–${Math.max(...values)}`;
 const family = (address: string) => address.includes(":") ? "IPv6" : "IPv4";
+
+function newBatchId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
 
 type Props = {
   now?: number;
@@ -130,7 +140,9 @@ export function NodeWorkspace(props: Props) {
       const owner = record.target && hostByRuntime.get(record.target.runtimeId);
       const hostId = owner ? owner.hostId : record.target ? "" : record.nodeId;
       if (!hostId) continue;
-      const outlet: Outlet = {record, freshness: qualityFreshness(record, batchByKey.get(qualityTargetKey(record)), batch?.createdAt), role: owner ? owner.role : undefined};
+      const item = batchByKey.get(qualityTargetKey(record));
+      const currentItem = item?.runtimeId === record.target?.runtimeId ? item : undefined;
+      const outlet: Outlet = {record, freshness: qualityFreshness(record, currentItem, batch?.createdAt), role: owner ? owner.role : undefined};
       const current = outlets.get(hostId);
       if (current) current.push(outlet);
       else outlets.set(hostId, [outlet]);
@@ -191,9 +203,11 @@ export function NodeWorkspace(props: Props) {
   const selectable = visible.filter(node => node.outlets.some(outlet => outlet.record.target)).map(node => node.id);
   const chosen = rows.filter(node => selected.has(node.id) && inHostFilter(node));
   const chosenCount = chosen.length;
+  const filteredOutlets = chosenCount ? [] : matchedByFilter.flatMap(node => node.outlets.filter(outlet => matchOutlet(node, outlet)));
   const plan = chosenCount
     ? planQuality(chosen.flatMap(node => node.outlets), false)
-    : planQuality(matchedByFilter.flatMap(node => node.outlets.filter(outlet => matchOutlet(node, outlet))), true);
+    : planQuality(filteredOutlets, true);
+  const retestPlan = chosenCount ? undefined : planQuality(filteredOutlets, false);
   const hasFilters = pendingOnly || !!filters.query || filters.region !== "all" || filters.role !== "all" || filters.freshness !== "all" || filters.purpose !== "all";
 
   useEffect(() => {
@@ -232,7 +246,7 @@ export function NodeWorkspace(props: Props) {
     setCommandError("");
     setConfirmation({
       plan: next, label, matchingIds: matching.map(node => node.id), viewKey,
-      request: { id: crypto.randomUUID(), previousId: batch?.id, targets: next.targets, onlyDue: next.onlyDue },
+      request: { id: newBatchId(), previousId: batch?.id, targets: next.targets, onlyDue: next.onlyDue },
     });
   };
   const submit = async () => {
@@ -260,7 +274,15 @@ export function NodeWorkspace(props: Props) {
         {value: "all", label: "全部检测状态"}, {value: "due", label: "待更新"}, {value: "unchecked", label: "未检测"}, {value: "expired", label: "已过期"}, {value: "failed", label: "检测失败"}, {value: "active", label: "排队 / 检测中"}, {value: "unavailable", label: "暂不可测"},
       ]}/>
       <SelectControl aria-label="按用途筛选" value={filters.purpose} onValueChange={purpose => changeFilters({purpose})} options={[{value: "all", label: "全部用途"}, {value: "ai", label: "ChatGPT"}, {value: "streaming", label: "Netflix + Disney+"}, {value: "residential", label: "家宽出口"}]}/>
-      <Button className="gl-node-batch-button" disabled={actionDisabled || !plan.targets.length} onClick={() => begin(plan, chosenCount ? "检测选中节点" : "检测当前筛选的待更新出口")}>{chosenCount ? "检测选中" : "检测待更新"}{plan.targets.length ? `（${plan.targets.length}）` : ""}</Button>
+      <div className="gl-node-batch-actions">
+        <Button className="gl-node-batch-button" disabled={actionDisabled || !plan.targets.length} onClick={() => begin(plan, chosenCount ? "检测选中节点" : "检测当前筛选的待更新出口")}>{chosenCount ? "检测选中" : "检测待更新"}{plan.targets.length ? `（${plan.targets.length}）` : ""}</Button>
+        {retestPlan ? <DropdownMenu>
+          <DropdownMenuTrigger aria-label="更多检测操作" disabled={actionDisabled || !retestPlan.targets.length} render={<Button variant="outline" size="icon"/>}><ChevronDown aria-hidden="true"/></DropdownMenuTrigger>
+          <DropdownMenuContent align="end"><DropdownMenuGroup>
+            <DropdownMenuItem onClick={() => begin(retestPlan, "重测当前筛选的全部出口")}>重测筛选全部（{retestPlan.targets.length}）</DropdownMenuItem>
+          </DropdownMenuGroup></DropdownMenuContent>
+        </DropdownMenu> : null}
+      </div>
     </div>
     {rows.length ? <div className="gl-node-table-meta">
       <div>
@@ -388,7 +410,7 @@ function NodeDetails({ node, inventory, quality, agents = [], sites = [], onBind
         <QualityRecordDetails record={record} control={quality} disabled={props.disabled}/>
       </details>) : <p className="gl-secondary">当前节点暂无可匹配的出口检测记录。</p>}
     </section>
-      {binding && agents.length > 0 && onBind ? <section className="gl-overview-runtime"><h3>关联 Vastora 主机</h3><p className="gl-secondary">选择实际对应的主机。关联后，面板会使用主机名称和公网地址，可在新增中转成员时自动填入地址。</p>{binding.centerAgentId && !agents.some(agent=>agent.id===binding.centerAgentId) ? <p role="status">已关联的主机不存在或不可见，请核对后重新选择。</p> : null}<SelectControl aria-label={`${name} 关联的 Vastora 主机`} value={selectedAgent || "unbound"} onValueChange={value => setSelectedAgent(value === "unbound" ? "" : value)} options={[{value:"unbound",label:"未关联"},...(selectedAgent && !agents.some(agent=>agent.id===selectedAgent)?[{value:selectedAgent,label:"已关联主机不可见",disabled:true}]:[]),...agents.map(agent=>({value:agent.id,label:formatNodeWithFlag(privacy.agentName(agent.id, agent.name), agent.siteId ? siteRegions.get(agent.siteId) : undefined)}))]}/><Button variant="outline" disabled={props.disabled || selectedAgent === (binding.centerAgentId ?? "")} onClick={()=>void onBind(node.id,binding.centerAgentId ?? "",selectedAgent)}>保存关联</Button></section> : null}
+      {binding && agents.length > 0 && onBind ? <section className="gl-overview-runtime"><h3>关联 Vastora 主机</h3><p className="gl-secondary">选择实际对应的主机。关联后，面板会使用主机名称和公网地址，可在新增中转成员时自动填入地址。</p>{binding.centerAgentId && !agents.some(agent=>agent.id===binding.centerAgentId) ? <p role="status">已关联的主机不存在或不可见，请核对后重新选择。</p> : null}<SelectControl aria-label={`${node.name} 关联的 Vastora 主机`} value={selectedAgent || "unbound"} onValueChange={value => setSelectedAgent(value === "unbound" ? "" : value)} options={[{value:"unbound",label:"未关联"},...(selectedAgent && !agents.some(agent=>agent.id===selectedAgent)?[{value:selectedAgent,label:"已关联主机不可见",disabled:true}]:[]),...agents.map(agent=>({value:agent.id,label:formatNodeWithFlag(privacy.agentName(agent.id, agent.name), agent.siteId ? siteRegions.get(agent.siteId) : undefined)}))]}/><Button variant="outline" disabled={props.disabled || selectedAgent === (binding.centerAgentId ?? "")} onClick={()=>void onBind(node.id,binding.centerAgentId ?? "",selectedAgent)}>保存关联</Button></section> : null}
 
     {node.runtimes.map(runtime => <RuntimeDetails key={runtime.id} node={runtime} inventory={inventory} {...props}/>)}
   </div>;
