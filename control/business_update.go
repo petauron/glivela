@@ -247,25 +247,6 @@ func sameConfiguredGrant(a, b glivela.RouteGrant) bool {
 	return sameGrantPolicy(a, b)
 }
 
-func sameMigratedConfiguredGrant(m glivela.ImportMaterial, current, expected glivela.RouteGrant) bool {
-	if sameConfiguredGrant(current, expected) {
-		return true
-	}
-	if m.ServerTransportVersion != glivela.CurrentServerTransportVersion || current.ClientChainID == "" || expected.RelayPoolID == "" || current.RelayPoolID != "" || expected.ClientChainID != "" {
-		return false
-	}
-	pr, ok := m.PooledRoutes[expected.ID]
-	if !ok || pr.PendingLegacyCutover || pr.LegacyTransportID != current.ClientChainID || expected.RelayPoolID != pr.RelayPoolID {
-		return false
-	}
-	if expected.DesiredRev != current.DesiredRev+1 {
-		return false
-	}
-	current.ClientChainID, expected.RelayPoolID = "", ""
-	current.DesiredRev = expected.DesiredRev
-	return sameConfiguredGrant(current, expected)
-}
-
 // Preserve the source hostname as business/history data, but retain its
 // previously reviewed fixed IP in the executable configuration when present.
 // Native imports without a pin retain their configured DNS target. This does not
@@ -350,7 +331,7 @@ func projectBusinessEntriesWithOptions(nodes map[string]Node, m glivela.ImportMa
 		hasPooledGrants := false
 		for i, current := range plan.Grants {
 			expected, found := grants[current.ID]
-			if !found || !sameMigratedConfiguredGrant(m, current, expected) {
+			if !found || !sameConfiguredGrant(current, expected) {
 				return nil, false, errors.New("control: entry grant differs from owned business")
 			}
 			// Applied observations are not execution policy. Preserve them when
@@ -361,7 +342,6 @@ func projectBusinessEntriesWithOptions(nodes map[string]Node, m glivela.ImportMa
 				hasPooledGrants = true
 			}
 		}
-		plan.ClientLinks = nil
 		speedPeersChanged := desired.EntryNetwork != nil && len(desired.EntryNetwork.SpeedPeers) != 0
 		if speedPeersChanged {
 			desired.EntryNetwork.SpeedPeers = nil

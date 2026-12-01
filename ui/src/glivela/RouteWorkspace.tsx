@@ -28,7 +28,6 @@ import { LandingGroupPathDetails } from "./LandingGroupPathDetails";
 const proxyTypeLabels = {
   "two-hop": "双跳代理",
   "pooled": "三跳代理",
-  "legacy-three-hop": "",
 } as const;
 
 const proxyTypeLabel = (route: Route) => proxyTypeLabels[routeTopologyKind(route)];
@@ -117,7 +116,6 @@ export function RouteWorkspace({
   onOpenTopology,
   onOpenManagePools,
   onOpenManageLandings,
-  onOpenManageCutover,
   onCreateRoute,
   onCreateAccount,
 }: {
@@ -140,7 +138,6 @@ export function RouteWorkspace({
   onOpenTopology?: (selection?: TopologySelection) => void;
   onOpenManagePools?: () => void;
   onOpenManageLandings?: () => void;
-  onOpenManageCutover?: () => void;
   onCreateRoute?: () => void;
   onCreateAccount?: () => void;
 }) {
@@ -199,15 +196,8 @@ export function RouteWorkspace({
       totalMembers: group?.members.length ?? 0,
     };
   };
-  const landingUnsupportedReason = (row: Route): string => {
-    if (row.clientChainId) return "客户端链式线路不支持绑定落地组。";
-    if (row.pendingLegacyCutover) return "该线路正处于旧三跳待切换阶段，请先完成中转池切换后再配置落地组。";
-    if (row.retiringLegacyTransport) return "旧三跳传输退场中，请等待入口回执清理完成后再配置落地组。";
-    return "";
-  };
   const routeTopologySelection = (row: Route, landingId: string): TopologySelection => {
     if (row.relayPoolId) return { kind: "pool", id: row.relayPoolId };
-    if (row.relayId) return { kind: "legacy-relay", id: `legacy-relay:${row.relayId}` };
     const binding = row.landingGroup;
     const groupId = landingId === row.ipv4EgressId ? binding?.ipv4GroupId : binding?.primaryGroupId;
     return { kind: "landing", id: (binding?.active && groupId) || landingId };
@@ -220,7 +210,7 @@ export function RouteWorkspace({
   const label = (row: Route) => `${nodeName(row.entryId)} → ${groupedName(row, row.egressId)}`;
   const accountName = (id: string) => privacy.accountName(id, accountDisplayLabel(inventory.accounts, id));
   const landingIds = (row: Route) => [...new Set([row.egressId, row.ipv4EgressId].filter((id): id is string => !!id))];
-  const isThreeHop = (row: Route) => !!row.relayId || !!row.relayPoolId;
+  const isThreeHop = (row: Route) => !!row.relayPoolId;
   const latencyIndex = indexTwoHopLatencies(latency.values);
   const routeLatency = (row: Route, landingId: string) =>
     isThreeHop(row) ? undefined : findTwoHopLatency(
@@ -236,7 +226,7 @@ export function RouteWorkspace({
     const account = inventory.accounts.find((item) => item.account.id === row.accountId);
     if (account && !account.account.plan.enabled) return { enabled: false, label: "账户已停用", detail: "账户已停用，线路开关仍为启用。" };
     if (row.state === "policy-disabled") return { enabled: false, label: "策略限制", detail: "账户额度或策略限制了此线路，线路开关仍为启用。" };
-    if (row.state === "temporarily-suspended" || paused(row.entryId) || (!row.landingGroup?.active && landingIds(row).some(paused)) || (!!row.relayId && paused(row.relayId))) {
+    if (row.state === "temporarily-suspended" || paused(row.entryId) || (!row.landingGroup?.active && landingIds(row).some(paused))) {
       return { enabled: false, label: "节点临时停用", detail: "相关入口、中转或落地暂时停用，线路开关仍为启用。" };
     }
     if (row.landingGroup?.active) {
@@ -267,9 +257,6 @@ export function RouteWorkspace({
         detail: `线路已启用，当前有 ${admitted} 个已准入中转候选；实际健康与延迟以入口路径探活采样为准。`,
       };
     }
-    if (row.relayId && [row.entryId, row.relayId, row.egressId].some((id) => !inventory.runtimes.some((node) => node.id === id && node.runtimeReady))) {
-      return { enabled: false, label: "未确认", detail: "线路开关已启用，但入口、中转或落地尚未确认当前配置；请检查节点状态。" };
-    }
     return { enabled: true, detail: "线路已启用；实际连通性以检测结果为准。" };
   };
 
@@ -280,15 +267,12 @@ export function RouteWorkspace({
     const exitKindText = binding?.active ? "落地组" : binding ? "落地组 待切换 已准备 固定出口" : "固定出口";
     return [
       proxyTypeLabel(row),
-      row.relayId ? "固定中转" : "",
       exitKindText,
       label(row),
       privacy.routeCustomName(row.name),
       privacy.masked ? "" : row.id,
       nodeRegionSearchText(regions?.get(row.entryId)),
-      row.relayId ? `${nodeName(row.relayId)} ${nodeRegionSearchText(regions?.get(row.relayId))}` : "",
       poolName(row.relayPoolId),
-      poolName(row.pendingRelayPoolId),
       ...landingIds(row).map((id) => `${nodeName(id)} ${groupedName(row, id)} ${nodeRegionSearchText(regions?.get(id))}`),
       groupSearchText(binding?.primaryGroupId),
       groupSearchText(binding?.ipv4GroupId),
@@ -355,7 +339,6 @@ export function RouteWorkspace({
         }
       };
       checkNode(current.entryId, "入口");
-      if (current.relayId) checkNode(current.relayId, "中转");
       if (!current.landingGroup?.active) {
         for (const lId of landingIds(current)) checkNode(lId, lId === current.ipv4EgressId ? "IPv4 落地" : "固定出口落地");
       } else {
@@ -386,7 +369,7 @@ export function RouteWorkspace({
             }
           }
         }
-      } else if (!current.relayId && !current.landingGroup?.active) {
+      } else if (!current.landingGroup?.active) {
         for (const lId of landingIds(current)) {
           const sample = routeLatency(current, lId);
           if (sample?.state === "unreachable") {
@@ -408,7 +391,6 @@ export function RouteWorkspace({
     current &&
       (paused(current.entryId) ||
         (!current.landingGroup?.active && landingIds(current).some(paused)) ||
-        (current.relayId ? paused(current.relayId) : false) ||
         !inventory.runtimes.some((n) => n.id === current.entryId && n.runtimeReady) ||
         (!current.landingGroup?.active && landingIds(current).some((id) => !inventory.runtimes.some((n) => n.id === id && n.runtimeReady)))),
   );
@@ -681,17 +663,12 @@ export function RouteWorkspace({
                       : undefined;
                     const summary = pooledSummary(row);
                     const name = groupedName(row, landingId);
-                    const unsupportedReason = landingUnsupportedReason(row);
                     const rowLabel = `${label(row)}${index > 0 ? ` · IPv4 ${nodeName(landingId)}` : ""}`;
                     const meta = [
                       proxyTypeLabel(row),
                       row.relayPoolId
                         ? `经池 ${poolName(row.relayPoolId)} (${summary?.admittedCount ?? 0}/${summary?.totalMembers ?? 0})`
-                        : row.relayId
-                          ? `经 ${nodeLabelText(row.relayId)}`
-                          : "",
-                      row.pendingLegacyCutover ? `待切池 ${poolName(row.pendingRelayPoolId)}` : "",
-                      row.retiringLegacyTransport ? "旧三跳退场中" : "",
+                        : "",
                       privacy.routeCustomName(row.name),
                       row.hideNative ? (row.enabled ? "隐藏单跳 VLESS" : "已设隐藏单跳 VLESS") : "",
                       inventory.accounts.length > 1 ? accountName(row.accountId) : "",
@@ -731,7 +708,7 @@ export function RouteWorkspace({
                                 <span className="gl-route-pill" data-tone="warning">
                                   待切换 · {leg.groupName}
                                 </span>
-                              ) : landingGroups.length > 0 && !unsupportedReason ? (
+                              ) : landingGroups.length > 0 ? (
                                 <span className="gl-route-pill" data-tone="muted">
                                   固定出口
                                 </span>
@@ -746,13 +723,6 @@ export function RouteWorkspace({
                                   <ArrowRight className="gl-route-path-arrow" aria-hidden="true" />
                                   <span className="gl-route-hop" data-hop="relay">
                                     中转池 · {poolName(row.relayPoolId)}
-                                  </span>
-                                </>
-                              ) : row.relayId ? (
-                                <>
-                                  <ArrowRight className="gl-route-path-arrow" aria-hidden="true" />
-                                  <span className="gl-route-hop" data-hop="relay">
-                                    <NodeLabel name={nodeName(row.relayId)} regionCode={regions?.get(row.relayId)} />
                                   </span>
                                 </>
                               ) : null}
@@ -810,8 +780,6 @@ export function RouteWorkspace({
                         <td>
                           {row.landingGroup?.active ? "—" : row.relayPoolId ? (
                             <span className="gl-secondary">三跳代理 · 中转池</span>
-                          ) : row.relayId ? (
-                            "—"
                           ) : (
                             <RouteSpeedSummary test={speed.latest.get(speedKey(row.entryId, landingId))} />
                           )}
@@ -821,9 +789,9 @@ export function RouteWorkspace({
                             <Button
                               type="button"
                               size="sm"
-                              variant={leg.prepared ? "default" : unsupportedReason ? "ghost" : "outline"}
+                              variant={leg.prepared ? "default" : "outline"}
                               className="gl-route-landing-trigger"
-                              title={unsupportedReason || (leg.prepared ? "查看待切换落地组并完成切换" : "打开该线路的最终落地与落地组管理")}
+                              title={leg.prepared ? "查看待切换落地组并完成切换" : "打开该线路的最终落地与落地组管理"}
                               aria-label={`管理 ${rowLabel} 的落地`}
                               onClick={(event) => {
                                 event.stopPropagation();
@@ -915,11 +883,6 @@ export function RouteWorkspace({
                   <>
                     <ArrowRight className="gl-route-path-arrow" aria-hidden="true" />
                     <span>中转池 · {poolName(current.relayPoolId)}</span>
-                  </>
-                ) : current.relayId ? (
-                  <>
-                    <ArrowRight className="gl-route-path-arrow" aria-hidden="true" />
-                    <NodeLabel name={nodeName(current.relayId)} regionCode={regions?.get(current.relayId)} />
                   </>
                 ) : null}
                 <ArrowRight className="gl-route-path-arrow" aria-hidden="true" />
@@ -1039,25 +1002,7 @@ export function RouteWorkspace({
               ) : null}
             </div>
           </div>
-          {landingUnsupportedReason(current) ? (
-            <section
-              ref={landingSectionRef}
-              className="gl-landing-group-binding gl-route-landing-panel"
-              data-focused={landingHighlighted || undefined}
-              aria-labelledby={unsupportedLandingId}
-            >
-              <h3 id={unsupportedLandingId} ref={landingHeadingRef} tabIndex={-1}>最终落地</h3>
-              <p className="gl-context-copy">{landingUnsupportedReason(current)}</p>
-              {current.pendingLegacyCutover && onOpenManageCutover ? (
-                <div className="gl-pool-card-actions">
-                  <Button type="button" variant="outline" onClick={onOpenManageCutover}>
-                    <SlidersHorizontal aria-hidden="true" />
-                    查看旧三跳切换
-                  </Button>
-                </div>
-              ) : null}
-            </section>
-          ) : !current.landingGroup && landingGroups.length === 0 ? (
+          {!current.landingGroup && landingGroups.length === 0 ? (
             <section
               ref={landingSectionRef}
               className="gl-landing-group-binding gl-route-landing-panel"
@@ -1101,9 +1046,7 @@ export function RouteWorkspace({
                       { title: "中转池", value: poolName(current.relayPoolId) },
                       { title: "已准入候选", value: `${currentPooled?.admittedCount ?? 0} / ${currentPooled?.totalMembers ?? 0}` },
                     ]
-                  : current.relayId
-                    ? [{ title: "中转", value: nodeName(current.relayId), nodeId: current.relayId }]
-                    : []),
+                  : []),
                 { title: "落地", value: groupedName(current, current.egressId), nodeId: current.landingGroup?.active && current.landingGroup.primaryGroupId ? undefined : current.egressId },
                 ...(current.ipv4EgressId ? [{ title: "IPv4 落地", value: groupedName(current, current.ipv4EgressId), nodeId: current.landingGroup?.active && current.landingGroup.ipv4GroupId ? undefined : current.ipv4EgressId }] : []),
                 ...(current.landingAddress && !(current.landingGroup?.active && current.landingGroup.primaryGroupId) ? [{ title: "落地地址", value: privacy.addressPort(current.landingAddress, current.port || 24000) }] : []),
@@ -1144,23 +1087,6 @@ export function RouteWorkspace({
                 ? "同入口的其他启用线路已隐藏单跳 VLESS 节点。关闭所有隐藏设置后可恢复显示。"
                 : "此线路保留入口的单跳 VLESS 订阅项。"}
           </p>
-
-          {current.pendingLegacyCutover ? (
-            <section>
-              <h3>旧三跳迁移切换</h3>
-              <p className="gl-context-copy">
-                该线路当前仍保留传统单中转运行，已关联目标中转池「{poolName(current.pendingRelayPoolId)}」。待中转与落地均上报 EIH 24000 回执后，可显式切换至中转池。
-              </p>
-              <Button
-                className="gl-wide"
-                variant="outline"
-                disabled={disabled}
-                onClick={() => void save("socket-cutover", { action: "cutover-legacy", grantId: current.id })}
-              >
-                切换至中转池
-              </Button>
-            </section>
-          ) : null}
 
           <details className="gl-context-details gl-route-verification">
             <summary>查看验证信息</summary>
@@ -1270,8 +1196,6 @@ export function RouteWorkspace({
                 <p>端到端结果来自入口探活。两段 TCP 分别测试相邻节点的 24000 端口。采样失败只影响观测结果。</p>
               </details>
             </section>
-          ) : current.relayId ? (
-            <p className="gl-context-copy">旧三跳线路可在客户端检查连通性。</p>
           ) : (
             <>
               <section ref={probeSectionRef} className="gl-route-latencies">

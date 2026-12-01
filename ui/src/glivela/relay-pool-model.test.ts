@@ -25,7 +25,6 @@ import {
   findTwoHopLatency,
   indexTwoHopLatencies,
   isEntryPoolSelectedOrConnected,
-  isLegacyEdgeSelectedOrConnected,
   isPathSelectedOrConnected,
   isRelayPoolCandidateRuntime,
   isTwoHopSelectedOrConnected,
@@ -33,7 +32,6 @@ import {
   isValidIdentifier,
   resolveAllRouteTraffic,
   resolveRouteTraffic,
-  routeTopologyKind,
   summarizePooledRoute,
   truncateSvgText,
   validateObservatoryDraft,
@@ -43,7 +41,6 @@ import {
   buildCorridorAddEntryPreset,
   createInitialCanvasDraft,
   evaluateEntryCandidates,
-  resolveInitialCanvasStep,
 } from "./route-canvas-model";
 
 const sampleInventory = (nowMs: number): Inventory => ({
@@ -150,10 +147,6 @@ describe("relay-pool-model payloads and validation", () => {
       entryId: "entry-a",
       egressId: "landing-fixed",
       relayPoolId: "pool-east",
-      pendingRelayPoolId: "pool-east",
-      pendingLegacyCutover: false,
-      retiringLegacyTransport: true,
-      relayId: "relay-legacy",
       activeRelays: 2,
       activeRelayIds: ["relay-1", "relay-2"],
       landingAddress: "198.51.100.30",
@@ -184,7 +177,6 @@ describe("relay-pool-model payloads and validation", () => {
     expect("activeRelayIds" in payload).toBe(false);
     expect("state" in payload).toBe(false);
     expect("port" in payload).toBe(false);
-    expect("retiringLegacyTransport" in payload).toBe(false);
     expect(buildRouteChangePayload(route, { udp: false, expectedRevision: "7" }).udp).toBe(false);
   });
 
@@ -342,68 +334,6 @@ describe("observatory evaluation and three-column topology model", () => {
 
     const none = evaluateObservatorySample(undefined, "entry-a", configs, now);
     expect(none.state).toBe("no-sample");
-  });
-
-  it("separates pending legacy three-hop from two-hop before cutover and transitions to pooled after cutover", () => {
-    const now = Date.parse("2026-11-28T12:00:00Z");
-    const base = sampleInventory(now);
-    const names = new Map(base.nodes.map((n) => [n.id, n.name]));
-    const legacyRoute: Route = {
-      id: "route-legacy-3hop",
-      accountId: "acct-1",
-      entryId: "entry-a",
-      egressId: "landing-fixed",
-      relayId: "relay-1",
-      pendingRelayPoolId: "pool-east",
-      pendingLegacyCutover: true,
-      port: 24000,
-      enabled: true,
-      hideNative: false,
-      state: "verified",
-    };
-
-    expect(routeTopologyKind(legacyRoute)).toBe("legacy-three-hop");
-    const preInv: Inventory = { ...base, routes: [base.routes[0], legacyRoute] };
-    const preAll = buildTopologyModel({ inventory: preInv, names, latencies: new Map(), now, latencyFailed: false, filter: "all" });
-    expect(preAll.twoHopEdges).toHaveLength(1);
-    expect(preAll.twoHopEdges[0].route.id).toBe("route-twohop");
-    expect(preAll.legacyRelays).toHaveLength(1);
-    expect(preAll.legacyRelays[0].pendingPoolIds).toEqual(["pool-east"]);
-    expect(preAll.legacyEdges).toHaveLength(1);
-    expect(preAll.legacyBranches.map((branch) => [branch.side, branch.pendingCount])).toEqual([["entry", 1], ["landing", 1]]);
-    expect(preAll.entries[0].twoHopRouteCount).toBe(1);
-    expect(preAll.entries[0].legacyThreeHopCount).toBe(1);
-    expect(isLegacyEdgeSelectedOrConnected({ kind: "pool", id: "pool-east" }, preAll.legacyEdges[0])).toBe(true);
-
-    // Filter "two-hop" strictly excludes pending legacy three-hop
-    const preTwoHopOnly = buildTopologyModel({ inventory: preInv, names, latencies: new Map(), now, latencyFailed: false, filter: "two-hop" });
-    expect(preTwoHopOnly.twoHopEdges).toHaveLength(1);
-    expect(preTwoHopOnly.legacyEdges).toHaveLength(0);
-    expect(preTwoHopOnly.legacyRelays).toHaveLength(0);
-    const anotherLegacy = { ...legacyRoute, id: "route-legacy-again" };
-    const threeHopOnly = buildTopologyModel({
-      inventory: { ...preInv, routes: [...preInv.routes, anotherLegacy] },
-      names, latencies: new Map(), now, latencyFailed: false, filter: "pooled",
-    });
-    expect(threeHopOnly.entries.map((entry) => entry.id)).toEqual(["entry-a"]);
-    expect(threeHopOnly.legacyBranches.map((branch) => branch.edges.length)).toEqual([2, 2]);
-
-    // Post-cutover: route switches to relayPoolId and leaves legacyRelays/legacyEdges empty
-    const postRoute: Route = {
-      ...legacyRoute,
-      relayId: undefined,
-      pendingRelayPoolId: undefined,
-      pendingLegacyCutover: false,
-      relayPoolId: "pool-east",
-      activeRelays: 1,
-      activeRelayIds: ["relay-1"],
-    };
-    const postInv: Inventory = { ...base, routes: [base.routes[0], postRoute] };
-    const postAll = buildTopologyModel({ inventory: postInv, names, latencies: new Map(), now, latencyFailed: false, filter: "all" });
-    expect(postAll.legacyRelays).toHaveLength(0);
-    expect(postAll.legacyEdges).toHaveLength(0);
-    expect(postAll.entryPoolEdges).toHaveLength(1);
-    expect(postAll.poolLandingEdges).toHaveLength(2);
   });
 
   it("keeps multi-row two-hop segmented bridge lanes strictly inside the top corridor above every pool card", () => {
@@ -620,7 +550,7 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(findNearestTwoHopGroup(model.twoHopGroups, 720, model.twoHopGroups[5].corridorY)).toBeNull();
   });
 
-  it("keeps 12-exit two-hop group pills non-overlapping and anchors legacy branch pills along their Bézier endpoints", () => {
+  it("keeps dense two-hop group pills non-overlapping", () => {
     const now = Date.parse("2026-11-28T12:00:00Z");
     const entries = Array.from({ length: TWO_HOP_GROUP_INLINE_LABEL_LIMIT }, (_, i) => ({
       id: `e-${i + 1}`,
@@ -630,15 +560,13 @@ describe("observatory evaluation and three-column topology model", () => {
       id: `l-${i + 1}`,
       name: `Exit ${i + 1}`,
     }));
-    const legacyRelay = { id: "legacy-r1", name: "Legacy Relay 1" };
     const inv: Inventory = {
       state: "owned",
       accounts: [],
       endpoints: [],
-      nodes: [...entries, legacyRelay, ...landings],
+      nodes: [...entries, ...landings],
       runtimes: [
         ...entries.map((e) => ({ id: e.id, role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
-        { id: legacyRelay.id, role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] },
         ...landings.map((l) => ({ id: l.id, role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
       ],
       routes: [
@@ -652,20 +580,6 @@ describe("observatory evaluation and three-column topology model", () => {
           hideNative: false,
           state: "verified",
         })),
-        ...entries.slice(0, 6).flatMap((e, ei) =>
-          landings.slice(0, 3).map((l, li): Route => ({
-            id: `rt-leg-${ei + 1}-${li + 1}`,
-            accountId: "a1",
-            entryId: e.id,
-            egressId: l.id,
-            relayId: legacyRelay.id,
-            pendingLegacyCutover: true,
-            port: 24001,
-            enabled: true,
-            hideNative: false,
-            state: "verified",
-          })),
-        ),
       ],
     };
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
@@ -680,18 +594,6 @@ describe("observatory evaluation and three-column topology model", () => {
         const overlaps = Math.abs(a.labelX - b.labelX) < minHorizontalGap && Math.abs(a.labelY - b.labelY) < 18;
         expect(overlaps).toBe(false);
       }
-    }
-
-    // Legacy entry-side branch count pills sit near their entry cards (not bunched at mid-gutter)
-    const entryBranches = model.legacyBranches.filter((b) => b.side === "entry").sort((a, b) => a.labelY - b.labelY);
-    expect(entryBranches).toHaveLength(6);
-    for (let i = 1; i < entryBranches.length; i++) {
-      expect(entryBranches[i].labelY - entryBranches[i - 1].labelY).toBeGreaterThanOrEqual(40);
-    }
-    const landingBranches = model.legacyBranches.filter((b) => b.side === "landing").sort((a, b) => a.labelY - b.labelY);
-    expect(landingBranches).toHaveLength(3);
-    for (let i = 1; i < landingBranches.length; i++) {
-      expect(landingBranches[i].labelY - landingBranches[i - 1].labelY).toBeGreaterThanOrEqual(40);
     }
 
     // 3 fixed exits get spacious 26px centered tracks; >12 fixed exits collapse inline tracks in favor of the group picker
@@ -902,7 +804,7 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(attention.twoHopEdges.map((e) => e.entryId)).toEqual(["e3", "e4", "e5", "e6"]);
   });
 
-  it("avoids 2D pill collisions for multi-legacy-relay endpoints, preserves full pool counts under attention, and aligns group status counts", () => {
+  it("preserves full pool counts under attention and aligns group status counts", () => {
     const now = Date.parse("2026-11-28T12:00:00Z");
     const entries = Array.from({ length: 5 }, (_, i) => ({ id: `e${i + 1}`, name: `Entry ${i + 1}` }));
     const landings = [
@@ -981,9 +883,6 @@ describe("observatory evaluation and three-column topology model", () => {
           hideNative: false,
           state: "verified",
         },
-        // Same entry e1 -> two adjacent legacy relays r-leg-1 & r-leg-2, both -> same landing l2
-        { id: "rt-leg-a", accountId: "a1", entryId: "e1", egressId: "l2", relayId: "r-leg-1", port: 24001, enabled: true, hideNative: false, state: "verified" },
-        { id: "rt-leg-b", accountId: "a1", entryId: "e1", egressId: "l2", relayId: "r-leg-2", port: 24001, enabled: true, hideNative: false, state: "verified" },
       ],
     };
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
@@ -996,15 +895,6 @@ describe("observatory evaluation and three-column topology model", () => {
     ]);
 
     const allModel = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false, filter: "all" });
-
-    // Same-endpoint dual legacy relay branches separate cleanly in 2D without overlapping click areas
-    for (const side of ["entry", "landing"] as const) {
-      const sideBranches = allModel.legacyBranches.filter((b) => b.side === side);
-      expect(sideBranches).toHaveLength(2);
-      expect(sideBranches.every((b) => !b.labelHidden)).toBe(true);
-      const [a, b] = sideBranches;
-      expect(Math.abs(a.labelX - b.labelX) < 46 && Math.abs(a.labelY - b.labelY) < 20).toBe(false);
-    }
 
     // Group status counts match corridor classification exactly (slow counted in healthy + slowCount, unavailable in inactive)
     expect(allModel.twoHopGroups).toHaveLength(1);
@@ -1019,45 +909,12 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(allModel.corridor.slowCount).toBe(1);
     expect(allModel.corridor.inactiveCount).toBe(1);
 
-    // Dense 3x3 legacy bipartite mesh guarantees zero overlaps among all visible pills and hides colliding extras
-    const denseInv: Inventory = {
-      ...inv,
-      routes: [
-        ...["e1", "e2", "e3"].flatMap((eid) =>
-          ["r-leg-1", "r-leg-2", "r-leg-3"].map((rid): Route => ({
-            id: `mesh-${eid}-${rid}`,
-            accountId: "a1",
-            entryId: eid,
-            egressId: "l2",
-            relayId: rid,
-            port: 24001,
-            enabled: true,
-            hideNative: false,
-            state: "verified",
-          })),
-        ),
-      ],
-    };
-    const denseModel = buildTopologyModel({ inventory: denseInv, names, latencies: new Map(), now, latencyFailed: false, filter: "all" });
-    const entryDenseBranches = denseModel.legacyBranches.filter((b) => b.side === "entry");
-    const hiddenEntryBranches = entryDenseBranches.filter((b) => b.labelHidden);
-    expect(hiddenEntryBranches.length).toBeGreaterThan(0);
-    const visibleEntryBranches = entryDenseBranches.filter((b) => !b.labelHidden);
-    for (let i = 0; i < visibleEntryBranches.length; i++) {
-      for (let j = i + 1; j < visibleEntryBranches.length; j++) {
-        const a = visibleEntryBranches[i];
-        const b = visibleEntryBranches[j];
-        expect(Math.abs(a.labelX - b.labelX) < 46 && Math.abs(a.labelY - b.labelY) < 20).toBe(false);
-      }
-    }
-
     // Attention filter: healthy admitted route is excluded from allFullPaths, while pool stays visible due to revocation/drained member;
     // pool node preserves full admittedRouteCount = 1 instead of falsely dropping to 0.
     const attention = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false, filter: "attention" });
     expect(attention.allFullPaths).toHaveLength(0);
     expect(attention.pools).toHaveLength(1);
     expect(attention.pools[0].admittedRouteCount).toBe(1);
-    expect(attention.pools[0].pendingCutoverCount).toBe(0);
 
     // Compatibility: activeRelays-only route (without activeRelayIds) outside entryFilter still counts via lightweight full-pool check
     const compatInv: Inventory = {
@@ -1103,7 +960,7 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(scopedModel.pools[0].admittedRouteCount).toBe(1);
   });
 
-  it("buildRouteOverview derives direct, active pooled, and legacy groups from TopologyModel without listing unused target pools as active routes", () => {
+  it("buildRouteOverview derives direct and pooled groups and lists unbound pools separately", () => {
     const now = Date.parse("2026-11-28T12:00:00Z");
     const entries = Array.from({ length: 16 }, (_, i) => ({ id: `ov-e${i + 1}`, name: `入口 ${i + 1}` }));
     const landings = [
@@ -1152,21 +1009,6 @@ describe("observatory evaluation and three-column topology model", () => {
           hideNative: false,
           state: "verified",
         })),
-        ...entries.slice(0, 6).flatMap((e, ei) =>
-          ["ov-jp", "ov-sg", "ov-tw"].map((lid, li): Route => ({
-            id: `ov-leg-${ei + 1}-${li + 1}`,
-            accountId: "a1",
-            entryId: e.id,
-            egressId: lid,
-            relayId: "ov-hk",
-            pendingRelayPoolId: "pool-target-zero",
-            pendingLegacyCutover: true,
-            port: 24001,
-            enabled: true,
-            hideNative: false,
-            state: "verified",
-          })),
-        ),
       ],
     };
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
@@ -1183,32 +1025,22 @@ describe("observatory evaluation and three-column topology model", () => {
     const model = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false, filter: "all" });
     const overview = buildRouteOverview(model, names, inv);
 
-    // 3 direct exit groups (7 / 6 / 3) + 1 legacy relay group (18 = 6+6+6); 0-admitted target pool is NOT a 5th active group!
     expect(overview.directGroupCount).toBe(3);
     expect(overview.pooledGroupCount).toBe(0);
-    expect(overview.legacyGroupCount).toBe(1);
-    expect(overview.groups).toHaveLength(4);
-    expect(overview.totalRouteCount).toBe(34);
-    expect(overview.unusedStandbyPoolCount).toBe(1);
+    expect(overview.groups).toHaveLength(3);
+    expect(overview.totalRouteCount).toBe(16);
+    expect(overview.unusedStandbyPoolCount).toBe(2);
 
     // Configured pools expose EVERY configured pool exactly once with factual status & counts (never counting pending as switched)
     expect(overview.configuredPools).toHaveLength(2);
     const pendingPool = overview.configuredPools.find((p) => p.poolId === "pool-target-zero")!;
-    expect(pendingPool.statusKind).toBe("pending-cutover");
+    expect(pendingPool.statusKind).toBe("unbound");
     expect(pendingPool.availableMemberCount).toBe(1);
     expect(pendingPool.switchedRouteCount).toBe(0);
-    expect(pendingPool.pendingCutoverCount).toBe(18);
-    expect(pendingPool.pendingDestinations).toHaveLength(3);
-    expect(pendingPool.pendingDestinations.map((d) => [d.landingId, d.edges.length])).toEqual(expect.arrayContaining([
-      ["ov-jp", 6],
-      ["ov-sg", 6],
-      ["ov-tw", 6],
-    ]));
     const standbyPool = overview.configuredPools.find((p) => p.poolId === "pool-standby-empty")!;
     expect(standbyPool.statusKind).toBe("unbound");
     expect(standbyPool.totalMemberCount).toBe(0);
     expect(standbyPool.switchedRouteCount).toBe(0);
-    expect(standbyPool.pendingCutoverCount).toBe(0);
 
     const directGroups = overview.groups.filter((g) => g.kind === "direct");
     expect(directGroups.map((g) => [g.landingId, g.edges.length])).toEqual([
@@ -1220,20 +1052,6 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(directGroups[2].status.healthyCount).toBe(2);
     expect(directGroups[2].status.staleOrEmptyCount).toBe(1);
 
-    const legacyGroup = overview.groups.find((g) => g.kind === "legacy")!;
-    expect(legacyGroup.relayNodeId).toBe("ov-hk");
-    expect(legacyGroup.edges).toHaveLength(18);
-    expect(legacyGroup.pendingCount).toBe(18);
-    expect(legacyGroup.pendingPoolNames).toEqual(["待切入目标池"]);
-    expect(legacyGroup.destinations).toHaveLength(3);
-    expect(legacyGroup.destinations.map((d) => [d.landingId, d.edges.length])).toEqual(expect.arrayContaining([
-      ["ov-jp", 6],
-      ["ov-sg", 6],
-      ["ov-tw", 6],
-    ]));
-
-    // When a pool DOES carry an active admitted route AND also receives pending legacy cutovers,
-    // both cards appear cleanly with no double-counting.
     const coexInv: Inventory = {
       ...inv,
       observatoryPaths: [
@@ -1271,16 +1089,14 @@ describe("observatory evaluation and three-column topology model", () => {
     const coexModel = buildTopologyModel({ inventory: coexInv, names, latencies, now, latencyFailed: false, filter: "all" });
     const coexOverview = buildRouteOverview(coexModel, names, coexInv);
     expect(coexOverview.pooledGroupCount).toBe(1);
-    expect(coexOverview.totalRouteCount).toBe(35);
+    expect(coexOverview.totalRouteCount).toBe(17);
     const pooledGroup = coexOverview.groups.find((g) => g.kind === "pooled")!;
     expect(pooledGroup.routes).toHaveLength(1);
     expect(pooledGroup.healthyRouteCount).toBe(1);
     expect(pooledGroup.minLatencyMs).toBe(28);
-    expect(pooledGroup.pendingCutoverCount).toBe(18);
     const coexConfigured = coexOverview.configuredPools.find((p) => p.poolId === "pool-target-zero")!;
     expect(coexConfigured.statusKind).toBe("active");
     expect(coexConfigured.switchedRouteCount).toBe(1);
-    expect(coexConfigured.pendingCutoverCount).toBe(18);
     expect(coexConfigured.destinations).toEqual([{ landingId: "ov-jp", name: "模拟日本", count: 1 }]);
   });
 
@@ -1379,8 +1195,6 @@ describe("observatory evaluation and three-column topology model", () => {
         { id: "rt-pool-susp", accountId: "a-ok", entryId: "e-quota", egressId: "l-pool", relayPoolId: "pool-partial", activeRelays: 1, activeRelayIds: ["r-compat"], port: 24000, enabled: true, hideNative: false, state: "temporarily-suspended" },
         // 5. Blocked pooled route (online member r-incompat, yet 0 admitted candidates; control/business.go emits state="unverified")
         { id: "rt-pool-blocked", accountId: "a-ok", entryId: "e-split", egressId: "l-pool", relayPoolId: "pool-blocked-online", activeRelays: 0, activeRelayIds: [], port: 24000, enabled: true, hideNative: false, state: "unverified" },
-        // 6. Legacy 3-hop unverified grant even though all 3 hosts are runtimeReady=true
-        { id: "rt-leg-unverified", accountId: "a-ok", entryId: "e-split", egressId: "l-leg", relayId: "r-leg", port: 24001, enabled: true, hideNative: false, state: "unverified" },
       ],
     };
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
@@ -1394,8 +1208,8 @@ describe("observatory evaluation and three-column topology model", () => {
     const model = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false, filter: "all" });
     const overview = buildRouteOverview(model, names, inv);
 
-    // Deduplicated totalRouteCount = 6 unique grants (NOT 7 from IPv4 split grant double-counting!)
-    expect(overview.totalRouteCount).toBe(6);
+    // The two IPv4 split legs count as one grant.
+    expect(overview.totalRouteCount).toBe(5);
     expect(overview.splitPathCount).toBe(1);
 
     // Direct exit l-v6: 1 verified healthy (25ms) + 1 policy-disabled (11ms ignored!)
@@ -1484,15 +1298,6 @@ describe("observatory evaluation and three-column topology model", () => {
       ["r-compat", "available", true],
       ["r-incompat", "available", false],
     ]);
-
-    // Legacy 3-hop unverified grant does NOT count as activeRunning even with all 3 hosts runtimeReady=true
-    const legacyGroup = overview.groups.find((g) => g.kind === "legacy");
-    expect(legacyGroup && legacyGroup.kind === "legacy").toBe(true);
-    if (legacyGroup?.kind === "legacy") {
-      expect(legacyGroup.activeRunningCount).toBe(0);
-      expect(legacyGroup.unverifiedCount).toBe(1);
-      expect(legacyGroup.needsAttention).toBe(true);
-    }
 
     // Existing route whose host/receipt later times out (state="unverified" + probe="unavailable")
     // reports offline/not-ready evidence instead of misclassifying as unverified/never-activated.
@@ -1626,7 +1431,7 @@ describe("topology drag-to-pool candidate helpers", () => {
 });
 
 describe("buildCorridorTopologyLayout", () => {
-  it("counts unique hosts and dual-role hosts accurately, folds same-host direct-out cleanly, excludes unbound pools, and deduplicates multi-account pairs", () => {
+  it("counts unique hosts and dual-role hosts accurately, excludes unbound pools, and deduplicates multi-account pairs", () => {
     const now = Date.parse("2026-11-29T00:00:00Z");
     const entrySpecs = Array.from({ length: 19 }, (_, idx) => {
       const id = `c-e${idx + 1}`;
@@ -1655,21 +1460,6 @@ describe("buildCorridorTopologyLayout", () => {
     for (let i = 0; i < 6; i += 1) {
       const eid = entrySpecs[i].id;
       routes.push({ id: `r-${seq++}`, accountId: "a1", entryId: eid, egressId: "c-l-hk", port: 24000, enabled: true, hideNative: false, state: "verified" });
-      for (const lid of ["c-l-sg", "c-l-tw", "c-l-jp"]) {
-        routes.push({
-          id: `r-${seq++}`,
-          accountId: "a1",
-          entryId: eid,
-          relayId: "c-l-hk",
-          egressId: lid,
-          pendingRelayPoolId: "c-pool-unbound",
-          pendingLegacyCutover: true,
-          port: 24000,
-          enabled: true,
-          hideNative: false,
-          state: "verified",
-        });
-      }
     }
     // Direct-only entry to HK hub
     routes.push({ id: `r-${seq++}`, accountId: "a1", entryId: entrySpecs[6].id, egressId: "c-l-hk", port: 24000, enabled: true, hideNative: false, state: "verified" });
@@ -1710,45 +1500,33 @@ describe("buildCorridorTopologyLayout", () => {
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
     const layout = buildCorridorTopologyLayout({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false });
 
-    // 29 unique physical hosts (22 active in corridors + 7 idle hosts; c-e19/c-l-sg is counted once as active)
+    // 29 unique physical hosts (19 active in corridors and 10 idle hosts)
     expect(layout.summary.uniqueHostCount).toBe(29);
-    expect(layout.summary.activeHostCount).toBe(22);
-    expect(layout.summary.idleHostCount).toBe(7);
-    expect(layout.idleHosts).toHaveLength(7);
-    expect(layout.idleHosts.some((h) => h.hostId === "c-l-sg")).toBe(false);
+    expect(layout.summary.activeHostCount).toBe(19);
+    expect(layout.summary.idleHostCount).toBe(10);
+    expect(layout.idleHosts).toHaveLength(10);
+    expect(layout.idleHosts.filter((h) => h.hostId === "c-l-sg")).toHaveLength(1);
 
-    // Unbound pool is excluded from active corridors; HK fixed-relay and HK direct-out split into two independent corridors
+    // Unbound pool is excluded from active corridors.
     expect(layout.summary.activePoolCount).toBe(0);
-    expect(layout.corridors.map((c) => c.kind)).toEqual(["fixed-relay", "direct", "direct", "direct"]);
+    expect(layout.corridors.map((c) => c.kind)).toEqual(["direct", "direct", "direct"]);
     expect(layout.corridors.map((c) => c.id)).toEqual([
-      "corridor-relay-c-l-hk",
       "corridor-direct-c-l-hk",
       "corridor-direct-c-l-la",
       "corridor-direct-c-l-sv",
     ]);
 
-    const hkRelayCorridor = layout.corridors[0];
-    expect(hkRelayCorridor.hub?.transitCount).toBe(18);
-    expect(hkRelayCorridor.hub?.hostId).toBe("c-l-hk");
-    expect(hkRelayCorridor.hub?.pendingCutoverNote?.title).toContain("未绑定规划池");
-    expect(hkRelayCorridor.headerBadge?.text).toContain("18 条待切换");
-    expect(hkRelayCorridor.headerBadge?.text).toContain("0 条接入");
-    expect(hkRelayCorridor.entries).toHaveLength(6);
-    expect(hkRelayCorridor.exits).toHaveLength(3);
-    expect(hkRelayCorridor.paths.every((p) => p.flowEligible)).toBe(true);
-
-    const hkDirectCorridor = layout.corridors[1];
+    const hkDirectCorridor = layout.corridors[0];
     expect(hkDirectCorridor.hub).toBeUndefined();
     expect(hkDirectCorridor.entries).toHaveLength(7);
-    expect(hkDirectCorridor.entries.filter((e) => e.isHostRef)).toHaveLength(6);
-    expect(hkDirectCorridor.entries.filter((e) => !e.isHostRef)).toHaveLength(1);
+    expect(hkDirectCorridor.entries.filter((e) => e.isHostRef)).toHaveLength(0);
+    expect(hkDirectCorridor.entries.filter((e) => !e.isHostRef)).toHaveLength(7);
     const hkDirectExit = hkDirectCorridor.exits[0];
     expect(hkDirectExit).toMatchObject({
       landingId: "c-l-hk",
       hostId: "c-l-hk",
       name: "合成香港中转枢纽",
-      sameHostDirectOut: true,
-      isHostRef: true,
+      isHostRef: false,
     });
     expect(hkDirectCorridor.paths.filter((p) => p.segment === "branch")).toHaveLength(7);
     expect(hkDirectCorridor.paths.filter((p) => p.segment === "trunk")).toHaveLength(1);
@@ -1766,69 +1544,6 @@ describe("buildCorridorTopologyLayout", () => {
     expect(laCorridor.paths.filter((p) => p.segment === "trunk")).toHaveLength(1);
     expect(laCorridor.paths.filter((p) => p.arrowEnd)).toHaveLength(1);
     expect(laCorridor.paths).toHaveLength(6);
-  });
-
-  it("pairs fixed-relay and companion direct corridors by verified physical hostId even when runtime IDs differ", () => {
-    const now = Date.parse("2026-11-29T00:00:00Z");
-    const inv: Inventory = {
-      state: "owned",
-      accounts: [
-        { account: { id: "a1", displayName: "A1", desiredRevision: "1", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } }, usage: [], schedule: { nextResetAt: "" }, traffic: {} },
-      ],
-      endpoints: [
-        { id: "ep-1", entryId: "e-shared", nodeId: "host-e-shared", name: "共享入口", retired: false },
-        { id: "ep-2", entryId: "e-direct-only", nodeId: "host-e-direct", name: "仅直出入口", retired: false },
-        { id: "ep-3", entryId: "e-us", nodeId: "host-e-us", name: "北美入口", retired: false },
-      ],
-      nodes: [
-        { id: "host-e-shared", name: "共享入口" },
-        { id: "host-e-direct", name: "仅直出入口" },
-        { id: "host-e-us", name: "北美入口" },
-        { id: "host-hub", name: "合成枢纽主机" },
-        { id: "l-jp", name: "合成日本出口" },
-        { id: "l-us", name: "合成北美直连" },
-      ],
-      runtimes: [
-        { id: "e-shared", hostId: "host-e-shared", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: ["l-hub-direct"] },
-        { id: "e-direct-only", hostId: "host-e-direct", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: ["l-hub-direct"] },
-        { id: "e-us", hostId: "host-e-us", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: ["l-us"] },
-        { id: "r-hub-relay", hostId: "host-hub", certificateId: "a".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
-        { id: "l-hub-direct", hostId: "host-hub", certificateId: "b".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
-        { id: "l-jp", certificateId: "c".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
-        { id: "l-us", certificateId: "d".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
-      ],
-      relayPools: [],
-      routes: [
-        { id: "rt-relay", accountId: "a1", entryId: "e-shared", relayId: "r-hub-relay", egressId: "l-jp", port: 24000, enabled: true, hideNative: false, state: "verified" },
-        { id: "rt-dir-shared", accountId: "a1", entryId: "e-shared", egressId: "l-hub-direct", port: 24000, enabled: true, hideNative: true, state: "verified" },
-        { id: "rt-dir-only", accountId: "a1", entryId: "e-direct-only", egressId: "l-hub-direct", port: 24000, enabled: true, hideNative: false, state: "verified" },
-        { id: "rt-us-1", accountId: "a1", entryId: "e-us", egressId: "l-us", port: 24000, enabled: true, hideNative: false, state: "verified" },
-        { id: "rt-us-2", accountId: "a1", entryId: "e-direct-only", egressId: "l-us", port: 24000, enabled: true, hideNative: false, state: "verified" },
-        { id: "rt-us-3", accountId: "a1", entryId: "e-shared", egressId: "l-us", port: 24000, enabled: true, hideNative: false, state: "verified" },
-      ],
-    };
-    const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
-    const layout = buildCorridorTopologyLayout({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false });
-
-    // Companion direct corridor for host-hub stays paired right after r-hub-relay even though l-us has more routes
-    expect(layout.corridors.map((c) => c.id)).toEqual([
-      "corridor-relay-r-hub-relay",
-      "corridor-direct-l-hub-direct",
-      "corridor-direct-l-us",
-    ]);
-    const companion = layout.corridors[1];
-    expect(companion.exits[0]).toMatchObject({
-      landingId: "l-hub-direct",
-      hostId: "host-hub",
-      sameHostDirectOut: true,
-      isHostRef: true,
-      badgeText: "同机落地",
-    });
-    // Shared entry from the relay corridor appears first and is marked as a host reference with hideNative preserved
-    expect(companion.entries.map((e) => e.entryId)).toEqual(["e-shared", "e-direct-only"]);
-    expect(companion.entries[0]).toMatchObject({ isHostRef: true, hideNative: true });
-    expect(companion.entries[0].sublabel).toContain("隐藏单跳 VLESS");
-    expect(companion.entries[1]).toMatchObject({ isHostRef: false });
   });
 
   it("models direct corridor partial availability, single-trunk traffic aggregation, and deduplicated global summary", () => {
@@ -1883,7 +1598,7 @@ describe("buildCorridorTopologyLayout", () => {
     expect(layout.summary.traffic).toMatchObject({ state: "active", uploadBytesPerSec: 1200, downloadBytesPerSec: 4800 });
   });
 
-  it("builds safe add-entry RouteCanvas presets across direct, pool, and fixed-relay corridors without silently downgrading relay to direct", () => {
+  it("builds safe add-entry RouteCanvas presets across direct and pooled corridors", () => {
     const now = Date.parse("2026-11-29T00:00:00Z");
     const inv: Inventory = {
       state: "owned",
@@ -1947,8 +1662,6 @@ describe("buildCorridorTopologyLayout", () => {
       routes: [
         { id: "rt-dir", accountId: "acct-1", entryId: "e-1", egressId: "l-us", port: 24000, enabled: true, hideNative: false, state: "verified" },
         { id: "rt-pool-1", accountId: "acct-1", entryId: "e-1", relayPoolId: "pool-sg", egressId: "l-jp", activeRelayIds: ["r-sg"], port: 24000, enabled: true, hideNative: false, state: "verified" },
-        { id: "rt-leg-1", accountId: "acct-1", entryId: "e-1", relayId: "r-hk", egressId: "l-jp", pendingRelayPoolId: "pool-hk", pendingLegacyCutover: true, port: 24000, enabled: true, hideNative: false, state: "verified" },
-        { id: "rt-leg-2", accountId: "acct-1", entryId: "e-1", relayId: "r-hk", egressId: "l-tw", pendingRelayPoolId: "pool-hk", pendingLegacyCutover: true, port: 24000, enabled: true, hideNative: false, state: "verified" },
       ],
     };
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
@@ -1969,48 +1682,6 @@ describe("buildCorridorTopologyLayout", () => {
     const poolPreset = buildCorridorAddEntryPreset(poolCorridor, inv, names);
     expect(poolPreset).toMatchObject({ relayMode: "existing-pool", existingPoolId: "pool-sg", egressId: "l-jp", initialStep: "entry-group" });
 
-    // 3. Fixed-relay with single deterministic pendingRelayPoolId & multiple exits -> preselects pending pool, leaves egressId empty
-    const relayCorridor = layout.corridors.find((c) => c.id === "corridor-relay-r-hk")!;
-    const relayPreset = buildCorridorAddEntryPreset(relayCorridor, inv, names);
-    expect(relayPreset).toMatchObject({ relayMode: "existing-pool", existingPoolId: "pool-hk", initialStep: "entry-group" });
-    expect(relayPreset.egressId).toBeUndefined();
-
-    // 4. Fixed-relay with multiple pending pools -> never downgrades to direct; focuses relay step for explicit user choice
-    const multiPendingInv: Inventory = {
-      ...inv,
-      routes: inv.routes.map((r) => (r.id === "rt-leg-2" ? { ...r, pendingRelayPoolId: "pool-sg" } : r)),
-    };
-    const multiPendingPreset = buildCorridorAddEntryPreset(relayCorridor, multiPendingInv, names);
-    expect(multiPendingPreset).toMatchObject({ relayMode: "existing-pool", initialStep: "relay" });
-    expect(multiPendingPreset.existingPoolId).toBeUndefined();
-    expect(resolveInitialCanvasStep(multiPendingPreset)).toBe("relay");
-
-    // 5. Fixed-relay with all-drained or empty pending pool -> never auto-binds unusable pool; focuses relay step
-    const drainedPendingInv: Inventory = {
-      ...inv,
-      relayPools: inv.relayPools!.map((p) =>
-        p.id === "pool-hk" ? { ...p, members: p.members.map((m) => ({ ...m, drained: true })) } : p,
-      ),
-    };
-    const drainedPendingPreset = buildCorridorAddEntryPreset(relayCorridor, drainedPendingInv, names);
-    expect(drainedPendingPreset).toMatchObject({ relayMode: "existing-pool", initialStep: "relay" });
-    expect(drainedPendingPreset.existingPoolId).toBeUndefined();
-    expect(drainedPendingPreset.contextNote).toContain("暂无可用未排空成员");
-
-    const emptyPendingOnlyInv: Inventory = {
-      ...inv,
-      relayPools: [{ ...inv.relayPools![0], members: [] }],
-    };
-    const emptyPendingPreset = buildCorridorAddEntryPreset(relayCorridor, emptyPendingOnlyInv, names);
-    expect(emptyPendingPreset).toMatchObject({ relayMode: "new-pool", initialStep: "relay" });
-    expect(emptyPendingPreset.existingPoolId).toBeUndefined();
-
-    // 6. Fixed-relay with no relay pools at all -> falls back to new-pool on relay step (never silent direct)
-    const noPoolInv: Inventory = { ...inv, relayPools: [] };
-    const noPoolPreset = buildCorridorAddEntryPreset(relayCorridor, noPoolInv, names);
-    expect(noPoolPreset).toMatchObject({ relayMode: "new-pool", initialStep: "relay" });
-    const noPoolDraft = createInitialCanvasDraft(noPoolInv, { preset: noPoolPreset });
-    expect(noPoolDraft).toMatchObject({ started: true, relayMode: "new-pool", existingPoolId: "", egressId: "" });
   });
 
   it("keeps one primary card per verified physical hostId across corridors, marks secondary positions as refs, and never merges distinct hosts by display name", () => {
@@ -2314,12 +1985,11 @@ describe("buildCorridorTopologyLayout", () => {
         { id: "l-direct", name: "直连出口" },
         { id: "l-split-v6", name: "分流主出口" },
         { id: "l-split-v4", name: "分流IPv4出口" },
-        { id: "r-hub", name: "固定中转" },
         { id: "l-relay", name: "中转出口" },
       ],
       runtimes: [
         { id: "e-1", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
-        ...["l-direct", "l-split-v6", "l-split-v4", "r-hub", "l-relay"].map((id) => ({
+        ...["l-direct", "l-split-v6", "l-split-v4", "l-relay"].map((id) => ({
           id,
           certificateId: "a".repeat(64),
           role: "landing",
@@ -2336,7 +2006,7 @@ describe("buildCorridorTopologyLayout", () => {
         { id: "rt-d1", accountId: "a1", entryId: "e-1", egressId: "l-direct", port: 1080, enabled: true, hideNative: false, state: "verified" },
         { id: "rt-d2", accountId: "a2", entryId: "e-1", egressId: "l-direct", port: 1080, enabled: true, hideNative: false, state: "verified" },
         { id: "rt-split", accountId: "a1", entryId: "e-1", egressId: "l-split-v6", ipv4EgressId: "l-split-v4", port: 1080, ipv4Port: 1080, enabled: true, hideNative: false, state: "verified" },
-        { id: "rt-relay", accountId: "a1", entryId: "e-1", relayId: "r-hub", egressId: "l-relay", port: 24000, enabled: true, hideNative: false, state: "verified" },
+        { id: "rt-relay", accountId: "a1", entryId: "e-1", egressId: "l-relay", port: 24000, enabled: true, hideNative: false, state: "verified" },
       ],
     };
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
@@ -2395,10 +2065,6 @@ describe("buildCorridorTopologyLayout", () => {
     expect(splitV6Path.traffic).toMatchObject({ state: "unattributable", uploadBytesPerSec: 0, downloadBytesPerSec: 0, unattributableRouteCount: 1 });
     expect(splitV4Path.traffic).toMatchObject({ state: "unattributable", uploadBytesPerSec: 0, downloadBytesPerSec: 0, unattributableRouteCount: 1 });
 
-    // Fixed relay in/out carry rt-relay (3000/4000), while summary.traffic deduplicates rt-relay once (3000+3000=6000 up, 1000+4000=5000 down)
-    const relayCorridor = layout.corridors.find((c) => c.id === "corridor-relay-r-hub")!;
-    expect(relayCorridor.paths.find((p) => p.id === "corridor-relay-in-r-hub-e-1")?.traffic).toMatchObject({ state: "active", uploadBytesPerSec: 3000, downloadBytesPerSec: 4000 });
-    expect(relayCorridor.paths.find((p) => p.id === "corridor-relay-out-r-hub-l-relay")?.traffic).toMatchObject({ state: "active", uploadBytesPerSec: 3000, downloadBytesPerSec: 4000 });
     expect(layout.summary.traffic).toMatchObject({ state: "active", uploadBytesPerSec: 6000, downloadBytesPerSec: 5000, unattributableRouteCount: 1 });
 
     // Two-hop edges preserve exact RouteLatency + latencyProbeKey

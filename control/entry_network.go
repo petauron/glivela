@@ -163,7 +163,7 @@ func (n EntryNetwork) validate(plan glivela.XrayPlan) error {
 		if !registerIdentity(peer.EgressID, peer.Identity) {
 			return invalid
 		}
-		if route.Relay == nil && peer.RelayIdentity != nil || route.Relay != nil && (peer.RelayIdentity == nil || peer.RelayIdentity.Validate() != nil || peer.RelayIdentity.Address == peer.Identity.Address || peer.RelayIdentity.Address == n.Source.Address || peer.RelayIdentity.ID == peer.Identity.ID || peer.RelayIdentity.ID == n.Source.ID || peer.RelayIdentity.PublicKey == peer.Identity.PublicKey || peer.RelayIdentity.PublicKey == n.Source.PublicKey) {
+		if peer.RelayIdentity != nil || peer.ClientChainID != "" {
 			return invalid
 		}
 		exit, err := netip.ParseAddr(peer.ExpectedExit)
@@ -173,7 +173,7 @@ func (n EntryNetwork) validate(plan glivela.XrayPlan) error {
 		if route.ExitFamily == glivela.EgressIPv4Only && !exit.Is4() || route.ExitFamily == glivela.EgressIPv6Only && !exit.Is6() {
 			return invalid
 		}
-		dial := route.DialTransport()
+		dial := route.Transport
 		endpoint := dial.Endpoint(route.Address) + ":" + strconv.Itoa(dial.ListenerPort())
 		if endpoints[endpoint] {
 			return invalid

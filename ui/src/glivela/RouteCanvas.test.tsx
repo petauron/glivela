@@ -15,7 +15,6 @@ import {
   evaluateEntryCandidates,
   evaluateLandingCandidates,
   executeRouteCanvasSave,
-  resolveInitialCanvasStep,
   suggestDraftPoolId,
   validateRouteCanvasDraft,
   type RouteCanvasDraft,
@@ -1333,27 +1332,12 @@ describe("RouteCanvas UI & Sheet interactions", () => {
           hideNative: false,
           state: "verified",
         },
-        {
-          id: "rt-existing-relay",
-          accountId: "acct-1",
-          entryId: "entry-a",
-          relayId: "relay-1",
-          egressId: "landing-shared",
-          pendingRelayPoolId: "pool-shared",
-          pendingLegacyCutover: true,
-          port: 24000,
-          enabled: true,
-          hideNative: false,
-          state: "verified",
-        },
       ],
     });
     const names = namesOf(inv);
     const layout = buildCorridorTopologyLayout({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false });
     const directCorridor = layout.corridors.find((c) => c.id === "corridor-direct-landing-shared")!;
-    const relayCorridor = layout.corridors.find((c) => c.id === "corridor-relay-relay-1")!;
     const directPreset: RouteCanvasPreset = buildCorridorAddEntryPreset(directCorridor, inv, names);
-    const relayPreset: RouteCanvasPreset = buildCorridorAddEntryPreset(relayCorridor, inv, names);
 
     const executeBatch = vi.fn<ComponentProps<typeof RouteCanvas>["executeBatch"]>(async (run) => {
       await run({
@@ -1431,28 +1415,6 @@ describe("RouteCanvas UI & Sheet interactions", () => {
       expect(div.querySelector(".gl-rc-preset-banner")).toBeNull();
       expect(div.querySelector(".gl-rc-chip-list")?.textContent).toContain("Entry B");
       expect(executeBatch).toHaveBeenCalledTimes(1);
-      executeBatch.mockClear();
-
-      // 3. Fixed-relay corridor preset opens pooled draft (never direct) with deterministic pending pool preselected
-      expect(resolveInitialCanvasStep(relayPreset)).toBe("entry-group");
-      await act(async () => {
-        root.render(
-          <RouteCanvas
-            key="relay-preset"
-            inventory={inv}
-            names={names}
-            now={now}
-            busy={false}
-            initialPreset={relayPreset}
-            executeBatch={executeBatch}
-            onRefreshInventory={async () => inv}
-            onClose={onClose}
-          />,
-        );
-      });
-      expect(div.querySelector('[data-preset-kind="fixed-relay"]')?.textContent).toContain("Shared HK Pool");
-      expect(div.textContent).toContain("Shared HK Pool");
-      expect(executeBatch).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
       div.remove();

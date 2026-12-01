@@ -76,7 +76,7 @@ export function poolExitEntryIds(inventory: Inventory, poolId: string, account: 
     if (
       route.enabled &&
       route.accountId === account.account.id &&
-      routeUsesPool(route, poolId) &&
+      route.relayPoolId === poolId &&
       !retiredIds.has(route.entryId) &&
       entryAuthorizedForAccount(account, route.entryId)
     ) {
@@ -88,10 +88,6 @@ export function poolExitEntryIds(inventory: Inventory, poolId: string, account: 
 
 export function poolExitAccounts(inventory: Inventory, poolId: string): Account[] {
   return inventory.accounts.filter((account) => poolExitEntryIds(inventory, poolId, account).length > 0);
-}
-
-function routeUsesPool(route: Route, poolId: string): boolean {
-  return route.relayPoolId === poolId || route.pendingRelayPoolId === poolId;
 }
 
 export function defaultPoolExitAddress(
@@ -106,7 +102,7 @@ export function defaultPoolExitAddress(
   const { retiredIds } = activeEndpointSet(inventory);
   const members = pool.members.filter((member) => !member.drained && !retiredIds.has(member.nodeId));
   const entryIds = draft.selectedEntryIds.filter((entryId) => !hasExistingCorridorRoute(
-    inventory.routes, draft.accountId, entryId, draft.relayMode, pool.id, runtime.id, true,
+    inventory.routes, draft.accountId, entryId, draft.relayMode, pool.id, runtime.id,
   ));
   if (entryIds.length === 0) return "";
   return [reported.ingressIpv6, reported.ingressIpv4].find((address) =>
@@ -214,7 +210,6 @@ export function hasExistingCorridorRoute(
   relayMode: QuickAddMode,
   poolId: string,
   egressId: string,
-  includePendingPool = false,
 ): boolean {
   if (!accountId || !entryId || !egressId) return false;
   if (relayMode === "direct") {
@@ -223,9 +218,7 @@ export function hasExistingCorridorRoute(
         route.accountId === accountId &&
         route.entryId === entryId &&
         route.egressId === egressId &&
-        !route.relayPoolId &&
-        !route.relayId &&
-        !route.pendingLegacyCutover,
+        !route.relayPoolId,
     );
   }
   if (!poolId) return false;
@@ -234,7 +227,7 @@ export function hasExistingCorridorRoute(
       route.accountId === accountId &&
       route.entryId === entryId &&
       route.egressId === egressId &&
-      (route.relayPoolId === poolId || (includePendingPool && route.pendingRelayPoolId === poolId)),
+      route.relayPoolId === poolId,
   );
 }
 
@@ -311,7 +304,6 @@ export function computeQuickAddPlannedPairs(
           draft.relayMode,
           draft.existingPoolId,
           egressId,
-          draft.exitAddresses !== undefined,
         )
       ) {
         skippedExistingCount++;
@@ -639,7 +631,7 @@ export function validateCorridorQuickAddDraft(
     : nonRetiredMembers;
   for (const pair of pairsToValidate) {
     if (draft.exitAddresses && hasLockedRows && hasExistingCorridorRoute(
-      inventory.routes, draft.accountId, pair.entryId, draft.relayMode, draft.existingPoolId, pair.egressId, true,
+      inventory.routes, draft.accountId, pair.entryId, draft.relayMode, draft.existingPoolId, pair.egressId,
     )) {
       blockingSet.add(`「${nodeName(pair.entryId)} → ${nodeName(pair.egressId)}」已存在，请重新打开「添加出口」核对。`);
       continue;

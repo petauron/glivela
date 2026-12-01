@@ -249,10 +249,6 @@ export function RelayPoolWorkspace({
     [inventory.runtimes],
   );
   const cutovers = inventory.socketCutovers ?? [];
-  const legacyCutoverRoutes = useMemo(
-    () => inventory.routes.filter((r) => r.pendingLegacyCutover || r.retiringLegacyTransport),
-    [inventory.routes],
-  );
   const runtimesById = useMemo(() => new Map(inventory.runtimes.map((rt) => [rt.id, rt])), [inventory.runtimes]);
   const nodeName = (id: string) => (privacy.masked ? privacy.nodeName(id, names.get(id)) : (names.get(id) ?? id));
   const nodeLabelText = (id: string) => formatNodeWithFlag(nodeName(id), regions?.get(id));
@@ -579,7 +575,6 @@ export function RelayPoolWorkspace({
             onOpenTopology={openTopology}
             onOpenManagePools={() => openManage("pools")}
             onOpenManageLandings={() => openManage("landings")}
-            onOpenManageCutover={() => openManage("cutover")}
             onCreateRoute={onCreateRoute ? () => onCreateRoute() : undefined}
             onCreateAccount={onCreateAccount}
           />
@@ -648,7 +643,7 @@ export function RelayPoolWorkspace({
                 aria-pressed={subTab === "cutover"}
                 onClick={() => setSubTab("cutover")}
               >
-                端口 24000 切窗与迁移（{cutovers.length + legacyCutoverRoutes.length + occupiedLandings.length}）
+                端口 24000 切窗（{cutovers.length + occupiedLandings.length}）
               </button>
             </div>
             {subTab === "pools" ? (
@@ -980,71 +975,12 @@ export function RelayPoolWorkspace({
       ) : null}
 
       {subTab === "cutover" ? (
-        <section className="gl-pools-section" aria-label="端口 24000 切窗与旧三跳迁移">
+        <section className="gl-pools-section" aria-label="端口 24000 切窗">
           {inspectError ? (
             <p role="alert" className="gl-inline-error">
               {privacy.sanitizeMessage(inspectError)}
             </p>
           ) : null}
-
-          <div className="gl-cutover-block">
-            <h3>待切换旧三跳线路（{legacyCutoverRoutes.length}）</h3>
-            {legacyCutoverRoutes.length === 0 ? (
-              <p className="gl-context-copy">当前没有处于待切换或旧三跳退场阶段的迁移线路。</p>
-            ) : (
-              <div className="gl-table-scroll">
-                <table className="gl-data-table">
-                  <thead>
-                    <tr>
-                      <th>线路</th>
-                      <th>旧中转 → 目标中转池</th>
-                      <th>当前阶段</th>
-                      <th>操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {legacyCutoverRoutes.map((route) => {
-                      const poolId = route.pendingRelayPoolId || route.relayPoolId || "";
-                      const poolName = poolId ? privacy.poolName(poolId, pools.find((p) => p.id === poolId)?.name ?? poolId) : "";
-                      return (
-                        <tr key={route.id}>
-                          <td>
-                            <strong>
-                              <NodeLabel name={nodeName(route.entryId)} regionCode={regions?.get(route.entryId)} /> →{" "}
-                              <NodeLabel name={nodeName(route.egressId)} regionCode={regions?.get(route.egressId)} />
-                            </strong>
-                            <small className="gl-route-meta">{privacy.identifier(route.id)}</small>
-                          </td>
-                          <td>
-                            {route.relayId ? <NodeLabel name={nodeName(route.relayId)} regionCode={regions?.get(route.relayId)} /> : "—"} → {poolName || "—"}
-                          </td>
-                          <td>
-                            <span className="gl-status" data-tone="warning">
-                              {route.pendingLegacyCutover ? "保留旧三跳（等待切换）" : "旧三跳退场中（等待入口回执）"}
-                            </span>
-                          </td>
-                          <td>
-                            {route.pendingLegacyCutover ? (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                disabled={manageDisabled}
-                                onClick={() => void save("socket-cutover", { action: "cutover-legacy", grantId: route.id })}
-                              >
-                                切换至中转池
-                              </Button>
-                            ) : (
-                              <span className="gl-secondary">等待入口回执自动清理</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
 
           <div className="gl-cutover-block">
             <h3>进行中的端口 24000 切窗（{cutovers.length}）</h3>

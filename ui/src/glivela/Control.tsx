@@ -362,7 +362,7 @@ export function GlivelaControl({
         ? "端口 24000 切窗已完成。"
         : result.rolledBack
           ? "端口 24000 切窗回滚已提交；请等待相关节点应用回执。"
-          : "切窗 / 旧三跳切换操作已提交；请等待相关节点应用回执。";
+          : "端口 24000 切窗操作已提交；请等待相关节点应用回执。";
       const baseNotice =
         operation === "accounts"
           ? "账户已创建。请到「订阅访问」确认可发布节点，再复制链接到客户端试连。"
@@ -745,7 +745,7 @@ export function GlivelaControl({
         });
         continue;
       }
-      if (stage.kind !== "verified" || route.landingGroup?.active || route.relayId) continue;
+      if (stage.kind !== "verified" || route.landingGroup?.active) continue;
       if (route.relayPoolId) {
         const poolRoute = summarizePooledRoute(route, inventory, latency.now);
         if (poolRoute.admittedCount > 0 && poolRoute.unhealthyCount === poolRoute.admittedCount) {
@@ -867,19 +867,6 @@ export function GlivelaControl({
         } else {
           contextNote = "原中转池已变动，请先重新选择或新建中转池，再选择入口与固定出口。";
         }
-      }
-    } else if (routeCanvasPreset.corridorKind === "fixed-relay") {
-      if (routeCanvasPreset.corridorHubId) {
-        contextTitle = `为「${labelNode(routeCanvasPreset.corridorHubId)}」中转走廊新增池化入口`;
-      }
-      if (routeCanvasPreset.existingPoolId) {
-        const poolLabel = labelPool(routeCanvasPreset.existingPoolId);
-        contextNote = routeCanvasPreset.egressId
-          ? `旧固定单中转不再新建；已预选其预置中转池「${poolLabel}」与固定出口「${labelNode(routeCanvasPreset.egressId)}」，不会改动现有固定中转线路或池成员。`
-          : `旧固定单中转不再新建；已预选其预置中转池「${poolLabel}」，请继续选择入口与本次目标固定出口（不会改动现有固定中转线路或池成员）。`;
-      } else if (routeCanvasPreset.corridorPendingPoolId) {
-        const poolLabel = labelPool(routeCanvasPreset.corridorPendingPoolId);
-        contextNote = `旧固定单中转不再新建；预置中转池「${poolLabel}」当前暂无可用未排空成员，请先显式选择可用中转池或新建中转池，再选择入口与固定出口（不会改动现有固定中转线路或池成员）。`;
       }
     }
 

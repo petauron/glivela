@@ -83,24 +83,14 @@ Glivela intentionally separates three independent concerns:
 
 ## Migration (`v1 → v2` and Option A port-24000 cutover)
 
-### Schema version 2 upgrade (`ServerTransportVersion = 2`)
+### Upgrading older controllers
 
-- Loading owned v1 business state upgrades `ServerTransportVersion` to `2`
-  non-destructively. Historical accounts, credentials, traffic counters,
-  two-hop server transports, and legacy v1 read-only snapshots remain compatible.
-- Existing single-relay three-hop `ServerTransports` are migrated into staged
-  `RelayPool` + `PooledRoute` records with `pendingLegacyCutover: true`.
-  Existing traffic remains on the retained legacy three-hop runtime until
-  downstream EIH `24000` receipts are confirmed and an administrator explicitly
-  executes `POST /v1/admin/socket-cutover` with `{"action":"cutover-legacy","grantId":"..."}`
-  (also available in the panel's **线路 → 高级管理 → 端口 24000 切窗与迁移** view
-  and in the route inspector).
-- After explicit cutover, the route enters `retiringLegacyTransport: true` until
-  the cut-over entry confirms its applied `RelayPool` receipt, at which point
-  controller reconciliation retires the legacy single-relay transport cleanly.
-- Before any authorized production upgrade, retain a consistent controller
-  backup (`POST /v1/admin/backup`) covering state, business encryption key, and
-  node identities. An older controller must not open v2 business state.
+Three-hop forwarding uses relay pools. If a checkpoint still runs a fixed
+single-relay route or contains an unfinished legacy cutover, restore it with
+the matching Glivela release. Finish migration to relay pools and the cutover
+on that release before upgrading. Retain a verified encrypted controller
+backup and its separate storage key before the upgrade. The immutable source
+archive is still authenticated and read during startup and restore.
 
 ### Option A controlled port-24000 socket cutover
 
@@ -112,8 +102,8 @@ same time. Glivela uses a write-ahead, crash-recoverable controlled cutover
 1. **Inspect (`action: "inspect"`)**: Provide `targetNodeId` and `address` to
    review whether port `24000` is occupied by a single-user listener, list
    all affected consumers (`two-hop-source`, `two-hop-transport`,
-   `legacy-three-hop-landing`, or blocking consumers), and obtain the canonical
-   `scopeDigest` for that exact consumer/blocker inventory.
+   `pooled-route-landing`, and `pooled-route-relay`), list any blockers, and obtain the
+   canonical `scopeDigest` for that exact consumer and blocker inventory.
 2. **Start (`action: "start"`)**: Requires `targetNodeId`, `address`, exact
    `expectedTargetRevision`, and `expectedScopeDigest` from `inspect`. Under
    the store lock, the controller re-inspects the live socket and rejects the
@@ -167,8 +157,7 @@ are denied):
   delete pooled routes (`relayPoolId`, optional `landingAddress`, `expectedExit`,
   `egressIp`, `ingressFamily`, `name`) using the account's `expectedRevision`.
 - `POST /v1/admin/socket-cutover`: Inspect, start, advance, or roll back an
-  Option A port-24000 socket cutover, or execute `cutover-legacy` for a staged
-  v1 three-hop grant.
+  port-24000 socket cutover for current two-hop and pooled routes.
 
 ### Member drain vs. node-level temporary suspension
 

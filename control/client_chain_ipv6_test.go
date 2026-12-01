@@ -52,7 +52,7 @@ func TestClientChainsRetiredAndLegacyTombstonesPreserved(t *testing.T) {
 
 	// Seed a persisted pre-retirement ledger with both a deleted tombstone and a legacy
 	// enabled ClientChain, a historical display name in subscription-names.json, plus
-	// stale SpeedPeers/ClientLinks on entry and a stale client-only listener on landing.
+	// stale SpeedPeers on entry and a stale client-only listener on landing.
 	legacyKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 16))
 	tombstone := glivela.ClientChain{
 		ID:                   "legacy-tombstone",
@@ -86,15 +86,12 @@ func TestClientChainsRetiredAndLegacyTombstonesPreserved(t *testing.T) {
 	entry := rawNodes[entryCert]
 	entryNet := entry.Desired.EntryNetwork.clone()
 	entryNet.SpeedPeers = []EntrySpeedPeer{{ChainID: legacyActive.ID, AccountID: legacyActive.AccountID, LandingID: legacyActive.EgressID, Address: legacyActive.ServerIPv6, Source: legacyActive.SourceIPv6}}
-	entryPlan := *entry.Desired.clone().Entry
-	entryPlan.Revision++
-	entryPlan.ClientLinks = []glivela.PrivateClientPolicy{{
-		PrivateClientLink: glivela.PrivateClientLink{Source: "10.20.0.3", Address: "10.20.0.2", SourceInterface: "ens8", Interface: "ens8"},
-		ID:                "legacy-link",
-		AccountID:         "account-example",
-		Port:              24003,
-	}}
-	entry.Desired, err = NewEntryDesired(entryPlan, entryNet)
+	entryPlan := *entry.Desired.Entry
+	entryPlan.ClientLinks = []glivela.PrivateClientPolicy{{ID: "legacy-link"}}
+	if _, err := glivela.RenderXrayConfiguration(entryPlan); err == nil {
+		t.Fatal("retired private client link rendered")
+	}
+	entry.Desired, err = NewEntryDesired(*entry.Desired.Entry, entryNet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +127,7 @@ func TestClientChainsRetiredAndLegacyTombstonesPreserved(t *testing.T) {
 	}
 
 	// Reload must succeed with historical tombstones + subscription-names.json and prune
-	// stale client-only SpeedPeers, ClientLinks, and landing ClientListeners on startup.
+	// stale client-only SpeedPeers and landing ClientListeners on startup.
 	reloaded, err := OpenStore(s.path)
 	if err != nil {
 		t.Fatal(err)
@@ -138,8 +135,8 @@ func TestClientChainsRetiredAndLegacyTombstonesPreserved(t *testing.T) {
 	if err = reloaded.LoadBusiness(s.business.keyPath); err != nil {
 		t.Fatal("reload failed with historical client-chain tombstones:", err)
 	}
-	if reloaded.nodes[entryCert].Desired.Revision != beforeEntryRev+1 || len(reloaded.nodes[entryCert].Desired.EntryNetwork.SpeedPeers) != 0 || len(reloaded.nodes[entryCert].Desired.Entry.ClientLinks) != 0 {
-		t.Fatal("startup reload did not prune retired client-chain SpeedPeers or ClientLinks")
+	if reloaded.nodes[entryCert].Desired.Revision != beforeEntryRev+1 || len(reloaded.nodes[entryCert].Desired.EntryNetwork.SpeedPeers) != 0 {
+		t.Fatal("startup reload did not prune retired client-chain SpeedPeers ")
 	}
 	if reloaded.nodes[landingCert].Desired.Revision != beforeLandingRev+1 || len(reloaded.nodes[landingCert].Desired.Landing.ClientListeners) != 0 {
 		t.Fatal("startup reload did not prune retired client-chain landing listener")

@@ -235,10 +235,8 @@ type PooledRoute struct {
 	IngressFamily        string `json:"ingressFamily,omitempty"` // "", "ipv4", or "ipv6"
 	Name                 string `json:"name,omitempty"`
 	LegacyTransportID    string `json:"legacyTransportId,omitempty"`
-	// PendingLegacyCutover retains the migrated v1 three-hop runtime until
-	// downstream EIH 24000 receipts confirm readiness and explicit cutover runs.
-	// RetiringLegacyTransport retains the legacy ServerTransport after explicit
-	// cutover until the cut-over entry confirms its applied RelayPool receipt.
+	// Legacy cutover flags remain decodable in authenticated archives. The
+	// controller refuses to activate checkpoints with either flag set.
 	PendingLegacyCutover    bool `json:"pendingLegacyCutover,omitempty"`
 	RetiringLegacyTransport bool `json:"retiringLegacyTransport,omitempty"`
 }

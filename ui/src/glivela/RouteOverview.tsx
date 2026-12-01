@@ -16,9 +16,7 @@ import {
   type RouteOverviewConfiguredPool,
   type RouteOverviewConfiguredPoolMember,
   type RouteOverviewDirectGroup,
-  type RouteOverviewLegacyGroup,
   type RouteOverviewPooledRouteItem,
-  type TopologyLegacyEdge,
   type TopologySelection,
   type TopologyTwoHopEdge,
 } from "./relay-pool-model";
@@ -201,14 +199,6 @@ function configuredPoolPathLine(pool: RouteOverviewConfiguredPool, regions?: Map
     const relayText = hasCandidates ? "本池可选中转" : "本池（暂无可用中转）";
     return `${prefix}：${pool.activeGroup.entryCount} 个入口 → ${relayText} → 去往 ${destText}`;
   }
-  if (pool.pendingCutoverCount > 0) {
-    const pendingEntryCount = new Set(pool.pendingCutoverEdges.map((edge) => edge.entryId)).size;
-    const destText = formatBoundedDestinationList(
-      pool.pendingDestinations.map((dest) => ({ landingId: dest.landingId, name: dest.name, count: dest.edges.length })),
-      regions,
-    );
-    return `待切换线路（尚未接入此池）：${pendingEntryCount} 个入口 → 原固定中转 → ${destText}`;
-  }
   return null;
 }
 
@@ -232,22 +222,9 @@ function configuredPoolNextStep(pool: RouteOverviewConfiguredPool): string | nul
     return "先打开受阻线路，核对哪些中转成员未获准转发，以及已有的回执和探活证据。";
   }
 
-  // Priority 1b: Waiting-cutover pool has no available members (original legacy routes are NOT blocked by this pool)
-  if (pool.switchedRouteCount === 0 && pool.pendingCutoverCount > 0 && pool.statusKind === "unavailable") {
-    if (allMembersDrainedOnly) {
-      return "确认是否计划维护。恢复池内成员后再检查切换前提。";
-    }
-    return "在「高级管理」核对或恢复池内成员后再检查切换前提。";
-  }
-
   // Priority 2: Probe-only failures (no blocked routes)
   if (group && group.unhealthyRouteCount > 0) {
     return "查看探活失败的线路。";
-  }
-
-  // Priority 3: Pending cutover (0 switched, waiting for cutover, pool has available members)
-  if (pool.statusKind === "pending-cutover") {
-    return "核对待切换的入口和固定出口。";
   }
 
   // Priority 4: Bound routes disabled / paused / policy-disabled / unverified (no blocked/unhealthy)
@@ -320,8 +297,6 @@ function configuredPoolFactReasons(pool: RouteOverviewConfiguredPool): string[] 
     if (group.noSampleRouteCount > 0) {
       lines.push(`${group.noSampleRouteCount} 条线路暂无探活结果。`);
     }
-  } else if (pool.pendingCutoverCount > 0 && pool.availableMemberCount === 0) {
-    lines.push(`另有 ${pool.pendingCutoverCount} 条待切换线路目前无法迁入此池。`);
   }
 
   return lines;
@@ -335,16 +310,6 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
   showFactBox: boolean;
 } {
   const memberPart = memberCountText(pool);
-
-  if (pool.statusKind === "pending-cutover") {
-    return {
-      statusText: "等待线路切换",
-      tone: "warning",
-      countsText: `${memberPart} · 0 条线路已切换 · ${pool.pendingCutoverCount} 条待切换`,
-      actionLabel: "查看待切换线路",
-      showFactBox: false,
-    };
-  }
 
   if (pool.statusKind === "unbound") {
     return {
@@ -364,13 +329,8 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
       const inactiveCount =
         group.disabledRouteCount + group.policyDisabledRouteCount + group.suspendedRouteCount;
       if (inactiveCount > 0) countParts.push(`${inactiveCount} 条已停用/暂停`);
-    } else if (pool.switchedRouteCount === 0 && pool.pendingCutoverCount > 0) {
-      countParts.push(`0 条线路已切换 · ${pool.pendingCutoverCount} 条待切换`);
     } else {
       countParts.push(`${pool.switchedRouteCount} 条线路已绑定`);
-    }
-    if (pool.switchedRouteCount > 0 && pool.pendingCutoverCount > 0) {
-      countParts.push(`${pool.pendingCutoverCount} 条待切换`);
     }
     return {
       statusText: "暂无可用中转",
@@ -389,7 +349,6 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
 
   if (group.disabledRouteCount === total) {
     countParts.push(`${total} 条已绑定（已停用）`);
-    if (pool.pendingCutoverCount > 0) countParts.push(`${pool.pendingCutoverCount} 条待切换`);
     return {
       statusText: "已绑定，线路已停用",
       tone: "muted",
@@ -403,7 +362,6 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
     group.disabledRouteCount + group.policyDisabledRouteCount + group.suspendedRouteCount;
   if (inactiveCount === total) {
     countParts.push(`${total} 条已绑定（暂未启用）`);
-    if (pool.pendingCutoverCount > 0) countParts.push(`${pool.pendingCutoverCount} 条待切换`);
     return {
       statusText: "已绑定，暂未启用",
       tone: "warning",
@@ -414,7 +372,6 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
   }
 
   countParts.push(`${total} 条线路已绑定`);
-  if (pool.pendingCutoverCount > 0) countParts.push(`${pool.pendingCutoverCount} 条待切换`);
 
   const hasSevereIssue = group.blockedRouteCount > 0 || group.unhealthyRouteCount > 0;
   const hasAttention =
@@ -485,43 +442,6 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
     actionLabel: "查看线路",
     showFactBox: false,
   };
-}
-
-function legacyEdgeStatus(edge: TopologyLegacyEdge): { text: string; tone: Tone } {
-  const readiness = routeReadinessState(edge.route, edge.suspended);
-  if (readiness === "disabled") return { text: "已停用", tone: "muted" };
-  if (readiness === "temporarily-suspended") return { text: "临时暂停", tone: "warning" };
-  if (readiness === "policy-disabled") return { text: "策略停用（额度/计划受限）", tone: "warning" };
-  if (!edge.entryReady || !edge.relayReady || !edge.landingReady) {
-    return { text: "节点离线 / 未就绪", tone: "warning" };
-  }
-  if (readiness === "unverified") return { text: "待核验", tone: "warning" };
-  return { text: "原中转已启用 · 无独立 RTT", tone: "muted" };
-}
-
-function legacyGroupHeadline(group: RouteOverviewLegacyGroup): { text: string; tone: Tone } {
-  const parts: string[] = [];
-  if (group.activeRunningCount > 0) {
-    parts.push(
-      group.activeRunningCount === group.edges.length
-        ? "按原固定中转运行中（无独立 RTT 探测）"
-        : `${group.activeRunningCount} 条原固定中转运行中`,
-    );
-  }
-  if (group.policyDisabledCount > 0) parts.push(`策略停用 ${group.policyDisabledCount}`);
-  if (group.suspendedCount > 0) parts.push(`暂停 ${group.suspendedCount}`);
-  if (group.notReadyCount > 0) parts.push(`节点未就绪 ${group.notReadyCount}`);
-  if (group.unverifiedCount > 0) parts.push(`待核验 ${group.unverifiedCount}`);
-  if (group.disabledCount > 0) parts.push(`已停用 ${group.disabledCount}`);
-  const tone: Tone =
-    group.policyDisabledCount > 0 ||
-    group.suspendedCount > 0 ||
-    group.unverifiedCount > 0 ||
-    group.notReadyCount > 0 ||
-    group.pendingCount > 0
-      ? "warning"
-      : "muted";
-  return { text: parts.join(" · ") || "暂无启用线路", tone };
 }
 
 export function RouteOverview({
@@ -616,10 +536,10 @@ export function RouteOverview({
   };
 
   // Every configured relay pool is rendered ONCE in the dedicated "已配置中转池" section above;
-  // the lower route-groups grid shows direct and legacy route groups (never duplicating active pools
+  // the lower route-groups grid shows direct route groups (never duplicating active pools
   // and never allowing the route filter to hide configured pools).
   const routeGroups = useMemo(
-    () => overview.groups.filter((g): g is RouteOverviewDirectGroup | RouteOverviewLegacyGroup => g.kind !== "pooled"),
+    () => overview.groups.filter((g): g is RouteOverviewDirectGroup => g.kind !== "pooled"),
     [overview.groups],
   );
   const attentionRouteGroupCount = useMemo(
@@ -635,7 +555,7 @@ export function RouteOverview({
   };
 
   const countsByKind = useMemo(() => {
-    const ids = { direct: new Set<string>(), pooled: new Set<string>(), legacy: new Set<string>() };
+    const ids = { direct: new Set<string>(), pooled: new Set<string>() };
     for (const group of overview.groups) {
       if (group.kind === "pooled") {
         for (const item of group.routes) ids.pooled.add(item.route.id);
@@ -643,7 +563,7 @@ export function RouteOverview({
         for (const edge of group.edges) ids[group.kind].add(edge.route.id);
       }
     }
-    return { direct: ids.direct.size, pooled: ids.pooled.size, legacy: ids.legacy.size };
+    return { direct: ids.direct.size, pooled: ids.pooled.size };
   }, [overview.groups]);
   const summaryParts: string[] = [
     overview.splitPathCount > 0
@@ -651,7 +571,6 @@ export function RouteOverview({
       : `当前 ${overview.totalRouteCount} 条转发线路`,
   ];
   summaryParts.push(`双跳 ${countsByKind.direct} 条`, `三跳（经池）${countsByKind.pooled} 条`);
-  if (countsByKind.legacy > 0) summaryParts.push(`固定中转 ${countsByKind.legacy} 条`);
 
   const hostGroups = useMemo(() => groupRuntimesByPhysicalHost(inventory), [inventory]);
   const readyHostCount = useMemo(
@@ -814,48 +733,6 @@ export function RouteOverview({
                       </div>
                     ) : null}
 
-                    {pool.pendingCutoverCount > 0 ? (
-                      <div className="gl-overview-detail-block">
-                        <h4>待切换线路（{pool.pendingCutoverCount} 条 · 尚未接入此池）</h4>
-                        <p className="gl-context-copy">
-                          这些线路还没接入这个池，每条线路的实际状态见下方。
-                        </p>
-                        <div className="gl-overview-legacy-buckets">
-                          {pool.pendingDestinations.map((dest) => (
-                            <div key={dest.landingId} className="gl-overview-legacy-bucket">
-                              <h5>
-                                去往 <NodeLabel name={dest.name} regionCode={regions?.get(dest.landingId)} />（{dest.edges.length} 条）
-                              </h5>
-                              <ul className="gl-overview-route-list">
-                                {dest.edges.map((edge) => {
-                                  const st = legacyEdgeStatus(edge);
-                                  const qualifier = routeQualifier(edge.route);
-                                  return (
-                                    <li key={edge.id} className="gl-overview-route-row">
-                                      <div className="gl-overview-route-name">
-                                        <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={regions?.get(edge.entryId)} /></strong>
-                                        <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                                        <span>原中转 <NodeLabel name={nodeName(edge.relayNodeId)} regionCode={regions?.get(edge.relayNodeId)} /></span>
-                                        <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                                        <span><NodeLabel name={dest.name} regionCode={regions?.get(dest.landingId)} /></span>
-                                        <small>未接入此池</small>
-                                        {qualifier ? <small>{qualifier}</small> : null}
-                                      </div>
-                                      <div className="gl-overview-route-metric">
-                                        <span className="gl-status" data-tone={st.tone}>
-                                          {st.text}
-                                        </span>
-                                      </div>
-                                    </li>
-                                  );
-                                })}
-                              </ul>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-
                     {/* 2. Pool relay members summary (plain-language statuses) */}
                     <div className="gl-overview-detail-block">
                       <h4>
@@ -951,12 +828,6 @@ export function RouteOverview({
                           查看线路列表
                         </Button>
                       ) : null}
-                      {pool.pendingCutoverCount > 0 ? (
-                        <Button type="button" variant="outline" onClick={() => onOpenManage("cutover")}>
-                          <SlidersHorizontal />
-                          查看切换准备
-                        </Button>
-                      ) : null}
                       <Button type="button" variant="outline" onClick={() => onOpenManage("pools")}>
                         <SlidersHorizontal />
                         管理中转池成员
@@ -1049,14 +920,14 @@ export function RouteOverview({
         </section>
       ) : null}
 
-      {/* Route overview header & direct/legacy route groups (route filter never hides configured pools above) */}
+      {/* Route overview header & direct route groups (route filter never hides configured pools above) */}
       {!isFirstSetup ? (
         <>
       <header className="gl-route-overview-head">
         <div>
           <h2>转发线路概览</h2>
           <p className="gl-context-copy">
-            按出口或固定中转统计分组。组内有停用线路、待核验路径或缺失、过期的探活样本时，也会标为需留意。
+            按出口统计分组。组内有停用线路、待核验路径或缺失、过期的探活样本时，也会标为需留意。
           </p>
         </div>
         {attentionRouteGroupCount > 0 ? (
@@ -1083,7 +954,7 @@ export function RouteOverview({
         <div className="gl-empty">
           <h3>
             {onlyAttention
-              ? "当前没有需要特别留意的双跳代理或固定中转"
+              ? "当前没有需要特别留意的双跳代理"
               : inventory.accounts.length === 0 && overview.pooledGroupCount === 0
                 ? "还没有账户，暂无法配置线路"
                 : overview.pooledGroupCount > 0
@@ -1092,7 +963,7 @@ export function RouteOverview({
           </h3>
           <p>
             {onlyAttention
-              ? "双跳代理与固定中转分组均正常，可切回「全部分组」查看完整清单。"
+              ? "双跳代理分组均正常，可切回「全部分组」查看完整清单。"
               : inventory.accounts.length === 0 && overview.pooledGroupCount === 0
                 ? "线路需要归属到账户后才能生成客户端订阅。请先前往「账户与订阅」创建账户，再回来点击「新增线路」。"
                 : overview.pooledGroupCount > 0
@@ -1143,117 +1014,27 @@ export function RouteOverview({
           {visibleRouteGroups.map((group) => {
             const expanded = expandedId === group.id;
 
-            if (group.kind === "direct") {
-              const headline = directGroupHeadline(group);
-              const allSplit = group.splitEdgeCount === group.edges.length;
-              const hasSplit = group.splitEdgeCount > 0;
-              const countText = allSplit
-                ? `${group.edges.length} 条分流`
-                : hasSplit
-                  ? `${group.edges.length} 条路径`
-                  : `${group.edges.length} 条`;
-              const landingDisplay = nodeLabelText(group.landingId, group.landingName);
-              const pathCopy = allSplit
-                ? group.entryCount === 1
-                  ? `${nodeLabelText(group.edges[0].entryId)} IPv4 分流至 ${landingDisplay}`
-                  : `${group.entryCount} 个入口 IPv4 分流至 ${landingDisplay}`
-                : group.entryCount === 1
-                  ? `${nodeLabelText(group.edges[0].entryId)} 直达 ${landingDisplay}${hasSplit ? `（含 ${group.splitEdgeCount} 条 IPv4 分流）` : ""}`
-                  : `${group.entryCount} 个入口直达 ${landingDisplay}${hasSplit ? `（含 ${group.splitEdgeCount} 条 IPv4 分流）` : ""}`;
-              return (
-                <article
-                  key={group.id}
-                  className="gl-overview-card"
-                  data-group-kind="direct"
-                  data-expanded={expanded || undefined}
-                >
-                  <button
-                    type="button"
-                    className="gl-overview-card-trigger"
-                    aria-expanded={expanded}
-                    onClick={() => toggleCard(group.id)}
-                  >
-                    <div className="gl-overview-card-top">
-                      <div className="gl-overview-card-title-row">
-                        <h3><NodeLabel name={group.landingName} regionCode={regions?.get(group.landingId)} /></h3>
-                        <span className="gl-overview-kind-badge" data-kind="direct">
-                          {allSplit ? "双跳代理 · IPv4 分流" : "双跳代理"}
-                        </span>
-                      </div>
-                      <div className="gl-overview-card-count">
-                        <strong>{countText}</strong>
-                        {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
-                      </div>
-                    </div>
-
-                    <p className="gl-overview-card-path">{pathCopy}</p>
-
-                    <div className="gl-overview-card-footer">
-                      <span className="gl-status" data-tone={headline.tone}>
-                        {headline.text}
-                      </span>
-                      <span className="gl-overview-toggle-hint">
-                        {expanded ? "收起明细" : "查看来源与延迟"}
-                      </span>
-                    </div>
-                  </button>
-
-                  {expanded ? (
-                    <div className="gl-overview-card-body">
-                      <ul className="gl-overview-route-list" aria-label={`${group.landingName} 双跳代理来源明细`}>
-                        {group.edges.map((edge) => {
-                          const st = directEdgeStatus(edge);
-                          const qualifier = twoHopQualifier(edge);
-                          return (
-                            <li key={edge.id} className="gl-overview-route-row">
-                              <div className="gl-overview-route-name">
-                                <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={regions?.get(edge.entryId)} /></strong>
-                                <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                                <span><NodeLabel name={group.landingName} regionCode={regions?.get(group.landingId)} /></span>
-                                {qualifier ? <small>{qualifier}</small> : null}
-                              </div>
-                              <div className="gl-overview-route-metric">
-                                <span className="gl-status" data-tone={st.tone}>
-                                  {st.text}
-                                </span>
-                                {st.showSampleAge && edge.checkedAt ? (
-                                  <small title={`样本时间：${new Date(edge.checkedAt).toLocaleString()}`}>
-                                    {formatSampleAge(edge.checkedAt, now)}
-                                  </small>
-                                ) : null}
-                                {onOpenRouteDetail && st.tone !== "good" ? (
-                                  <Button type="button" variant="link" size="sm" onClick={() => onOpenRouteDetail(edge.route, edge.landingId)}>
-                                    查看线路详情
-                                  </Button>
-                                ) : null}
-                              </div>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                      <div className="gl-overview-card-actions">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() => onOpenTopology(group.topologySelection)}
-                        >
-                          <Network />
-                          在拓扑图中查看
-                        </Button>
-                      </div>
-                    </div>
-                  ) : null}
-                </article>
-              );
-            }
-
-            // Legacy fixed single-relay 3-hop group
-            const headline = legacyGroupHeadline(group);
+            const headline = directGroupHeadline(group);
+            const allSplit = group.splitEdgeCount === group.edges.length;
+            const hasSplit = group.splitEdgeCount > 0;
+            const countText = allSplit
+              ? `${group.edges.length} 条分流`
+              : hasSplit
+                ? `${group.edges.length} 条路径`
+                : `${group.edges.length} 条`;
+            const landingDisplay = nodeLabelText(group.landingId, group.landingName);
+            const pathCopy = allSplit
+              ? group.entryCount === 1
+                ? `${nodeLabelText(group.edges[0].entryId)} IPv4 分流至 ${landingDisplay}`
+                : `${group.entryCount} 个入口 IPv4 分流至 ${landingDisplay}`
+              : group.entryCount === 1
+                ? `${nodeLabelText(group.edges[0].entryId)} 直达 ${landingDisplay}${hasSplit ? `（含 ${group.splitEdgeCount} 条 IPv4 分流）` : ""}`
+                : `${group.entryCount} 个入口直达 ${landingDisplay}${hasSplit ? `（含 ${group.splitEdgeCount} 条 IPv4 分流）` : ""}`;
             return (
               <article
                 key={group.id}
                 className="gl-overview-card"
-                data-group-kind="legacy"
+                data-group-kind="direct"
                 data-expanded={expanded || undefined}
               >
                 <button
@@ -1264,95 +1045,62 @@ export function RouteOverview({
                 >
                   <div className="gl-overview-card-top">
                     <div className="gl-overview-card-title-row">
-                      <h3>经 <NodeLabel name={group.relayName} regionCode={regions?.get(group.relayNodeId)} /> 中转</h3>
-                      <span className="gl-overview-kind-badge" data-kind="legacy">
-                        固定中转
+                      <h3><NodeLabel name={group.landingName} regionCode={regions?.get(group.landingId)} /></h3>
+                      <span className="gl-overview-kind-badge" data-kind="direct">
+                        {allSplit ? "双跳代理 · IPv4 分流" : "双跳代理"}
                       </span>
                     </div>
                     <div className="gl-overview-card-count">
-                      <strong>{group.edges.length} 条</strong>
+                      <strong>{countText}</strong>
                       {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
                     </div>
                   </div>
 
-                  <p className="gl-overview-card-path">
-                    {group.entryCount} 个入口经 <NodeLabel name={group.relayName} regionCode={regions?.get(group.relayNodeId)} /> 转发至以下固定出口：
-                  </p>
-
-                  <div className="gl-overview-dest-chips" aria-label="去往固定出口分布">
-                    {group.destinations.map((dest) => (
-                      <span key={dest.landingId} className="gl-overview-dest-chip">
-                        <NodeLabel name={dest.name} regionCode={regions?.get(dest.landingId)} /> <strong>{dest.edges.length} 条</strong>
-                      </span>
-                    ))}
-                  </div>
-
-                  {group.pendingCount > 0 ? (
-                    <p className="gl-overview-migration-note">
-                      待迁移：
-                      {group.pendingCount === group.edges.length
-                        ? `全部 ${group.pendingCount} 条`
-                        : `其中 ${group.pendingCount} 条`}
-                      计划切换至
-                      {group.pendingPoolNames.length > 0
-                        ? `「${group.pendingPoolNames.join("、")}」`
-                        : "新中转池"}
-                      （尚未切换）
-                    </p>
-                  ) : null}
+                  <p className="gl-overview-card-path">{pathCopy}</p>
 
                   <div className="gl-overview-card-footer">
                     <span className="gl-status" data-tone={headline.tone}>
                       {headline.text}
                     </span>
                     <span className="gl-overview-toggle-hint">
-                      {expanded ? "收起明细" : "查看各出口来源"}
+                      {expanded ? "收起明细" : "查看来源与延迟"}
                     </span>
                   </div>
                 </button>
 
                 {expanded ? (
                   <div className="gl-overview-card-body">
-                    <p className="gl-context-copy">
-                      说明：固定中转线路目前沿用单节点转发，不采集两跳直连或中转池探测 RTT，因此仅展示授权核验、运行方式与节点同步状态。
-                    </p>
-                    <div className="gl-overview-legacy-buckets">
-                      {group.destinations.map((dest) => (
-                        <div key={dest.landingId} className="gl-overview-legacy-bucket">
-                          <h4>
-                            去往 <NodeLabel name={dest.name} regionCode={regions?.get(dest.landingId)} />（{dest.edges.length} 条）
-                          </h4>
-                          <ul className="gl-overview-route-list">
-                            {dest.edges.map((edge) => {
-                              const st = legacyEdgeStatus(edge);
-                              const qualifier = routeQualifier(edge.route);
-                              return (
-                                <li key={edge.id} className="gl-overview-route-row">
-                                  <div className="gl-overview-route-name">
-                                    <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={regions?.get(edge.entryId)} /></strong>
-                                    <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                                    <span>原中转 <NodeLabel name={group.relayName} regionCode={regions?.get(group.relayNodeId)} /></span>
-                                    <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                                    <span><NodeLabel name={dest.name} regionCode={regions?.get(dest.landingId)} /></span>
-                                    {qualifier ? <small>{qualifier}</small> : null}
-                                  </div>
-                                  <div className="gl-overview-route-metric">
-                                    <span className="gl-status" data-tone={st.tone}>
-                                      {st.text}
-                                    </span>
-                                    {onOpenRouteDetail && st.tone !== "good" ? (
-                                      <Button type="button" variant="link" size="sm" onClick={() => onOpenRouteDetail(edge.route, edge.landingId)}>
-                                        查看线路详情
-                                      </Button>
-                                    ) : null}
-                                  </div>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        </div>
-                      ))}
-                    </div>
+                    <ul className="gl-overview-route-list" aria-label={`${group.landingName} 双跳代理来源明细`}>
+                      {group.edges.map((edge) => {
+                        const st = directEdgeStatus(edge);
+                        const qualifier = twoHopQualifier(edge);
+                        return (
+                          <li key={edge.id} className="gl-overview-route-row">
+                            <div className="gl-overview-route-name">
+                              <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={regions?.get(edge.entryId)} /></strong>
+                              <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
+                              <span><NodeLabel name={group.landingName} regionCode={regions?.get(group.landingId)} /></span>
+                              {qualifier ? <small>{qualifier}</small> : null}
+                            </div>
+                            <div className="gl-overview-route-metric">
+                              <span className="gl-status" data-tone={st.tone}>
+                                {st.text}
+                              </span>
+                              {st.showSampleAge && edge.checkedAt ? (
+                                <small title={`样本时间：${new Date(edge.checkedAt).toLocaleString()}`}>
+                                  {formatSampleAge(edge.checkedAt, now)}
+                                </small>
+                              ) : null}
+                              {onOpenRouteDetail && st.tone !== "good" ? (
+                                <Button type="button" variant="link" size="sm" onClick={() => onOpenRouteDetail(edge.route, edge.landingId)}>
+                                  查看线路详情
+                                </Button>
+                              ) : null}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
                     <div className="gl-overview-card-actions">
                       <Button
                         type="button"
@@ -1362,12 +1110,6 @@ export function RouteOverview({
                         <Network />
                         在拓扑图中查看
                       </Button>
-                      {group.pendingCount > 0 ? (
-                        <Button type="button" variant="outline" onClick={() => onOpenManage("cutover")}>
-                          <SlidersHorizontal />
-                          前往高级管理切换
-                        </Button>
-                      ) : null}
                     </div>
                   </div>
                 ) : null}

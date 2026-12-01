@@ -105,3 +105,14 @@ func (m ImportMaterial) EffectiveClientChain(c ClientChain) (ClientChain, error)
 	}
 	return c, nil
 }
+
+// ValidateServerRelay validates a fixed relay when reading a historical peer.
+func (r ClientChainRelay) ValidateServerRelay(final PrivateTransport) error {
+	key, err := base64.StdEncoding.Strict().DecodeString(r.Key)
+	ipv6 := r.Transport == "" && r.SourceIPv4 == "" && r.ServerIPv4 == "" && PublicTransportIPv6(r.SourceIPv6) && PublicTransportIPv6(r.ServerIPv6) && r.SourceIPv6 != r.ServerIPv6 && r.ServerIPv6 != final.PublicAddress && len(key) == 16
+	ipv4 := r.Transport == IPv4RelaySS2022 && r.SourceIPv6 == "" && r.ServerIPv6 == "" && PublicTransportIPv4(r.SourceIPv4) && PublicTransportIPv4(r.ServerIPv4) && r.SourceIPv4 != r.ServerIPv4 && len(key) == 32
+	if err != nil || !ValidIdentifier(r.NodeID) || !ValidIdentity(r.CertificateID) || r.Port < 24000 || r.Port > 24999 || (!ipv6 && !ipv4) || !PublicTransportIPv6(final.PublicAddress) || final.Protocol != "ss2022" || final.ClientListenerID == "" {
+		return errors.New("glivela: invalid server relay")
+	}
+	return nil
+}

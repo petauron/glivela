@@ -463,18 +463,14 @@ func (s *Store) managedRouteLandingCertificate(change RouteChange) (string, erro
 		if entry.ID != change.EntryID {
 			continue
 		}
-		peerKey := change.EgressID
-		if change.ClientChainID != "" {
-			peerKey = change.ClientChainID
-		}
-		proof, err := s.publicPeerAcceptanceLocked(cert, landingAcceptanceRequest{SnapshotID: entry.ID, PeerID: peerKey, Revision: entry.Desired.Revision, ConfigSHA256: entry.Desired.ConfigSHA256})
+		proof, err := s.publicPeerAcceptanceLocked(cert, landingAcceptanceRequest{SnapshotID: entry.ID, PeerID: change.EgressID, Revision: entry.Desired.Revision, ConfigSHA256: entry.Desired.ConfigSHA256})
 		if err != nil {
 			return "", refused
 		}
 		for targetCert, target := range s.nodes {
 			if target.ID == proof.LandingID {
 				for _, peer := range entry.Desired.Entry.Peers {
-					if peer.EgressID == target.ID && peer.ClientChainID == change.ClientChainID && peer.Transport.ClientListenerID != "" {
+					if peer.EgressID == target.ID && peer.Transport.ClientListenerID != "" {
 						c, ok := s.boundServerTransport(entry, target, peer)
 						if !ok || c.AccountID != change.AccountID {
 							return "", refused
@@ -501,7 +497,7 @@ func (s *Store) managedRouteReactivationCertificate(change RouteChange) (string,
 			continue
 		}
 		for _, peer := range entry.Desired.Entry.Peers {
-			if peer.EgressID != change.EgressID || peer.ClientChainID != change.ClientChainID {
+			if peer.EgressID != change.EgressID {
 				continue
 			}
 			if peer.Transport.ClientListenerID == "" {

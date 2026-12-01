@@ -21,10 +21,10 @@ import (
 
 const socketCutoversFile = "socket-cutovers.json"
 
-// SocketCutoverConsumer identifies one dialer (two-hop, legacy three-hop,
+// SocketCutoverConsumer identifies one dialer (two-hop,
 // pooled landing, or pooled relay ingress) sharing an occupied port 24000 socket.
 type SocketCutoverConsumer struct {
-	Kind              string `json:"kind"` // "two-hop-source", "two-hop-transport", "legacy-three-hop-landing", "legacy-three-hop-relay", "pooled-route-landing", or "pooled-route-relay"
+	Kind              string `json:"kind"` // "two-hop-source", "two-hop-transport", "pooled-route-landing", or "pooled-route-relay"
 	EntryID           string `json:"entryId"`
 	EntryCertID       string `json:"entryCertificateId"`
 	PeerKey           string `json:"peerKey,omitempty"`
@@ -131,11 +131,10 @@ type SocketCutoverView struct {
 }
 
 type SocketCutoverRequest struct {
-	Action                 string `json:"action"` // "inspect", "start", "advance", "rollback", "cutover-legacy"
+	Action                 string `json:"action"` // "inspect", "start", "advance", "rollback"
 	CutoverID              string `json:"cutoverId,omitempty"`
 	TargetNodeID           string `json:"targetNodeId,omitempty"`
 	Address                string `json:"address,omitempty"`
-	GrantID                string `json:"grantId,omitempty"`
 	ExpectedTargetRevision uint64 `json:"expectedTargetRevision,string,omitempty"`
 	ExpectedScopeDigest    string `json:"expectedScopeDigest,omitempty"`
 }
@@ -146,7 +145,7 @@ func socketCutoverID(targetNodeID, address string) string {
 }
 
 func cutoverConsumerMigratable(kind string) bool {
-	return kind == "two-hop-source" || kind == "two-hop-transport" || kind == "legacy-three-hop-landing"
+	return kind == "two-hop-source" || kind == "two-hop-transport"
 }
 
 func landingSupportsEIH(node Node, now time.Time) bool {
@@ -186,6 +185,9 @@ func (s *Store) loadSocketCutovers() error {
 		return errors.New("control: socket cutover state requires recovery")
 	}
 	for id, c := range state.Cutovers {
+		if err := validateSupportedCutover(c); err != nil {
+			return err
+		}
 		validPhase := c.Phase == "starting" || c.Phase == "listener-pending" || c.Phase == "entries-applying" || c.Phase == "entries-pending" || c.Phase == "rollback-applying" || c.Phase == "rollback-pending"
 		if id != c.ID || !glivela.ValidIdentifier(c.ID) || !glivela.ValidIdentifier(c.TargetNodeID) || !glivela.ValidIdentity(c.TargetCertID) || c.Port != glivela.RelayPoolPort || !validPhase {
 			return errors.New("control: invalid socket cutover record")
@@ -312,58 +314,16 @@ func (s *Store) inspectSocketCutoverLocked(targetNodeID, address string, now tim
 		byID[n.ID] = n
 	}
 
-	// 1. Inventory two-hop AND legacy three-hop consumers dialing (address, 24000).
+	// 1. Inventory two-hop consumers dialing (address, 24000).
 	for _, entry := range s.nodes {
 		if entry.Desired.Entry == nil || entryRetired(m, entry.ID) {
 			continue
 		}
 		for _, peer := range entry.Desired.Entry.Peers {
-			if peer.Relay != nil {
-				// Edge A: legacy three-hop relay ingress on (targetNodeID, address:24000).
-				// ClientChainRelay uses a single-user key and cannot share EIH directly,
-				// so inventory and defer until the legacy three-hop moves off this socket.
-				if peer.Relay.NodeID == targetNodeID {
-					relayDial := peer.DialTransport()
-					if relayDial.Endpoint(peer.Address) == address && relayDial.ListenerPort() == glivela.RelayPoolPort {
-						block(entry.ID)
-						plan.Consumers = append(plan.Consumers, SocketCutoverConsumer{
-							Kind:              "legacy-three-hop-relay",
-							EntryID:           entry.ID,
-							EntryCertID:       entry.CertificateID,
-							PeerKey:           peer.PeerKey(),
-							ServerTransportID: peer.Transport.ClientListenerID,
-						})
-					}
-				}
-				// Edge B: legacy three-hop downstream landing on (targetNodeID, address:24000).
-				// Its final hop PrivateTransport supports EIH <iPSK>:<uPSK> and can
-				// migrate in-place alongside (or without) two-hop consumers.
-				if peer.EgressID == targetNodeID && peer.Transport.Endpoint(peer.Address) == address && peer.Transport.ListenerPort() == glivela.RelayPoolPort && !strings.Contains(peer.Transport.Key, ":") {
-					r, ok := m.ServerTransports[peer.Transport.ClientListenerID]
-					if !ok {
-						block(entry.ID)
-						continue
-					}
-					if !entrySupportsRelayPool(entry, now) || s.suspended(entry.ID, now) || entry.TransportTail != nil {
-						block(entry.ID)
-					}
-					plan.Consumers = append(plan.Consumers, SocketCutoverConsumer{
-						Kind:              "legacy-three-hop-landing",
-						EntryID:           entry.ID,
-						EntryCertID:       entry.CertificateID,
-						PeerKey:           peer.PeerKey(),
-						ServerTransportID: r.ID,
-						Source:            r.Listener.Source,
-						EgressIP:          r.Listener.EgressIP,
-						UDP:               slices.Contains(target.Desired.Landing.UDPOverTCPListeners, r.Listener.ID),
-					})
-				}
-				continue
-			}
 			if peer.EgressID != targetNodeID {
 				continue
 			}
-			dial := peer.DialTransport()
+			dial := peer.Transport
 			if dial.Endpoint(peer.Address) != address || dial.ListenerPort() != glivela.RelayPoolPort {
 				continue
 			}
@@ -815,7 +775,7 @@ func (s *Store) prepareCutoverStartLocked(record SocketCutover, now time.Time) (
 		} else {
 			removedSourceIPs[c.Source] = true
 		}
-		active, liveUDP := twoHopEIHBindingActive(s.nodes, nextMat, serverGrants, binding, now)
+		active, liveUDP := twoHopEIHBindingActive(s.nodes, nextMat, serverGrants, binding)
 		if active {
 			eihUsers = append(eihUsers, landing.EIHUser{
 				ID:       c.CredentialID,
@@ -1166,7 +1126,7 @@ func (s *Store) cutoverPooledConsumersAdmittedLocked(record SocketCutover, now t
 			continue
 		}
 		pr, hasPR := m.PooledRoutes[c.GrantID]
-		if !hasPR || pr.PendingLegacyCutover {
+		if !hasPR {
 			continue
 		}
 		entry, hasEntry := s.nodes[c.EntryCertID]

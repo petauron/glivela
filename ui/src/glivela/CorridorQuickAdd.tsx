@@ -539,7 +539,7 @@ export function CorridorQuickAdd({
               const checked = draft.selectedExitIds.includes(id);
               const address = draft.exitAddresses?.[id] ?? "";
               const alreadyConnected = draft.selectedEntryIds.length > 0 && draft.selectedEntryIds.every((entryId) =>
-                hasExistingCorridorRoute(inventory.routes, draft.accountId, entryId, draft.relayMode, draft.existingPoolId, id, true),
+                hasExistingCorridorRoute(inventory.routes, draft.accountId, entryId, draft.relayMode, draft.existingPoolId, id),
               );
               const validAddress = isValidPoolExitAddress(address);
               const fieldId = `${formId}-landing-${id}`;

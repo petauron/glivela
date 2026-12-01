@@ -150,9 +150,8 @@ func (s *Store) ChangeLandingGroupBinding(ctx context.Context, change LandingGro
 		}
 	}
 	old := next.LandingGroupBindings[grant.ID]
-	pooled := next.PooledRoutes[grant.ID]
 	if grant.ID == "" || next.DeletedRoutes[grant.ID] || entryRetired(next, grant.EntryID) ||
-		grant.ClientChainID != "" || pooled.PendingLegacyCutover || pooled.RetiringLegacyTransport ||
+		grant.ClientChainID != "" ||
 		old.Revision != change.ExpectedRevision || old.Revision == math.MaxUint64 {
 		return errors.New("control: route changed or cannot use a landing group")
 	}

@@ -140,25 +140,13 @@ func (s *Store) ChangeSubscriptionNames(ctx context.Context, expected, updates m
 	for _, endpoint := range s.business.material.Endpoints {
 		known[endpoint.Reality.EntryID] = true
 	}
-	for _, chain := range s.business.material.ClientChains {
-		if chain.Transport != "ipv6-ss2022" {
-			continue
-		}
-		if known[chain.ID] && next[chain.ID] != "" {
-			return invalid
-		}
-		known[chain.ID] = true
-	}
 	for id := range s.business.material.ServerTransports {
 		known[id] = true
 	}
-	for grantID, pr := range s.business.material.PooledRoutes {
+	for grantID := range s.business.material.PooledRoutes {
 		known[grantID] = true
-		if pr.LegacyTransportID != "" {
-			known[pr.LegacyTransportID] = true
-		}
 	}
-	for id := range next {
+	for id := range updates {
 		if !known[id] {
 			return invalid
 		}

@@ -175,7 +175,6 @@ func (m *entryMonitors) start(ctx context.Context, desired Desired, gates []*lan
 				for _, route := range desired.Entry.Peers {
 					if route.PeerKey() == peer.PeerKey() {
 						probe.Transport = route.Transport
-						probe.Relay = route.Relay
 						probe.SOCKSAddress = net.JoinHostPort(route.Transport.Endpoint(route.Address), strconv.Itoa(route.Port))
 					}
 				}
@@ -306,7 +305,7 @@ func sameEntryTransport(a, b *EntryNetwork) bool {
 	}
 	for _, peer := range b.Peers {
 		previous, ok := peers[peer.PeerKey()]
-		if !ok || previous.Identity != peer.Identity || !reflect.DeepEqual(previous.RelayIdentity, peer.RelayIdentity) {
+		if !ok || previous.Identity != peer.Identity {
 			return false
 		}
 	}
