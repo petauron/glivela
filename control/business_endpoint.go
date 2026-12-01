@@ -51,13 +51,11 @@ type EndpointRegistration struct {
 }
 
 func (s *Store) RegisterEndpoint(ctx context.Context, input EndpointRegistration) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	invalid := errors.New("control: fresh endpoint registration refused")
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s.business == nil || s.business.faulted || s.business.material.Ownership == nil || len(input.Accounts) == 0 || len(input.Accounts) > 1024 {
+	if len(input.Accounts) == 0 || len(input.Accounts) > 1024 {
 		return invalid
 	}
 	e := input.Endpoint
@@ -68,6 +66,25 @@ func (s *Store) RegisterEndpoint(ctx context.Context, input EndpointRegistration
 	input.Node.EgressAddressesJSON = bytes.Clone(input.Node.EgressAddressesJSON)
 	entry, service := e.Reality.EntryID, e.ServiceID
 	if !glivela.ValidIdentity(input.CertificateID) || input.NativeEgress == "" || input.NativeEgress.Validate() != nil || !glivela.ValidIdentifier(input.NodeID) || entry == input.NodeID || e.Validate() != nil || e.PreviousAdvertiseHost != "" || e.UsedBytes != 0 || e.AppliedRevision != 0 || e.DesiredRevision != 1 || e.Retired || e.LegacyRetired || e.HistoricalHealthy || e.RuntimeCertificateID != "" || e.RuntimeConfigSHA256 != "" || e.PreviousStatus != "pending" || len(e.RealityChanges) != 0 || e.Hysteria != nil || input.Application.NodeID != input.NodeID || input.Application.Runtime != "host" || input.Service.ApplicationID != entry {
+		return invalid
+	}
+	publishingLocalSite := e.QuotaAppliedEnabled && e.VLESSEnabled && localEntrySite(e)
+	dnsChecked := false
+	if publishingLocalSite {
+		old, _, exists := s.entryDNSSnapshot(entry)
+		if !exists || !old.QuotaAppliedEnabled {
+			if err := s.verifyEntryDNS(ctx, e, nil); err != nil {
+				return err
+			}
+			dnsChecked = true
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.business == nil || s.business.faulted || s.business.material.Ownership == nil {
 		return invalid
 	}
 	for cert, node := range s.nodes {
@@ -90,7 +107,7 @@ func (s *Store) RegisterEndpoint(ctx context.Context, input EndpointRegistration
 		if old.QuotaAppliedEnabled != e.QuotaAppliedEnabled {
 			// Correct only an unused, unlimited initial registration. A retry
 			// must never reopen an exhausted quota or change an active entry.
-			if !e.QuotaAppliedEnabled || old.TotalBytes != 0 || old.UsedBytes != 0 || old.ResetDay != 0 || old.DesiredRevision != 1 || old.AppliedRevision != 0 || old.PreviousStatus != "pending" || old.HistoricalHealthy || old.LegacyRetired || old.RuntimeCertificateID != "" || old.RuntimeConfigSHA256 != "" {
+			if !e.QuotaAppliedEnabled || publishingLocalSite && !dnsChecked || old.TotalBytes != 0 || old.UsedBytes != 0 || old.ResetDay != 0 || old.DesiredRevision != 1 || old.AppliedRevision != 0 || old.PreviousStatus != "pending" || old.HistoricalHealthy || old.LegacyRetired || old.RuntimeCertificateID != "" || old.RuntimeConfigSHA256 != "" {
 				return invalid
 			}
 			for _, account := range next.Plan.Accounts {
@@ -108,7 +125,7 @@ func (s *Store) RegisterEndpoint(ctx context.Context, input EndpointRegistration
 			next.Endpoints[index].QuotaAppliedEnabled = true
 		}
 	} else {
-		if !validFreshEndpointTarget(e) {
+		if publishingLocalSite && !dnsChecked || !validFreshEndpointTarget(e) {
 			return invalid
 		}
 		if _, exists := next.References.Applications[entry]; exists {

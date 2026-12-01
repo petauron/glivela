@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -78,6 +79,7 @@ type Store struct {
 	socketCutovers       map[string]SocketCutover
 	cutoverFaultHook     func(step string) error
 	subscriptionOrigin   string
+	lookupEntryDNS       func(context.Context, string) ([]netip.Addr, error)
 }
 
 func OpenStore(path string) (*Store, error) {

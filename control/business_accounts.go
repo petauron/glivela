@@ -22,14 +22,24 @@ type AccountCreated struct {
 // The administrator supplies a stable request/account ID. Retrying the same
 // creation returns the original token and identities, never another account.
 func (s *Store) CreateAccount(ctx context.Context, id, name string, plan glivela.AccountPlan, entries []string) (AccountCreated, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	invalid := errors.New("control: account creation refused")
 	account := glivela.Account{ID: id, DisplayName: name, Plan: plan, DesiredRevision: 1}
 	if ctx.Err() != nil {
 		return AccountCreated{}, ctx.Err()
 	}
-	if account.Validate() != nil || len(entries) == 0 || len(entries) > 1024 || s.business == nil || s.business.faulted || s.business.material.Ownership == nil {
+	if account.Validate() != nil || len(entries) == 0 || len(entries) > 1024 {
+		return AccountCreated{}, invalid
+	}
+	checked, err := s.initialAccountDNS(ctx, entries)
+	if err != nil {
+		return AccountCreated{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return AccountCreated{}, ctx.Err()
+	}
+	if s.business == nil || s.business.faulted || s.business.material.Ownership == nil {
 		return AccountCreated{}, invalid
 	}
 	selected := map[string]glivela.ImportEndpoint{}
@@ -41,7 +51,12 @@ func (s *Store) CreateAccount(ctx context.Context, id, name string, plan glivela
 		if index < 0 {
 			return AccountCreated{}, invalid
 		}
-		selected[entry] = s.business.material.Endpoints[index]
+		endpoint := s.business.material.Endpoints[index]
+		if len(s.business.material.Plan.Accounts) == 0 && s.business.material.Ownership.Origin == "native" &&
+			endpoint.VLESSEnabled && localEntrySite(endpoint) && checked[entry] != endpoint.DesiredRevision {
+			return AccountCreated{}, invalid
+		}
+		selected[entry] = endpoint
 	}
 	next := s.business.material
 	accounts := slices.Clone(next.Plan.Accounts)

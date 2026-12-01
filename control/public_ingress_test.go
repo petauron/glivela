@@ -6,7 +6,9 @@ import (
 	glivela "github.com/petauron/glivela"
 	"golang.org/x/net/dns/dnsmessage"
 	"net"
+	"net/netip"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -100,6 +102,22 @@ func TestPublicIngress443PreservesBusinessAndRecoversProjection(t *testing.T) {
 	if _, err := s.ChangePublicIngress(context.Background(), stale); err == nil {
 		t.Fatal("stale revision accepted")
 	}
+	s.lookupEntryDNS = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == resource.Hostname {
+			return []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr(resource.Address)}, nil
+		}
+		if host != e.Reality.ServerNames[0] {
+			t.Fatalf("unexpected DNS lookup for %q", host)
+		}
+		return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
+	}
+	if _, err := s.ChangePublicIngress(context.Background(), input); err == nil || !strings.Contains(err.Error(), "missing AAAA") {
+		t.Fatal("IPv4-only SNI did not block dual-stack cutover", err)
+	}
+	if !reflect.DeepEqual(before, s.business.material) {
+		t.Fatal("failed DNS check changed business")
+	}
+	s.lookupEntryDNS = nil
 	view, err := s.ChangePublicIngress(context.Background(), input)
 	if err != nil || view.Port != 443 || view.IPv4ListenAddress != "1.1.1.1" {
 		t.Fatal("apply", view, err)
