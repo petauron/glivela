@@ -12,7 +12,7 @@ import (
 )
 
 func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
-	source, desired, certificate, token := subscriptionFixture(t, false)
+	source, desired, certificate, _ := subscriptionFixture(t, false)
 	reportRuntime(t, source, certificate, desired)
 	directory := filepath.Dir(source.path)
 	legacy := businessBytes(t, source)
@@ -60,7 +60,7 @@ func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
 	// Readback retains original runtime identity. Compare against the source
 	// before introducing any new accounting samples or business revisions.
 	for _, query := range []string{"format=links", "format=mihomo", "format=shadowrocket", "profile=aethersailor", "profile=aethersailor&format=shadowrocket"} {
-		url := "/sub/" + token + "?" + query
+		url := "/sub/example-token?" + query
 		before, after := getSubscription(t, source, url, ""), getSubscription(t, candidate, url, "")
 		if before.Code != 200 || after.Code != before.Code || !bytes.Equal(before.Body.Bytes(), after.Body.Bytes()) {
 			t.Fatalf("migration changed subscription output for %s", query)
