@@ -157,6 +157,12 @@ export type RouteTrafficSample = {
   downloadBytes: string;
 };
 
+export type RouteCumulativeTraffic = {
+  uploadBytes: string;
+  downloadBytes: string;
+  lastActiveAt?: string;
+};
+
 export type Route = {
   landingGroup?: LandingGroupBinding;
   udp?: boolean;
@@ -168,6 +174,8 @@ export type Route = {
   egressIp?: string;
   ingressFamily?: string;
   name?: string;
+  transportKind?: string;
+  ipv4TransportKind?: string;
   port: number;
   ipv4Port?: number;
   id: string;
@@ -179,6 +187,7 @@ export type Route = {
   hideNative: boolean;
   state: string;
   trafficSample?: RouteTrafficSample;
+  cumulativeTraffic?: RouteCumulativeTraffic;
 };
 
 export type Runtime = {

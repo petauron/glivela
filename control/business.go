@@ -121,28 +121,40 @@ type RouteTrafficSample struct {
 	DownloadBytes int64     `json:"downloadBytes,string"`
 }
 
+// RouteCumulativeTraffic projects the route's cycle-cumulative traffic counters
+// from the controller ledger without exposing credential IDs or secrets.
+// LastActiveAt is populated only when non-zero cycle bytes have been recorded.
+type RouteCumulativeTraffic struct {
+	UploadBytes   int64  `json:"uploadBytes,string"`
+	DownloadBytes int64  `json:"downloadBytes,string"`
+	LastActiveAt  string `json:"lastActiveAt,omitempty"`
+}
+
 type BusinessRoute struct {
-	LandingGroup   *LandingGroupBindingView `json:"landingGroup,omitempty"`
-	UDP            bool                     `json:"udp"`
-	RelayPoolID    string                   `json:"relayPoolId,omitempty"`
-	ActiveRelays   int                      `json:"activeRelays,omitempty"`
-	ActiveRelayIDs []string                 `json:"activeRelayIds,omitempty"`
-	LandingAddress string                   `json:"landingAddress,omitempty"`
-	ExpectedExit   string                   `json:"expectedExit,omitempty"`
-	EgressIP       string                   `json:"egressIp,omitempty"`
-	IngressFamily  string                   `json:"ingressFamily,omitempty"`
-	Name           string                   `json:"name,omitempty"`
-	Port           int                      `json:"port"`
-	IPv4Port       int                      `json:"ipv4Port,omitempty"`
-	ID             string                   `json:"id"`
-	AccountID      string                   `json:"accountId"`
-	EntryID        string                   `json:"entryId"`
-	EgressID       string                   `json:"egressId"`
-	IPv4EgressID   string                   `json:"ipv4EgressId,omitempty"`
-	Enabled        bool                     `json:"enabled"`
-	HideNative     bool                     `json:"hideNative"`
-	State          string                   `json:"state"`
-	TrafficSample  *RouteTrafficSample      `json:"trafficSample,omitempty"`
+	LandingGroup      *LandingGroupBindingView `json:"landingGroup,omitempty"`
+	UDP               bool                     `json:"udp"`
+	RelayPoolID       string                   `json:"relayPoolId,omitempty"`
+	ActiveRelays      int                      `json:"activeRelays,omitempty"`
+	ActiveRelayIDs    []string                 `json:"activeRelayIds,omitempty"`
+	LandingAddress    string                   `json:"landingAddress,omitempty"`
+	ExpectedExit      string                   `json:"expectedExit,omitempty"`
+	EgressIP          string                   `json:"egressIp,omitempty"`
+	IngressFamily     string                   `json:"ingressFamily,omitempty"`
+	Name              string                   `json:"name,omitempty"`
+	TransportKind     string                   `json:"transportKind,omitempty"`
+	IPv4TransportKind string                   `json:"ipv4TransportKind,omitempty"`
+	Port              int                      `json:"port"`
+	IPv4Port          int                      `json:"ipv4Port,omitempty"`
+	ID                string                   `json:"id"`
+	AccountID         string                   `json:"accountId"`
+	EntryID           string                   `json:"entryId"`
+	EgressID          string                   `json:"egressId"`
+	IPv4EgressID      string                   `json:"ipv4EgressId,omitempty"`
+	Enabled           bool                     `json:"enabled"`
+	HideNative        bool                     `json:"hideNative"`
+	State             string                   `json:"state"`
+	TrafficSample     *RouteTrafficSample      `json:"trafficSample,omitempty"`
+	CumulativeTraffic *RouteCumulativeTraffic  `json:"cumulativeTraffic,omitempty"`
 }
 
 type BusinessRuntime struct {
@@ -552,6 +564,19 @@ func (s *Store) Business() BusinessInventory {
 					trafficSample = snap.routeSample(grants[grant.ID], credentials[grant.Route.ID])
 				}
 			}
+			var cumulativeTraffic *RouteCumulativeTraffic
+			if counter, ok := m.TrafficCounters[grant.Route.ID]; ok && counter.UploadBytes >= 0 && counter.DownloadBytes >= 0 {
+				lastActiveAt := ""
+				if counter.UploadBytes > 0 || counter.DownloadBytes > 0 {
+					lastActiveAt = counter.ObservedAt
+				}
+				cumulativeTraffic = &RouteCumulativeTraffic{
+					UploadBytes:   counter.UploadBytes,
+					DownloadBytes: counter.DownloadBytes,
+					LastActiveAt:  lastActiveAt,
+				}
+			}
+			var matchedPeer, matchedIPv4Peer *glivela.RoutePeer
 			for _, entry := range s.nodes {
 				if entry.ID != grant.EntryID || entry.Desired.Entry == nil {
 					continue
@@ -596,9 +621,13 @@ func (s *Store) Business() BusinessInventory {
 				for _, peer := range entry.Desired.Entry.Peers {
 					if peer.PeerKey() == grant.PeerKey() && !binding.Replaces(grant, grant.EgressID) {
 						port = peer.Port
+						copied := peer
+						matchedPeer = &copied
 					}
 					if peer.EgressID == grant.IPv4EgressID && !binding.Replaces(grant, grant.IPv4EgressID) {
 						ipv4Port = peer.Port
+						copied := peer
+						matchedIPv4Peer = &copied
 					}
 				}
 			}
@@ -611,27 +640,30 @@ func (s *Store) Business() BusinessInventory {
 				routeName = pr.Name
 			}
 			view.Routes = append(view.Routes, BusinessRoute{
-				LandingGroup:   landingGroup,
-				UDP:            grant.UDP,
-				RelayPoolID:    grant.RelayPoolID,
-				ActiveRelays:   activeRelays,
-				ActiveRelayIDs: activeRelayIDs,
-				LandingAddress: landingAddress,
-				ExpectedExit:   expectedExit,
-				EgressIP:       egressIP,
-				IngressFamily:  ingressFamily,
-				Name:           routeName,
-				Port:           port,
-				IPv4Port:       ipv4Port,
-				ID:             grant.ID,
-				AccountID:      grant.AccountID,
-				EntryID:        grant.EntryID,
-				EgressID:       grant.EgressID,
-				IPv4EgressID:   grant.IPv4EgressID,
-				Enabled:        grant.Enabled,
-				HideNative:     grant.HideNative,
-				State:          state,
-				TrafficSample:  trafficSample,
+				LandingGroup:      landingGroup,
+				UDP:               grant.UDP,
+				RelayPoolID:       grant.RelayPoolID,
+				ActiveRelays:      activeRelays,
+				ActiveRelayIDs:    activeRelayIDs,
+				LandingAddress:    landingAddress,
+				ExpectedExit:      expectedExit,
+				EgressIP:          egressIP,
+				IngressFamily:     ingressFamily,
+				Name:              routeName,
+				TransportKind:     routeTransportKind(grant, binding, matchedPeer),
+				IPv4TransportKind: routeIPv4TransportKind(grant, binding, matchedIPv4Peer),
+				Port:              port,
+				IPv4Port:          ipv4Port,
+				ID:                grant.ID,
+				AccountID:         grant.AccountID,
+				EntryID:           grant.EntryID,
+				EgressID:          grant.EgressID,
+				IPv4EgressID:      grant.IPv4EgressID,
+				Enabled:           grant.Enabled,
+				HideNative:        grant.HideNative,
+				State:             state,
+				TrafficSample:     trafficSample,
+				CumulativeTraffic: cumulativeTraffic,
 			})
 		}
 	}
@@ -741,4 +773,46 @@ func (v *verifiedEntryTraffic) routeSample(effective glivela.RouteGrant, routeCr
 		UploadBytes:   counter.Upload,
 		DownloadBytes: counter.Download,
 	}
+}
+
+func peerTransportKind(peer *glivela.RoutePeer) string {
+	if peer == nil {
+		return ""
+	}
+	if peer.Transport.PrivateLink != nil {
+		return "lan-ss2022"
+	}
+	if strings.Contains(peer.Transport.Key, ":") {
+		return "ss2022-eih"
+	}
+	if peer.Transport.Protocol == "ss2022" {
+		if glivela.PublicTransportIPv6(peer.Transport.PublicAddress) {
+			return "ipv6-ss2022"
+		}
+		if peer.Transport.PublicAddress != "" {
+			return "public-ss2022"
+		}
+		return "ss2022"
+	}
+	return "socks"
+}
+
+func routeTransportKind(grant glivela.RouteGrant, binding glivela.LandingGroupBinding, peer *glivela.RoutePeer) string {
+	if grant.RelayPoolID != "" {
+		return "relay-pool-eih"
+	}
+	if binding.Active && binding.PrimaryGroupID != "" {
+		return "landing-group-eih"
+	}
+	return peerTransportKind(peer)
+}
+
+func routeIPv4TransportKind(grant glivela.RouteGrant, binding glivela.LandingGroupBinding, peer *glivela.RoutePeer) string {
+	if binding.Active && binding.IPv4GroupID != "" {
+		return "landing-group-eih"
+	}
+	if grant.IPv4EgressID == "" {
+		return ""
+	}
+	return peerTransportKind(peer)
 }

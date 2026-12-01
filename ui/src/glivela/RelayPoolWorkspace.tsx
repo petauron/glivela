@@ -539,6 +539,7 @@ export function RelayPoolWorkspace({
           latencies={latency.values}
           now={latency.now}
           latencyFailed={!!latency.error}
+          routeTraffic={routeTraffic}
           canCreateRoute={!effectiveDisabled}
           onOpenList={openList}
           onOpenTopology={openTopology}

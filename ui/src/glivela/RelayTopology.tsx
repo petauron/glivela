@@ -16,6 +16,11 @@ import { LatencyCell, type RouteLatency } from "./RouteLatency";
 import { NodeLabel } from "./NodeLabel";
 import { TopologyChainOverview } from "./TopologyChainOverview";
 import {
+  formatCumulativeTrafficText,
+  formatLegLatencyPill,
+  formatTransportKindLabel,
+} from "./RouteChainDetail";
+import {
   buildEndpointNodeMap,
   formatNodeWithFlag,
   groupRuntimesByPhysicalHost,
@@ -1376,17 +1381,25 @@ export function RelayTopology({
   const pooledFocusRouteRates = useMemo(() => {
     if (!focusContent || selection?.kind === "member" || focusContent.pooledPaths.length === 0) return [];
     const seen = new Set<string>();
-    const items: Array<{ routeId: string; entryId: string; egressId: string; badge: { text: string; state: "active" | "muted" } }> = [];
+    const items: Array<{
+      routeId: string;
+      entryId: string;
+      egressId: string;
+      badge?: { text: string; state: "active" | "muted" };
+      cumulativeText: string | null;
+    }> = [];
     for (const path of focusContent.pooledPaths) {
       if (seen.has(path.route.id)) continue;
       seen.add(path.route.id);
-      const badge = formatRouteTrafficBadge(resolvedRouteTraffic.get(path.route.id));
-      if (!badge) continue;
+      const badge = formatRouteTrafficBadge(resolvedRouteTraffic.get(path.route.id)) ?? undefined;
+      const cumulativeText = formatCumulativeTrafficText(path.route.cumulativeTraffic);
+      if (!badge && !cumulativeText) continue;
       items.push({
         routeId: path.route.id,
         entryId: path.entryId,
         egressId: path.egressId,
         badge,
+        cumulativeText,
       });
     }
     return items;
@@ -2736,15 +2749,27 @@ export function RelayTopology({
                     resolvedRouteTraffic.get(edge.route.id),
                     Boolean(edge.route.ipv4EgressId),
                   );
+                  const cumulativeText = formatCumulativeTrafficText(edge.route.cumulativeTraffic);
+                  const legTransportKind = edge.isIpv4Split ? edge.route.ipv4TransportKind : edge.route.transportKind;
+                  const transportText = legTransportKind
+                    ? formatTransportKindLabel(edge.route, { isIpv4Split: edge.isIpv4Split })
+                    : "";
+                  const cumulativeLabel = edge.route.ipv4EgressId ? "累计（整线）" : "累计";
                   return (
                     <li key={edge.id}>
                       <span>
                         <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={nodeRegion(edge.entryId)} /></strong> →{" "}
                         <strong><NodeLabel name={nodeName(edge.landingId)} regionCode={nodeRegion(edge.landingId)} /></strong>
+                        {transportText ? <span className="gl-chain-inline-tag">{transportText}</span> : null}
                         {edge.isIpv4Split ? "（IPv4 分流）" : ""}
                         {inventory.accounts.length > 1 ? ` · ${accountName(edge.route.accountId)} · #${privacy.identifier(edge.route.id)}` : ""}
                       </span>
                       <span className="gl-corridor-focus-meta">
+                        {cumulativeText ? (
+                          <span className="gl-corridor-rate-tag" data-metric="cumulative" title="当前周期累计流量">
+                            {cumulativeLabel} {cumulativeText}
+                          </span>
+                        ) : null}
                         {rate ? (
                           <span className="gl-corridor-rate-tag" data-state={rate.state}>
                             {rate.text}
@@ -2804,8 +2829,17 @@ export function RelayTopology({
                       <strong><NodeLabel name={nodeName(item.egressId)} regionCode={nodeRegion(item.egressId)} /></strong>
                       {inventory.accounts.length > 1 ? ` · #${privacy.identifier(item.routeId)}` : ""}
                     </span>
-                    <span className="gl-corridor-rate-tag" data-state={item.badge.state}>
-                      {item.badge.text}
+                    <span className="gl-corridor-focus-meta">
+                      {item.cumulativeText ? (
+                        <span className="gl-corridor-rate-tag" data-metric="cumulative" title="当前周期累计流量">
+                          累计 {item.cumulativeText}
+                        </span>
+                      ) : null}
+                      {item.badge ? (
+                        <span className="gl-corridor-rate-tag" data-state={item.badge.state}>
+                          {item.badge.text}
+                        </span>
+                      ) : null}
                     </span>
                   </li>
                 ))}
@@ -2819,6 +2853,8 @@ export function RelayTopology({
               <ul>
                 {focusContent.pooledPaths.map((path) => {
                   const st = fullPathStatusText(path);
+                  const leg1 = path.admitted && path.desiredRouteEnabled ? formatLegLatencyPill(path.leg1Latency, now, latencyFailed) : null;
+                  const leg2 = path.admitted && path.desiredRouteEnabled ? formatLegLatencyPill(path.leg2Latency, now, latencyFailed) : null;
                   const failedLegs = [
                     evaluateTwoHopLatencyState(path.leg1Latency, now, latencyFailed) === "unreachable" ? "入口 → 中转" : "",
                     evaluateTwoHopLatencyState(path.leg2Latency, now, latencyFailed) === "unreachable" ? "中转 → 落地" : "",
@@ -2826,8 +2862,11 @@ export function RelayTopology({
                   return (
                     <li key={path.id}>
                       <span>
-                        <strong><NodeLabel name={nodeName(path.entryId)} regionCode={nodeRegion(path.entryId)} /></strong> → #{path.memberOrder}{" "}
-                        <NodeLabel name={nodeName(path.relayNodeId)} regionCode={nodeRegion(path.relayNodeId)} /> →{" "}
+                        <strong><NodeLabel name={nodeName(path.entryId)} regionCode={nodeRegion(path.entryId)} /></strong>
+                        {leg1 ? <> <span className="gl-chain-inline-leg" data-tone={leg1.tone}>—{leg1.text}→</span> </> : " → "}
+                        #{path.memberOrder}{" "}
+                        <NodeLabel name={nodeName(path.relayNodeId)} regionCode={nodeRegion(path.relayNodeId)} />
+                        {leg2 ? <> <span className="gl-chain-inline-leg" data-tone={leg2.tone}>—{leg2.text}→</span> </> : " → "}
                         <strong><NodeLabel name={nodeName(path.egressId)} regionCode={nodeRegion(path.egressId)} /></strong>
                         {failedLegs.length ? <small className="gl-route-meta">TCP 不通 · {failedLegs.join("、")}</small> : null}
                         {path.telemetry.state === "unhealthy" && path.telemetry.lastErrorReason ? (
