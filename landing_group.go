@@ -27,16 +27,17 @@ type LandingGroupMember struct {
 // A staged binding renders probe-only candidates while the fixed route serves.
 // Keeping the fixed grant identity also preserves its credential and ledger key.
 type LandingGroupBinding struct {
-	Revision       uint64       `json:"revision,string"`
-	PrimaryGroupID string       `json:"primaryGroupId,omitempty"`
-	IPv4GroupID    string       `json:"ipv4GroupId,omitempty"`
-	PrimaryExitIP  string       `json:"primaryExitIp,omitempty"`
-	PrimaryFamily  EgressPolicy `json:"primaryFamily,omitempty"`
-	IPv4ExitIP     string       `json:"ipv4ExitIp,omitempty"`
-	PrimaryRegion  string       `json:"primaryRegion,omitempty"`
-	PrimarySuffix  string       `json:"primarySuffix,omitempty"`
-	IPv4Region     string       `json:"ipv4Region,omitempty"`
-	Active         bool         `json:"active,omitempty"`
+	Revision              uint64       `json:"revision,string"`
+	PrimaryGroupID        string       `json:"primaryGroupId,omitempty"`
+	IPv4GroupID           string       `json:"ipv4GroupId,omitempty"`
+	PrimaryExitIP         string       `json:"primaryExitIp,omitempty"`
+	PrimaryFamily         EgressPolicy `json:"primaryFamily,omitempty"`
+	IPv4ExitIP            string       `json:"ipv4ExitIp,omitempty"`
+	PrimaryRegion         string       `json:"primaryRegion,omitempty"`
+	PrimarySuffix         string       `json:"primarySuffix,omitempty"`
+	IPv4Region            string       `json:"ipv4Region,omitempty"`
+	Active                bool         `json:"active,omitempty"`
+	FixedTransportRetired bool         `json:"fixedTransportRetired,omitempty"`
 }
 
 // Replaces reports that the runtime no longer uses the grant's fixed leg.
@@ -44,6 +45,11 @@ func (b LandingGroupBinding) Replaces(g RouteGrant, landingID string) bool {
 	return b.Active && landingID != "" &&
 		(g.EgressID == landingID && b.PrimaryGroupID != "" ||
 			g.IPv4EgressID == landingID && b.IPv4GroupID != "")
+}
+
+// Retires reports whether the original transport for a replaced leg may be withdrawn.
+func (b LandingGroupBinding) Retires(g RouteGrant, landingID string) bool {
+	return b.FixedTransportRetired && b.Replaces(g, landingID)
 }
 
 func (m ImportMaterial) validateLandingGroups() error {
@@ -71,7 +77,7 @@ func (m ImportMaterial) validateLandingGroups() error {
 			if !ok {
 				continue
 			}
-			if binding.Revision == 0 || grant.ClientChainID != "" ||
+			if binding.Revision == 0 || grant.ClientChainID != "" || binding.FixedTransportRetired && !binding.Active ||
 				binding.PrimaryGroupID == "" && binding.IPv4GroupID == "" ||
 				binding.IPv4GroupID != "" && (grant.IPv4EgressID == "" || binding.IPv4GroupID == binding.PrimaryGroupID) ||
 				binding.PrimaryGroupID != "" && !m.DeletedRoutes[grant.ID] && m.LandingGroups[binding.PrimaryGroupID].ID == "" ||

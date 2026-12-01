@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"math"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -19,11 +20,13 @@ type LandingGroupChange struct {
 }
 
 type LandingGroupBindingChange struct {
-	GrantID          string `json:"grantId"`
-	PrimaryGroupID   string `json:"primaryGroupId,omitempty"`
-	IPv4GroupID      string `json:"ipv4GroupId,omitempty"`
-	Action           string `json:"action"`
-	ExpectedRevision uint64 `json:"expectedRevision,string"`
+	GrantID              string `json:"grantId"`
+	PrimaryGroupID       string `json:"primaryGroupId,omitempty"`
+	IPv4GroupID          string `json:"ipv4GroupId,omitempty"`
+	UsePrimaryMemberExit bool   `json:"usePrimaryMemberExit,omitempty"`
+	UseIPv4MemberExit    bool   `json:"useIpv4MemberExit,omitempty"`
+	Action               string `json:"action"`
+	ExpectedRevision     uint64 `json:"expectedRevision,string"`
 }
 
 type LandingGroupView struct {
@@ -158,6 +161,10 @@ func (s *Store) ChangeLandingGroupBinding(ctx context.Context, change LandingGro
 	if entry.Desired.Entry == nil || !entry.LandingGroupCapable || entry.TransportTail != nil {
 		return errors.New("control: entry runtime does not support landing groups")
 	}
+	if change.UsePrimaryMemberExit && (change.Action != "prepare" || change.PrimaryGroupID == "") ||
+		change.UseIPv4MemberExit && (change.Action != "prepare" || change.IPv4GroupID == "") {
+		return errors.New("control: select a landing group for each member exit override")
+	}
 	next.LandingGroupBindings = maps.Clone(next.LandingGroupBindings)
 	if next.LandingGroupBindings == nil {
 		next.LandingGroupBindings = make(map[string]glivela.LandingGroupBinding)
@@ -178,11 +185,23 @@ func (s *Store) ChangeLandingGroupBinding(ctx context.Context, change LandingGro
 					break
 				}
 			}
+			if change.UsePrimaryMemberExit {
+				if address, err := netip.ParseAddr(binding.PrimaryExitIP); err == nil && binding.PrimaryFamily == "" {
+					if address.Is4() {
+						binding.PrimaryFamily = glivela.EgressIPv4Only
+					} else if address.Is6() {
+						binding.PrimaryFamily = glivela.EgressIPv6Only
+					}
+				}
+				binding.PrimaryExitIP = ""
+			}
 			label := s.subscriptionLandingLocked(grant.EgressID)
 			binding.PrimaryRegion, binding.PrimarySuffix = label.RegionCode, label.NameSuffix
 		}
 		if binding.IPv4GroupID != "" {
-			binding.IPv4ExitIP = fixedLandingIP(next, grant, grant.IPv4EgressID)
+			if !change.UseIPv4MemberExit {
+				binding.IPv4ExitIP = fixedLandingIP(next, grant, grant.IPv4EgressID)
+			}
 			binding.IPv4Region = s.subscriptionLandingLocked(grant.IPv4EgressID).RegionCode
 		}
 		for _, exit := range landingGroupExits(grant, binding) {
@@ -195,7 +214,26 @@ func (s *Store) ChangeLandingGroupBinding(ctx context.Context, change LandingGro
 		if old.Revision == 0 || old.Active || !s.landingGroupBindingReadyLocked(entry, grant, old, now) {
 			return errors.New("control: wait for applied and healthy landing group paths")
 		}
+		if s.landingGroupCutoverInProgress(grant, old) {
+			return errors.New("control: finish the route's socket cutover before switching to its landing group")
+		}
 		old.Active = true
+		old.Revision++
+		next.LandingGroupBindings[grant.ID] = old
+	case "retire-fixed":
+		if !old.Active || !grant.Deployable() ||
+			(old.PrimaryGroupID == "" || old.PrimaryGroupID == grant.EgressID) &&
+				(old.IPv4GroupID == "" || old.IPv4GroupID == grant.IPv4EgressID) ||
+			!s.landingGroupBindingReadyLocked(entry, grant, old, now) {
+			return errors.New("control: verify the replacement path before retiring its fixed transport")
+		}
+		if old.FixedTransportRetired {
+			return nil
+		}
+		if s.landingGroupCutoverInProgress(grant, old) {
+			return errors.New("control: finish the route's socket cutover before retiring its fixed transport")
+		}
+		old.FixedTransportRetired = true
 		old.Revision++
 		next.LandingGroupBindings[grant.ID] = old
 	case "cancel":
@@ -207,6 +245,17 @@ func (s *Store) ChangeLandingGroupBinding(ctx context.Context, change LandingGro
 		return errors.New("control: unsupported landing group action")
 	}
 	return s.commitLandingGroupsLocked(next, now)
+}
+
+func (s *Store) landingGroupCutoverInProgress(grant glivela.RouteGrant, binding glivela.LandingGroupBinding) bool {
+	for _, cutover := range s.socketCutovers {
+		if binding.PrimaryGroupID != "" && cutover.TargetNodeID == grant.EgressID ||
+			binding.IPv4GroupID != "" && cutover.TargetNodeID == grant.IPv4EgressID ||
+			slices.ContainsFunc(cutover.Consumers, func(c SocketCutoverConsumer) bool { return c.GrantID == grant.ID }) {
+			return true
+		}
+	}
+	return false
 }
 
 func fixedLandingIP(m glivela.ImportMaterial, grant glivela.RouteGrant, id string) string {
@@ -307,4 +356,30 @@ func (s *Store) landingGroupViewsLocked(now time.Time) []LandingGroupView {
 func sameLandingSelection(plan *glivela.XrayPlan, grantID string, binding glivela.LandingGroupBinding) bool {
 	route := landingGroupRoute(plan, grantID)
 	return binding.Active && route.Active && route.Primary.GroupID == binding.PrimaryGroupID && route.IPv4.GroupID == binding.IPv4GroupID
+}
+
+// A fixed entry peer may be shared across grants. Retain it while any grant
+// still owns a fixed leg, including grants that are presently disabled.
+func retiredFixedLandingPeers(grants []glivela.RouteGrant, m glivela.ImportMaterial) map[string]bool {
+	retired, retained := map[string]bool{}, map[string]bool{}
+	for _, grant := range grants {
+		if grant.RelayPoolID != "" || m.DeletedRoutes[grant.ID] {
+			continue
+		}
+		binding := m.LandingGroupBindings[grant.ID]
+		for _, leg := range [2]struct{ key, landing string }{{grant.PeerKey(), grant.EgressID}, {grant.IPv4EgressID, grant.IPv4EgressID}} {
+			if leg.key == "" {
+				continue
+			}
+			if binding.Retires(grant, leg.landing) {
+				retired[leg.key] = true
+			} else {
+				retained[leg.key] = true
+			}
+		}
+	}
+	for key := range retained {
+		delete(retired, key)
+	}
+	return retired
 }

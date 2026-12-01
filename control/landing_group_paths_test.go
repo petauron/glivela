@@ -85,3 +85,98 @@ func TestLandingGroupTargetsForNewConnections(t *testing.T) {
 		t.Fatal("preparation should leave the live route alone")
 	}
 }
+
+func TestGroupedPathPlansKeepIPv4ExitOverIPv6Transport(t *testing.T) {
+	const ipv6Address = "2606:4700:4700::1111"
+	const ipv4Exit = "9.9.9.9"
+	entry := Node{ID: "entry", Desired: Desired{Entry: &glivela.XrayPlan{NativeEgress: glivela.EgressIPv6Only}}}
+	target := Node{ID: "landing", CertificateID: glivela.Identity("landing"), MaxLandingRenderVersion: landing.RenderVersion,
+		Desired: Desired{Landing: &landing.Plan{EgressIP: ipv4Exit}}}
+	member := glivela.RelayPoolMember{NodeID: target.ID, CertificateID: target.CertificateID, IngressIPv6: ipv6Address}
+	group := glivela.LandingGroup{ID: "landing-group-example", Members: []glivela.LandingGroupMember{{NodeID: target.ID, CertificateID: target.CertificateID}}}
+	m := glivela.ImportMaterial{
+		LandingGroups:     map[string]glivela.LandingGroup{group.ID: group},
+		EntryRelayConfigs: map[string]glivela.EntryRelayConfig{entry.ID: {SourceIPv6: "2001:4860:4860::8888"}},
+		RelayPools:        map[string]glivela.RelayPool{"relay-pool-example": {Members: []glivela.RelayPoolMember{member}}},
+	}
+	grant := glivela.RouteGrant{ID: "group-route", EntryID: entry.ID, EgressID: "retired-landing", AccountID: "account"}
+	byID := map[string]Node{entry.ID: entry, target.ID: target}
+	getPaths := func(fixedIP string) []groupPathPlan {
+		return groupedPathPlans(byID, m, grant, groupExit{group.ID, fixedIP, glivela.EgressIPv4Only}, time.Now(), func(string) bool { return false }, nil)
+	}
+	if paths := getPaths("1.1.1.1"); len(paths) != 0 {
+		t.Fatal("the old fixed IP must exclude a member with a different exit")
+	}
+	if paths := getPaths(""); len(paths) != 1 || paths[0].address != ipv6Address || paths[0].exitIP != ipv4Exit {
+		t.Fatalf("expected the enrolled IPv6 address and the member's IPv4 exit, got %+v", paths)
+	}
+	member.CertificateID = glivela.Identity("unrelated")
+	m.RelayPools["relay-pool-example"] = glivela.RelayPool{Members: []glivela.RelayPoolMember{member}}
+	if paths := getPaths(""); len(paths) != 0 {
+		t.Fatal("a connection address from another certificate must not be used")
+	}
+}
+
+func TestRetiredFixedLandingPeerKeepsSharedConsumer(t *testing.T) {
+	retired := glivela.RouteGrant{ID: "retired", EntryID: "entry", EgressID: "old-landing"}
+	shared := glivela.RouteGrant{ID: "shared", EntryID: retired.EntryID, EgressID: retired.EgressID}
+	m := glivela.ImportMaterial{LandingGroupBindings: map[string]glivela.LandingGroupBinding{retired.ID: {
+		Active: true, PrimaryGroupID: "landing-group-example", FixedTransportRetired: true,
+	}}}
+	if retiredFixedLandingPeers([]glivela.RouteGrant{retired, shared}, m)[retired.EgressID] {
+		t.Fatal("a fixed peer shared with an unmigrated grant must remain")
+	}
+	m.DeletedRoutes = map[string]bool{shared.ID: true}
+	if !retiredFixedLandingPeers([]glivela.RouteGrant{retired, shared}, m)[retired.EgressID] {
+		t.Fatal("the peer should be removed once the only grant retires its fixed path")
+	}
+}
+
+func TestPreferAdmittedGroupPathKeepsWorkingAddress(t *testing.T) {
+	preferred := groupPathPlan{landingID: "landing", source: "8.8.8.8", address: "1.1.1.1", exitIP: "9.9.9.9"}
+	current := groupPathPlan{landingID: "landing", source: "2001:4860:4860::8888", address: "2606:4700:4700::1111", exitIP: preferred.exitIP}
+	previous := []glivela.EntryLandingPath{{LandingID: current.landingID, Source: current.source, Address: current.address, ExpectedIP: current.exitIP}}
+	if got := preferAdmittedGroupPaths([]groupPathPlan{preferred, current}, previous); len(got) != 1 || got[0] != current {
+		t.Fatal("a newly available address must not prematurely withdraw the already admitted path")
+	}
+}
+
+func TestLandingGroupCutoverGuardScopesToAffectedRoute(t *testing.T) {
+	grant := glivela.RouteGrant{ID: "route", EgressID: "fixed-landing"}
+	binding := glivela.LandingGroupBinding{PrimaryGroupID: "landing-group-example"}
+	s := Store{socketCutovers: map[string]SocketCutover{"cutover": {TargetNodeID: "other-landing"}}}
+	if s.landingGroupCutoverInProgress(grant, binding) {
+		t.Fatal("an unrelated socket cutover must not prevent a group switch")
+	}
+	s.socketCutovers["cutover"] = SocketCutover{TargetNodeID: grant.EgressID}
+	if !s.landingGroupCutoverInProgress(grant, binding) {
+		t.Fatal("the old landing is still in a socket cutover")
+	}
+	s.socketCutovers["cutover"] = SocketCutover{TargetNodeID: "relay", Consumers: []SocketCutoverConsumer{{GrantID: grant.ID}}}
+	if !s.landingGroupCutoverInProgress(grant, binding) {
+		t.Fatal("the old pooled route is still a socket cutover consumer")
+	}
+}
+
+func TestRetireFixedLandingSourcesRemovesOnlyTheMatchingEnrollment(t *testing.T) {
+	grant := glivela.RouteGrant{ID: "route", EntryID: "entry", EgressID: "landing"}
+	entryCert := glivela.Identity("entry")
+	oldSource, otherSource := "100.64.0.2", "100.64.0.3"
+	target := Node{ID: grant.EgressID, RouteEntries: map[string]RouteEntry{
+		grant.EntryID: {CertificateID: entryCert, Address: oldSource},
+		"other-entry": {CertificateID: glivela.Identity("other"), Address: otherSource},
+	}}
+	entry := Node{ID: grant.EntryID, CertificateID: entryCert, Desired: Desired{
+		Entry:        &glivela.XrayPlan{Grants: []glivela.RouteGrant{grant}, Peers: []glivela.RoutePeer{{EgressID: target.ID}}},
+		EntryNetwork: &EntryNetwork{Source: &landing.PeerIdentity{Address: oldSource}},
+	}}
+	plan := landing.Plan{Sources: []landing.Source{{Address: oldSource}, {Address: otherSource}}}
+	m := glivela.ImportMaterial{LandingGroupBindings: map[string]glivela.LandingGroupBinding{grant.ID: {
+		PrimaryGroupID: "landing-group-example", Active: true, FixedTransportRetired: true,
+	}}}
+	entries, err := retireFixedLandingSources(&plan, target, map[string]Node{entryCert: entry}, m)
+	if err != nil || len(entries) != 1 || entries["other-entry"].Address != otherSource ||
+		len(plan.Sources) != 1 || plan.Sources[0].Address != otherSource || len(target.RouteEntries) != 2 {
+		t.Fatalf("expected only the fixed source and enrollment to be removed: %v, %v, %v", err, entries, plan.Sources)
+	}
+}

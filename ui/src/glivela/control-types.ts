@@ -72,6 +72,7 @@ export type LandingGroupBinding = {
   primaryExitIp?: string;
   ipv4ExitIp?: string;
   active?: boolean;
+  fixedTransportRetired?: boolean;
   applied: boolean;
   primaryReadyIds: string[];
   ipv4ReadyIds: string[];

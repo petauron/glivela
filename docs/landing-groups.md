@@ -5,11 +5,11 @@ A landing group is an ordered list of enrolled landing identities. Manage groups
 ## Move an existing route
 
 1. Create the group and put the preferred landing first. Each included runtime must have its own enrolled identity.
-2. Open the route details, select the group for the relevant exit leg, and choose **Prepare landing group**. The entry continues routing that credential via its existing destination during preparation.
+2. Open the route details, select the group for the relevant exit leg, and choose **Prepare landing group**. Select **Use each member's exit IP** when replacing a fixed public IP that the group is not supposed to retain. The entry continues routing that credential via its existing destination during preparation.
 3. Wait until every selected group has at least one passing path from that entry, then choose **Switch to landing group**. The grant, client credential, issued subscription identity, and accounting keys carry over.
-4. When replacing a member, add and verify the new member before removing the old one. Use node retirement only after the group is serving and that node's other dependencies are cleared.
+4. Verify the route from the client, then use **Retire fixed transport** to withdraw the replaced fixed path. Other routes keep their access to shared transport resources. Use node retirement only after the group is serving and that node's other dependencies are cleared.
 
-A composite route applies its existing IPv6 and IPv4 policy independently. A route with an explicitly selected exit IP only admits group members configured with that exit. End-to-end application acceptance should verify the actual public address where it is operationally significant.
+A composite route applies its existing IPv6 and IPv4 policy independently. Fixed exit IPs remain in effect by default. When the operator opts into member exits, the explicit exit family is retained and each eligible member uses its designated exit. Connections between managed nodes use compatible enrolled addresses independently of the exit family. End-to-end application acceptance should verify the actual public address where it is operationally significant.
 
 ## Path selection and application
 

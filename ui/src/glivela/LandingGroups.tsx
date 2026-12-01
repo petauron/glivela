@@ -206,22 +206,33 @@ export function LandingGroupRouteEditor({ route, groups, entryCapable, names, di
   const labelId = useId();
   const [primary, setPrimary] = useState("");
   const [ipv4, setIPv4] = useState("");
+  const [usePrimaryMemberExit, setUsePrimaryMemberExit] = useState(false);
+  const [useIPv4MemberExit, setUseIPv4MemberExit] = useState(false);
+  const [confirmRetirement, setConfirmRetirement] = useState(false);
   const binding = route.landingGroup;
   const groupName = (id: string) => privacy.landingGroupName(id, groups.find((group) => group.id === id)?.name ?? id);
   const memberName = (id: string) => (privacy.masked ? privacy.nodeName(id, names.get(id)) : (names.get(id) ?? id));
   if (!binding && groups.length === 0) return null;
-  const change = (action: "prepare" | "activate" | "cancel") => save("landing-group-routes", {
+  const change = (action: "prepare" | "activate" | "cancel" | "retire-fixed") => save("landing-group-routes", {
     action,
     grantId: route.id,
     expectedRevision: binding?.revision ?? "0",
-    ...(action === "prepare" ? { primaryGroupId: primary, ipv4GroupId: ipv4 } : {}),
+    ...(action === "prepare" ? {
+      primaryGroupId: primary,
+      ipv4GroupId: ipv4,
+      ...(primary && usePrimaryMemberExit ? { usePrimaryMemberExit: true } : {}),
+      ...(ipv4 && useIPv4MemberExit ? { useIpv4MemberExit: true } : {}),
+    } : {}),
   });
-  const readyToActivate = Boolean(
+  const pathsReady = Boolean(
     binding &&
-    !binding.active &&
     binding.applied &&
     (!binding.primaryGroupId || binding.primaryReadyIds.length > 0) &&
     (!binding.ipv4GroupId || binding.ipv4ReadyIds.length > 0),
+  );
+  const replacedFixedLanding = Boolean(
+    (binding?.primaryGroupId && binding.primaryGroupId !== route.egressId) ||
+    (binding?.ipv4GroupId && binding.ipv4GroupId !== route.ipv4EgressId),
   );
 
   return (
@@ -237,7 +248,7 @@ export function LandingGroupRouteEditor({ route, groups, entryCapable, names, di
           <p role="status" className="gl-context-copy">
             {binding.active
               ? (binding.applied ? "落地组已应用" : "切换已提交，等待入口回执")
-              : readyToActivate
+              : pathsReady
                 ? "所选落地组的路径探测已通过"
                 : binding.applied
                   ? "已准备落地组，等待路径探测"
@@ -252,10 +263,22 @@ export function LandingGroupRouteEditor({ route, groups, entryCapable, names, di
             </p>
           ) : null)}
           {!binding.active ? <div className="gl-pool-card-actions">
-            <Button type="button" disabled={disabled || !readyToActivate}
+            <Button type="button" disabled={disabled || !pathsReady}
               onClick={() => void change("activate")}>切换到落地组</Button>
             <Button type="button" variant="outline" disabled={disabled} onClick={() => void change("cancel")}>取消准备</Button>
           </div> : null}
+          {binding.active && replacedFixedLanding ? (
+            binding.fixedTransportRetired ? <p className="gl-context-copy">此线路的旧固定转发已停用。</p> : (
+              <div className="gl-pool-card-actions">
+                {confirmRetirement ? <>
+                  <Button type="button" variant="destructive" disabled={disabled || !pathsReady || !route.enabled}
+                    onClick={async () => { if (await change("retire-fixed")) setConfirmRetirement(false); }}>确认停用旧转发</Button>
+                  <Button type="button" variant="outline" onClick={() => setConfirmRetirement(false)}>取消</Button>
+                </> : <Button type="button" variant="outline" disabled={disabled || !pathsReady || !route.enabled}
+                  onClick={() => setConfirmRetirement(true)}>停用旧固定转发</Button>}
+              </div>
+            )
+          ) : null}
         </>
       ) : (
         <>
@@ -267,11 +290,21 @@ export function LandingGroupRouteEditor({ route, groups, entryCapable, names, di
                   {groups.filter((group) => group.id !== ipv4).map((group) => <option key={group.id} value={group.id}>{groupName(group.id)}</option>)}
                 </select>
               </label>
+              {primary ? <label className="gl-checkbox">
+                <input type="checkbox" checked={usePrimaryMemberExit} disabled={disabled}
+                  onChange={(event) => setUsePrimaryMemberExit(event.target.checked)} />
+                {route.ipv4EgressId ? "IPv6 使用组员各自的出口 IP" : "使用组员各自的出口 IP"}
+              </label> : null}
               {route.ipv4EgressId ? <label>IPv4 落地
                 <select value={ipv4} onChange={(event) => setIPv4(event.target.value)} disabled={disabled}>
                   <option value="">保留固定落地</option>
                   {groups.filter((group) => group.id !== primary).map((group) => <option key={group.id} value={group.id}>{groupName(group.id)}</option>)}
                 </select>
+              </label> : null}
+              {ipv4 ? <label className="gl-checkbox">
+                <input type="checkbox" checked={useIPv4MemberExit} disabled={disabled}
+                  onChange={(event) => setUseIPv4MemberExit(event.target.checked)} />
+                IPv4 使用组员各自的出口 IP
               </label> : null}
               <div className="gl-pool-card-actions">
                 <Button type="button" variant="outline" disabled={disabled || !route.enabled || (!primary && !ipv4)}
