@@ -359,13 +359,17 @@ func projectServerLandings(nodes map[string]Node, m glivela.ImportMaterial, now 
 		for i := range plan.Sources {
 			plan.Sources[i].UDPOverTCP = slices.Contains(udpSources[n.ID], plan.Sources[i].Address)
 		}
+		entries, err := retireFixedLandingSources(&plan, n, nodes, m)
+		if err != nil {
+			return false, err
+		}
 		listeners, err := orderedTransportListeners(plan.ClientListeners, wanted[n.ID])
 		if err != nil {
 			return false, err
 		}
 		plan.ClientListeners = listeners
 		plan.UDPOverTCPListeners = udpListeners[n.ID]
-		if reflect.DeepEqual(plan, *n.Desired.Landing) {
+		if reflect.DeepEqual(plan, *n.Desired.Landing) && len(entries) == len(n.RouteEntries) {
 			continue
 		}
 		if plan.Revision == math.MaxUint64 {
@@ -377,11 +381,50 @@ func projectServerLandings(nodes map[string]Node, m glivela.ImportMaterial, now 
 			return false, err
 		}
 		n.Desired, n.Receipt, n.ReportedAt = desired, nil, time.Time{}
-		n.Checks = nil
+		n.RouteEntries, n.Checks = entries, nil
 		nodes[cert] = n
 		changed = true
 	}
 	return changed, nil
+}
+
+// Legacy shared sources belong to the enrolled entry/landing pair. Remove a
+// source and its route-check enrollment together after its last fixed leg stops.
+func retireFixedLandingSources(plan *landing.Plan, target Node, nodes map[string]Node, m glivela.ImportMaterial) (map[string]RouteEntry, error) {
+	entries := target.RouteEntries
+	var removed map[string]bool
+	for id, source := range target.RouteEntries {
+		entry := nodes[source.CertificateID]
+		if entry.ID != id || entry.Desired.Entry == nil || entry.Desired.EntryNetwork == nil ||
+			entry.Desired.EntryNetwork.Source == nil || entry.Desired.EntryNetwork.Source.Address != source.Address ||
+			!retiredFixedLandingPeers(entry.Desired.Entry.Grants, m.LandingGroupBindings)[target.ID] ||
+			!slices.ContainsFunc(entry.Desired.Entry.Peers, func(p glivela.RoutePeer) bool {
+				return p.PeerKey() == target.ID && p.Transport.ClientListenerID == ""
+			}) {
+			continue
+		}
+		if target.TransportTail != nil || target.TransportPrevious != nil {
+			return nil, errors.New("control: finish the landing source transition before retirement")
+		}
+		if removed == nil {
+			entries = maps.Clone(entries)
+			removed = map[string]bool{}
+		}
+		delete(entries, id)
+		removed[source.Address] = true
+	}
+	if len(removed) == 0 {
+		return entries, nil
+	}
+	plan.Sources = slices.DeleteFunc(plan.Sources, func(source landing.Source) bool { return removed[source.Address] })
+	if len(plan.Sources) == 0 {
+		plan.Sources = nil
+		plan.Transport = glivela.PrivateTransport{}
+	}
+	if len(entries) == 0 {
+		entries = nil
+	}
+	return entries, nil
 }
 
 // Datagrams reuse existing SS2022 TCP ownership. This grants neither a new

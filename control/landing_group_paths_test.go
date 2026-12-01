@@ -147,3 +147,26 @@ func TestLandingGroupCutoverGuardScopesToAffectedRoute(t *testing.T) {
 		t.Fatal("the old pooled route is still a socket cutover consumer")
 	}
 }
+
+func TestRetireFixedLandingSourcesRemovesOnlyTheMatchingEnrollment(t *testing.T) {
+	grant := glivela.RouteGrant{ID: "route", EntryID: "entry", EgressID: "landing"}
+	entryCert := glivela.Identity("entry")
+	oldSource, otherSource := "100.64.0.2", "100.64.0.3"
+	target := Node{ID: grant.EgressID, RouteEntries: map[string]RouteEntry{
+		grant.EntryID: {CertificateID: entryCert, Address: oldSource},
+		"other-entry": {CertificateID: glivela.Identity("other"), Address: otherSource},
+	}}
+	entry := Node{ID: grant.EntryID, CertificateID: entryCert, Desired: Desired{
+		Entry:        &glivela.XrayPlan{Grants: []glivela.RouteGrant{grant}, Peers: []glivela.RoutePeer{{EgressID: target.ID}}},
+		EntryNetwork: &EntryNetwork{Source: &landing.PeerIdentity{Address: oldSource}},
+	}}
+	plan := landing.Plan{Sources: []landing.Source{{Address: oldSource}, {Address: otherSource}}}
+	m := glivela.ImportMaterial{LandingGroupBindings: map[string]glivela.LandingGroupBinding{grant.ID: {
+		PrimaryGroupID: "landing-group-example", Active: true, FixedTransportRetired: true,
+	}}}
+	entries, err := retireFixedLandingSources(&plan, target, map[string]Node{entryCert: entry}, m)
+	if err != nil || len(entries) != 1 || entries["other-entry"].Address != otherSource ||
+		len(plan.Sources) != 1 || plan.Sources[0].Address != otherSource || len(target.RouteEntries) != 2 {
+		t.Fatalf("expected only the fixed source and enrollment to be removed: %v, %v, %v", err, entries, plan.Sources)
+	}
+}
