@@ -54,6 +54,11 @@ func migrateBusinessSQLite(source, keyPath, destination string, inPlace bool) er
 	if err != nil {
 		return err
 	}
+	for _, node := range store.nodes {
+		if node.EntryQuota != nil {
+			return errors.New("control: finish offline business adoption before SQLite migration")
+		}
+	}
 	if err := validateSupportedForwarding(material, store.nodes); err != nil {
 		return err
 	}

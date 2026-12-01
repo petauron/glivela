@@ -62,15 +62,15 @@ func (s *Store) CreateAccount(ctx context.Context, id, name string, plan glivela
 			return AccountCreated{}, err
 		}
 		item := glivela.ImportAccount{Account: account, SubscriptionTokenFingerprint: glivela.SubscriptionTokenFingerprint(token), HysteriaIdentities: map[string]string{}}
-		next.SubscriptionTokens = make(map[string]string, len(next.SubscriptionTokens)+1)
+		next.SubscriptionTokens = make(map[string]string, len(next.SubscriptionTokens))
 		maps.Copy(next.SubscriptionTokens, s.business.material.SubscriptionTokens)
-		next.ProtocolSecrets = make(map[string]string, len(next.ProtocolSecrets)+len(entries))
+		next.ProtocolSecrets = make(map[string]string, len(next.ProtocolSecrets))
 		maps.Copy(next.ProtocolSecrets, s.business.material.ProtocolSecrets)
-		next.HysteriaSecrets = make(map[string]string, len(next.HysteriaSecrets)+len(entries))
+		next.HysteriaSecrets = make(map[string]string, len(next.HysteriaSecrets))
 		maps.Copy(next.HysteriaSecrets, s.business.material.HysteriaSecrets)
-		next.TrafficCounters = make(map[string]glivela.ImportTrafficCounters, len(next.TrafficCounters)+len(entries))
+		next.TrafficCounters = make(map[string]glivela.ImportTrafficCounters, len(next.TrafficCounters))
 		maps.Copy(next.TrafficCounters, s.business.material.TrafficCounters)
-		next.ResetSchedules = make(map[string]glivela.ImportResetSchedule, len(next.ResetSchedules)+1)
+		next.ResetSchedules = make(map[string]glivela.ImportResetSchedule, len(next.ResetSchedules))
 		maps.Copy(next.ResetSchedules, s.business.material.ResetSchedules)
 		next.SubscriptionTokens[id] = token
 		next.ResetSchedules[id] = glivela.ImportResetSchedule{}

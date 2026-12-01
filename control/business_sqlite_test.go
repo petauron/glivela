@@ -14,6 +14,9 @@ import (
 func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
 	source, desired, certificate, _ := subscriptionFixture(t, false)
 	reportRuntime(t, source, certificate, desired)
+	if err := source.commit(source.nodes); err != nil {
+		t.Fatal(err)
+	}
 	directory := filepath.Dir(source.path)
 	legacy := businessBytes(t, source)
 	archivePath := businessArchivePathForTest(t, directory)
@@ -63,7 +66,10 @@ func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
 		url := "/sub/example-token?" + query
 		before, after := getSubscription(t, source, url, ""), getSubscription(t, candidate, url, "")
 		if before.Code != 200 || after.Code != before.Code || !bytes.Equal(before.Body.Bytes(), after.Body.Bytes()) {
-			t.Fatalf("migration changed subscription output for %s", query)
+			t.Fatalf("migration changed subscription output for %s: status %d → %d, body length %d → %d, node revision %d → %d, same node config %v",
+				query, before.Code, after.Code, before.Body.Len(), after.Body.Len(),
+				source.nodes[certificate].Desired.Revision, candidate.nodes[certificate].Desired.Revision,
+				source.nodes[certificate].Desired.ConfigSHA256 == candidate.nodes[certificate].Desired.ConfigSHA256)
 		}
 	}
 
