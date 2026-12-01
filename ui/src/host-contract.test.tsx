@@ -49,8 +49,10 @@ it("mounts the managed panel, accepts host updates and opens no host business st
     const service = { id: "service-example", applicationId: application.id, siteId: application.siteId, name: "controller", protocol: "https" as const, containerPort: 7443, hostPort: 7443, endpoint: "192.0.2.20:7443", source: "catalog" as const, management: true, status: "ready", createdAt: application.createdAt, updatedAt: application.updatedAt };
     await act(async () => handle!.update({ ...props, language: "en", data: { ...data, services: [service] }, group: { ...props.group, controller: { application, siteName: "example", services: [service], publications: [], realityServices: [], realityPublications: [], locked: false } } }));
     expect(element.querySelector("h1")?.textContent).toBe("节点");
-    expect(element.querySelector(".glivela-comparison-table")?.textContent).toContain("Entry Example");
-    expect(element.querySelector(".glivela-comparison-table")?.textContent).not.toContain("Glivela");
+    const nodeTable = element.querySelector('table[aria-label="Glivela 节点"]');
+    expect(nodeTable).not.toBeNull();
+    expect(nodeTable?.textContent).toContain("Entry Example");
+    expect(nodeTable?.textContent).not.toContain("Glivela");
     const routesNav = [...element.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent === "线路");
     expect(routesNav).toBeDefined();
     await act(async () => { routesNav!.click(); });
