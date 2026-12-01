@@ -2,6 +2,7 @@ package control
 
 import (
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -54,7 +55,7 @@ func (s *Store) qualityExchangeState(cert string, report *qualityReport) (*Quali
 			continue
 		}
 		authorized := false
-		for _, t := range s.qualityTargetsLocked() {
+		for _, t := range s.qualityTargetsLocked(h.Checks, now) {
 			if t.RuntimeID == node.ID && t.NodeID == v.NodeID && t.Address == v.Address {
 				authorized = true
 			}
@@ -70,6 +71,16 @@ func (s *Store) qualityExchangeState(cert string, report *qualityReport) (*Quali
 		h.Checks[i] = v
 		changed = true
 		break
+	}
+	if h.Batch != nil && slices.ContainsFunc(h.Batch.Items, func(item qualityBatchItem) bool { return item.Certificate == cert }) {
+		if s.reconcileQualityBatch(&h, now) {
+			changed = true
+		}
+		if assignment == nil {
+			var claimed bool
+			assignment, claimed = s.claimQualityBatch(&h, node, now)
+			changed = changed || claimed
+		}
 	}
 	if changed {
 		if err = s.saveQualityLocked(h); err != nil {

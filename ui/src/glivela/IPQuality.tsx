@@ -7,7 +7,7 @@ import { AssessmentBadge, AssessmentSummary } from "../views/IPAssessment";
 import { useControlRequest } from "./ControlAccess";
 import { NodeLabel } from "./NodeLabel";
 import { nodeRegionSearchText } from "./control-format";
-import { qualityCategories, qualityHistory, qualityRecords, qualityStates, serviceResult, unlockSummary, type QualityRecord, type QualityResults, type QualityTarget } from "./quality-model";
+import { qualityBatchPending, qualityCategories, qualityHistory, qualityRecords, qualityStates, serviceResult, unlockSummary, type QualityBatchRequest, type QualityRecord, type QualityResults, type QualityTarget } from "./quality-model";
 import { usePrivacy } from "./PrivacyContext";
 
 const errors: Record<string, string> = { timeout: "检测超时", docker_unavailable: "节点未准备好已审核的检测镜像或 Docker 不可用", download_failed: "固定版本检测镜像未能下载", invalid_report: "检测未返回匹配此 IP 的有效报告", ip_changed: "实际出口 IP 已变化", detection_failed: "检测或容器清理未确认", target_changed: "节点配置或目标已变化", interrupted: "检测已中断" };
@@ -19,30 +19,38 @@ export function useIPQuality(active: boolean, preload = false) {
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const preloaded = useRef(false);
+  const requestSequence = useRef(0);
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    setResults(await request<QualityResults>("ip-quality", {}, signal));
-    setError("");
+    const sequence = ++requestSequence.current;
+    const next = await request<QualityResults>("ip-quality", {}, signal);
+    if (!signal?.aborted && sequence === requestSequence.current && !pending.current) {
+      setResults(next);
+      setError("");
+    }
   }, [request]);
-  const checking = results?.checks.some(check => check.state === "pending" || check.state === "running") ?? false;
+  const batchPending = results?.batch?.items.some(qualityBatchPending);
+  const checkPending = results?.checks.some(check => check.state === "pending" || check.state === "running");
+  const pollDelay = batchPending ? 3000 : checkPending ? 1000 : 5000;
   useEffect(() => {
     if (!active) return;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const load = async () => {
       try { await refresh(abort.signal); }
-      catch (failure) { if (!abort.signal.aborted) setError(failure instanceof Error ? failure.message : "读取评测失败"); }
-      finally { if (!abort.signal.aborted) timer = setTimeout(() => void load(), checking ? 1000 : 5000); }
+      catch (failure) { if (!abort.signal.aborted && !pending.current) setError(failure instanceof Error ? failure.message : "读取评测失败"); }
+      finally { if (!abort.signal.aborted) timer = setTimeout(() => void load(), pollDelay); }
     };
     void load();
     return () => { abort.abort(); clearTimeout(timer); };
-  }, [active, refresh, checking]);
+  }, [active, refresh, pollDelay]);
   // One-shot silent preload for non-polling tabs when some nodes lack a Vastora site region.
   useEffect(() => {
     if (active || !preload || results || preloaded.current) return;
     const abort = new AbortController();
+    const sequence = ++requestSequence.current;
     void request<QualityResults>("ip-quality", {}, abort.signal)
       .then((next) => {
-        if (!abort.signal.aborted) {
+        if (!abort.signal.aborted && sequence === requestSequence.current && !pending.current) {
           setResults(next);
           preloaded.current = true;
         }
@@ -52,16 +60,30 @@ export function useIPQuality(active: boolean, preload = false) {
       });
     return () => { abort.abort(); };
   }, [active, preload, results, request]);
-  const startCheck = async (target: QualityTarget) => {
-    if (pending.current) return;
-    pending.current = true; setBusy(true); setError("");
-    try { setResults(await request<QualityResults>("ip-quality", { nodeId: target.nodeId, address: target.address })); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "检测未提交"); }
-    finally { pending.current = false; setBusy(false); }
+  const submit = async (body: unknown, fallback: string) => {
+    if (pending.current) return false;
+    pending.current = true;
+    ++requestSequence.current;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await request<QualityResults>("ip-quality", body);
+      ++requestSequence.current;
+      setResults(next);
+      return true;
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : fallback);
+      return false;
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
   };
+  const startCheck = (target: QualityTarget) => submit({ nodeId: target.nodeId, address: target.address }, "检测未提交");
+  const startBatch = (batch: QualityBatchRequest) => submit({ batch }, "批量检测未提交");
   const records = useMemo(() => qualityRecords(results), [results]);
   const reload = () => void refresh().catch(failure => setError(failure instanceof Error ? failure.message : "读取失败"));
-  return { results, records, error, busy, startCheck, reload };
+  return { results, records, error, busy, startCheck, startBatch, reload };
 }
 export type QualityControl = ReturnType<typeof useIPQuality>;
 
@@ -129,15 +151,18 @@ export function IPQuality({ control, names, regions }: { control: QualityControl
   </section>;
 }
 
-export function QualityRecordDetails({ record, control }: { record: QualityRecord; control: QualityControl }) {
+export function QualityRecordDetails({ record, control, disabled = false }: { record: QualityRecord; control: QualityControl; disabled?: boolean }) {
   const privacy = usePrivacy();
   const { target, check } = record;
   const { busy, startCheck } = control;
-  const running = check?.state === "pending" || check?.state === "running";
+  const batchItem = control.results?.batch?.items.find(item => item.nodeId === record.nodeId && item.address === record.address);
+  const batchPending = !!batchItem && qualityBatchPending(batchItem);
+  const running = batchPending || check?.state === "pending" || check?.state === "running";
+  const actionLabel = batchPending ? batchItem.state === "queued" ? "已排队" : "检测中" : running && check ? qualityStates[check.state] : check?.report ? "重新检测" : "检测";
   const history = qualityHistory(record);
   return (
         <div className="gl-quality-detail">
-          <div className="gl-quality-heading"><p className="gl-secondary">{check ? qualityStates[check.state] : "尚未检测"}{!target ? " · 未绑定当前节点，保留历史报告" : !target.available ? " · 节点离线或诊断程序尚未就绪" : ""}</p><Button variant="outline" disabled={busy || running || !target?.available} onClick={() => target && void startCheck(target)}>{running ? qualityStates[check!.state] : check?.report ? "重新检测" : "检测"}</Button></div>
+          <div className="gl-quality-heading"><p className="gl-secondary">{check ? qualityStates[check.state] : "尚未检测"}{!target ? " · 未绑定当前节点，保留历史报告" : !target.available ? " · 节点离线或诊断程序尚未就绪" : ""}</p><Button variant="outline" disabled={disabled || busy || running || !target?.available} onClick={() => target && void startCheck(target)}>{actionLabel}</Button></div>
           {history ? <p className="gl-quality-history" role="note">历史检测结果，不能代表当前解锁状态。{check?.assessment.status === "expired" ? "检测已过期，建议复测。" : ""}</p> : null}
           {check?.error ? <p role="status">{errors[check.error] ?? "检测未完成"}；已有报告保留。</p> : null}
           {check?.report ? <>

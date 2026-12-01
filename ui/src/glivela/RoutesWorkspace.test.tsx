@@ -361,8 +361,10 @@ describe("Unified Routes Workspace (#250)", () => {
     const openRelated = async () => {
       const node = container.querySelector<HTMLButtonElement>('tr[data-node-id="relay-hk"] .gl-node-name')!;
       if (node.getAttribute("aria-expanded") !== "true") await act(async () => node.click());
-      await act(async () => findButtonByText(container.querySelector(".gl-overview-detail")!, "查看关联线路（3）").click());
+      const drawer = document.querySelector(".gl-node-drawer")!;
+      await act(async () => findButtonByText(drawer, "查看关联线路（3）").click());
       await flush();
+      expect(document.querySelector(".gl-node-drawer")).toBeNull();
     };
     await openRelated();
     const list = container.querySelector(".gl-routes-list-pane")!;

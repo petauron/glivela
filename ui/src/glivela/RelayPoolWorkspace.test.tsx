@@ -679,19 +679,20 @@ it("keeps a newer live route snapshot when an older inventory read finishes late
       directRowBtn.click();
       await vi.advanceTimersByTimeAsync(0);
     });
-    const addrInput = div.querySelector('form[aria-label="落地端出口选择"] input') as HTMLInputElement;
+    const addrInput = document.querySelector('form[aria-label="落地端出口选择"] input') as HTMLInputElement;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
     await act(async () => {
       setter?.call(addrInput, "203.0.113.21");
       addrInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const saveEgressBtn = div.querySelector('form[aria-label="落地端出口选择"] button[type="submit"]') as HTMLButtonElement;
+    const saveEgressBtn = document.querySelector('form[aria-label="落地端出口选择"] button[type="submit"]') as HTMLButtonElement;
     await act(async () => {
       saveEgressBtn.click();
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(businessCall).toBe(2);
 
+    await act(async () => document.querySelector<HTMLButtonElement>(".gl-node-drawer [data-slot='sheet-close']")?.click());
     // Enter Routes while the refresh is still in flight.
     const routesNav = [...div.querySelectorAll("nav button")].find((b) => b.textContent?.trim() === "线路") as HTMLButtonElement;
     await act(async () => routesNav.click());

@@ -1,9 +1,15 @@
 import type { IPQualityAssessment, IPQualityReport, IPQualityService } from "../ip-quality-types";
 import { cleanIPQualityValue } from "../views/ipQualityModel";
 
-export type QualityTarget = { available: boolean; nodeId: string; runtimeId: string; address: string };
-export type QualityCheck = { nodeId: string; address: string; id: string; state: string; error?: string; report?: IPQualityReport; assessment: IPQualityAssessment; checkedAt?: string; historical: boolean };
-export type QualityResults = { targets: QualityTarget[]; checks: QualityCheck[] };
+export type QualityBatchTarget = { nodeId: string; runtimeId: string; address: string };
+export type QualityTarget = QualityBatchTarget & { available: boolean };
+export type QualityBatchItem = QualityBatchTarget & { state: "queued" | "running" | "succeeded" | "failed" | "skipped"; error?: string };
+export type QualityBatch = { id: string; createdAt: string; items: QualityBatchItem[] };
+export type QualityBatchRequest = { id: string; previousId?: string; targets: QualityBatchTarget[]; onlyDue: boolean };
+export const qualityTargetKey = (target: { nodeId: string; address: string }) => `${target.nodeId}/${target.address}`;
+export const qualityBatchPending = (item: QualityBatchItem) => item.state === "queued" || item.state === "running";
+export type QualityCheck = { nodeId: string; address: string; id: string; state: string; error?: string; report?: IPQualityReport; assessment: IPQualityAssessment; checkedAt?: string; updatedAt?: string; historical: boolean };
+export type QualityResults = { targets: QualityTarget[]; checks: QualityCheck[]; batch?: QualityBatch; batchLimit?: number };
 export type QualityRecord = { target?: QualityTarget; check?: QualityCheck; nodeId: string; address: string };
 export const qualityStates: Record<string, string> = { pending: "等待节点领取", running: "检测中", succeeded: "已有结果", failed: "检测失败" };
 export const qualityCategories = [
@@ -14,12 +20,11 @@ export const qualityCategories = [
 
 export function qualityRecords(results?: QualityResults): QualityRecord[] {
   if (!results) return [];
-  const key = (nodeId: string, address: string) => `${nodeId}/${address}`;
-  const checks = new Map(results.checks.map(check => [key(check.nodeId, check.address), check]));
-  const targets = new Set(results.targets.map(target => key(target.nodeId, target.address)));
+  const checks = new Map(results.checks.map(check => [qualityTargetKey(check), check]));
+  const targets = new Set(results.targets.map(target => qualityTargetKey(target)));
   return [
-    ...results.targets.map(target => ({ target, check: checks.get(key(target.nodeId, target.address)), nodeId: target.nodeId, address: target.address })),
-    ...results.checks.filter(check => !targets.has(key(check.nodeId, check.address))).map(check => ({ check, nodeId: check.nodeId, address: check.address })),
+    ...results.targets.map(target => ({ target, check: checks.get(qualityTargetKey(target)), nodeId: target.nodeId, address: target.address })),
+    ...results.checks.filter(check => !targets.has(qualityTargetKey(check))).map(check => ({ check, nodeId: check.nodeId, address: check.address })),
   ];
 }
 
@@ -44,4 +49,21 @@ export function unlockSummary(report?: IPQualityReport) {
 export function qualityHistory(record: QualityRecord) {
   const check = record.check;
   return !!check?.report && (!record.target || check.historical || check.state !== "succeeded" || check.assessment.status === "expired" || check.assessment.status === "ip_changed");
+}
+
+export type QualityFreshness = "unchecked" | "expired" | "failed" | "active" | "current";
+
+export function qualityFreshness(record: QualityRecord, batch?: QualityBatchItem, batchCreatedAt?: string): QualityFreshness {
+  if (batch && qualityBatchPending(batch)) return "active";
+  const check = record.check;
+  if (check?.state === "pending" || check?.state === "running") return "active";
+  const updatedAt = Date.parse(check?.updatedAt ?? "");
+  const batchFailed = batch?.state === "failed" && (!Number.isFinite(updatedAt) || updatedAt < Date.parse(batchCreatedAt ?? ""));
+  if (batchFailed || check?.state === "failed") return "failed";
+  if (!check?.report) return "unchecked";
+  return qualityHistory(record) ? "expired" : "current";
+}
+
+export function qualityDue(freshness: QualityFreshness) {
+  return freshness === "unchecked" || freshness === "expired" || freshness === "failed";
 }

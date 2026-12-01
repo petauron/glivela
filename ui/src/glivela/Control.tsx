@@ -1058,7 +1058,7 @@ export function GlivelaControl({
               </AlertDescription>
             </Alert>
           ) : null}
-          <div className="gl-tab-body" hidden={page !== "nodes"}>
+          <div className="gl-tab-body gl-nodes-body" hidden={page !== "nodes"}>
             {page === "nodes" && owned && inventory.accounts.length > 0 ? (
               <div className="gl-overview-actions mb-3" role="group" aria-label="常用操作">
                 <Button type="button" onClick={openSubscriptions}>
@@ -1080,6 +1080,7 @@ export function GlivelaControl({
               </div>
             ) : null}
             <NodeWorkspace
+              standalone={standalone}
               pendingHostIds={pendingHostsOnly ? hostCounts.pendingIds : undefined}
               onClearHostFilter={() => setPendingHostsOnly(false)}
               onOpenHostRoutes={(hostId) => openRouteList("all", hostId)}
