@@ -360,13 +360,13 @@ func sameLandingSelection(plan *glivela.XrayPlan, grantID string, binding glivel
 
 // A fixed entry peer may be shared across grants. Retain it while any grant
 // still owns a fixed leg, including grants that are presently disabled.
-func retiredFixedLandingPeers(grants []glivela.RouteGrant, bindings map[string]glivela.LandingGroupBinding) map[string]bool {
+func retiredFixedLandingPeers(grants []glivela.RouteGrant, m glivela.ImportMaterial) map[string]bool {
 	retired, retained := map[string]bool{}, map[string]bool{}
 	for _, grant := range grants {
-		if grant.RelayPoolID != "" {
+		if grant.RelayPoolID != "" || m.DeletedRoutes[grant.ID] {
 			continue
 		}
-		binding := bindings[grant.ID]
+		binding := m.LandingGroupBindings[grant.ID]
 		for _, leg := range [2]struct{ key, landing string }{{grant.PeerKey(), grant.EgressID}, {grant.IPv4EgressID, grant.IPv4EgressID}} {
 			if leg.key == "" {
 				continue

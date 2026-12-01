@@ -43,6 +43,14 @@ func groupedPathPlans(byID map[string]Node, m glivela.ImportMaterial, grant gliv
 	entryHost := runtimeHostID(m, entry)
 	pr := m.PooledRoutes[grant.ID]
 	configured := now.IsZero()
+	previous := landingGroupRoute(entry.Desired.Entry, grant.ID)
+	previousLeg := previous.Primary
+	if previous.IPv4.GroupID == exit.id {
+		previousLeg = previous.IPv4
+	}
+	if previousLeg.GroupID != exit.id {
+		previousLeg.Candidates = nil
+	}
 	var plans []groupPathPlan
 	for _, member := range m.LandingGroups[exit.id].Members {
 		node := byID[member.NodeID]
@@ -67,8 +75,8 @@ func groupedPathPlans(byID map[string]Node, m glivela.ImportMaterial, grant gliv
 			continue
 		}
 		relayMembers := m.RelayPools[grant.RelayPoolID].Members
-		selectedRelays := make(map[string]bool, len(relayMembers))
-		for _, address := range groupLandingAddresses(node, m, pr) {
+		var memberPaths []groupPathPlan
+		for _, address := range groupLandingAddresses(node, m, pr, previousLeg.Candidates) {
 			if target.PublicSSH.RequireHost(address) != nil ||
 				!configured && (socketOccupiedBySingleUser(*target, address) || activeListenerCutoverBlocked(cutovers, node.ID, address)) {
 				continue
@@ -89,18 +97,12 @@ func groupedPathPlans(byID map[string]Node, m glivela.ImportMaterial, grant gliv
 				}
 				path.source = source
 				path.landingCredential = landingHopCredentialID(grant.EntryID, grant.AccountID, "", source, node.ID, address, exitIP, grant.UDP)
-				plans = append(plans, path)
-				if !configured {
-					break
-				}
+				memberPaths = append(memberPaths, path)
 				continue
 			}
 			route := pr
 			route.EntryID, route.EgressID, route.LandingAddress = grant.EntryID, node.ID, address
 			for _, relayMember := range relayMembers {
-				if !configured && selectedRelays[relayMember.NodeID] {
-					continue
-				}
 				relay := byID[relayMember.NodeID]
 				relayHost := runtimeHostID(m, relay)
 				if relay.Desired.Landing == nil || relay.CertificateID != relayMember.CertificateID ||
@@ -119,24 +121,60 @@ func groupedPathPlans(byID map[string]Node, m glivela.ImportMaterial, grant gliv
 				via.entrySource, via.source = entrySource, egress
 				via.relayCredential = relayEdgeCredentialID(grant.EntryID, grant.AccountID, relay.ID, entrySource, ingress, egress, grant.UDP)
 				via.landingCredential = landingHopCredentialID(grant.EntryID, grant.AccountID, relay.ID, egress, node.ID, address, exitIP, grant.UDP)
-				plans = append(plans, via)
-				selectedRelays[relay.ID] = true
+				memberPaths = append(memberPaths, via)
 			}
+		}
+		if configured {
+			plans = append(plans, memberPaths...)
+		} else {
+			plans = append(plans, preferAdmittedGroupPaths(memberPaths, previousLeg.Candidates)...)
 		}
 	}
 	return plans
 }
 
+// Keep each member's admitted socket until it becomes ineligible. Merely
+// freeing an earlier address must not withdraw the live user's EIH listener.
+func preferAdmittedGroupPaths(paths []groupPathPlan, previous []glivela.EntryLandingPath) []groupPathPlan {
+	var chosen []groupPathPlan
+	perRelay := map[string]int{}
+	for _, path := range paths {
+		index, exists := perRelay[path.relayID]
+		if !exists {
+			perRelay[path.relayID] = len(chosen)
+			chosen = append(chosen, path)
+			continue
+		}
+		if slices.ContainsFunc(previous, func(candidate glivela.EntryLandingPath) bool {
+			return candidate.LandingID == path.landingID && candidate.Address == path.address &&
+				candidate.ExpectedIP == path.exitIP && candidate.RelayEdgeID == path.relayCredential &&
+				(path.relayID != "" || candidate.Source == path.source)
+		}) {
+			chosen[index] = path
+		}
+	}
+	return chosen
+}
+
 // Keep the original connection address first. Additional addresses come from
-// explicitly configured route and relay endpoints for this identity,
-// rather than from transient listener projections or an inferred exit family.
-func groupLandingAddresses(node Node, m glivela.ImportMaterial, route glivela.PooledRoute) []string {
+// explicitly configured route and relay endpoints for this identity. Retain
+// already admitted addresses independently of the relay pool that supplied them.
+func groupLandingAddresses(node Node, m glivela.ImportMaterial, route glivela.PooledRoute, admitted []glivela.EntryLandingPath) []string {
 	target := node.Desired.Landing
 	if target.IPv6OnlyAddress != "" {
 		return []string{target.IPv6OnlyAddress}
 	}
-	addresses := []string{target.Transport.PublicAddress, target.EgressIP}
+	primary := target.Transport.PublicAddress
+	if primary == "" {
+		primary = target.EgressIP
+	}
+	addresses := []string{primary}
 	var other []string
+	for _, candidate := range admitted {
+		if candidate.LandingID == node.ID {
+			other = append(other, candidate.Address)
+		}
+	}
 	if route.EgressID == node.ID && route.LandingCertificateID == node.CertificateID {
 		other = append(other, route.LandingAddress)
 	}

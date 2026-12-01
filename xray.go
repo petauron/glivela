@@ -832,6 +832,13 @@ func prepareXrayProjection(plan XrayPlan) (xrayProjection, error) {
 			continue
 		}
 		peer, hasPeer := projection.peers[grant.PeerKey()]
+		// A disabled historical grant can outlive the retirement of its
+		// transport. It still owns its (disabled) credential and ledger identity.
+		_, hasSecondary := projection.peers[grant.IPv4EgressID]
+		if !grant.Deployable() && (!hasPeer || peer.EgressID == grant.EgressID && grant.IPv4EgressID != "" && !hasSecondary) {
+			seenGrants[grant.ID], usedRoutes[grant.Route.ID] = true, true
+			continue
+		}
 		if !hasPeer || peer.EgressID != grant.EgressID {
 			return xrayProjection{}, errors.New("glivela: conflicting Xray route grant")
 		}

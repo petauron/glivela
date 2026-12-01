@@ -1117,7 +1117,7 @@ func projectRelayPools(nodes map[string]Node, m glivela.ImportMaterial, now time
 
 		// Clean up any retired single-relay three-hop legacy peers once their
 		// explicit cutover has completed; never strip a PendingLegacyCutover peer.
-		retiredPeers := retiredFixedLandingPeers(plan.Grants, m.LandingGroupBindings)
+		retiredPeers := retiredFixedLandingPeers(plan.Grants, m)
 		for _, peer := range plan.Peers {
 			if _, enrolled := byID[peer.EgressID].RouteEntries[node.ID]; enrolled {
 				delete(retiredPeers, peer.PeerKey())

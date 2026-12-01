@@ -398,7 +398,7 @@ func retireFixedLandingSources(plan *landing.Plan, target Node, nodes map[string
 		entry := nodes[source.CertificateID]
 		if entry.ID != id || entry.Desired.Entry == nil || entry.Desired.EntryNetwork == nil ||
 			entry.Desired.EntryNetwork.Source == nil || entry.Desired.EntryNetwork.Source.Address != source.Address ||
-			!retiredFixedLandingPeers(entry.Desired.Entry.Grants, m.LandingGroupBindings)[target.ID] ||
+			!retiredFixedLandingPeers(entry.Desired.Entry.Grants, m)[target.ID] ||
 			!slices.ContainsFunc(entry.Desired.Entry.Peers, func(p glivela.RoutePeer) bool {
 				return p.PeerKey() == target.ID && p.Transport.ClientListenerID == ""
 			}) {

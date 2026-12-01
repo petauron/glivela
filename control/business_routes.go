@@ -386,7 +386,7 @@ func projectManagedRoutes(nodes map[string]Node, material glivela.ImportMaterial
 		}
 		used := map[string]bool{}
 		for _, grant := range plan.Grants {
-			if grant.RelayPoolID != "" {
+			if grant.RelayPoolID != "" || material.DeletedRoutes[grant.ID] {
 				continue
 			}
 			binding := material.LandingGroupBindings[grant.ID]

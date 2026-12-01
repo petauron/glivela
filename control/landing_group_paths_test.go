@@ -120,14 +120,24 @@ func TestGroupedPathPlansKeepIPv4ExitOverIPv6Transport(t *testing.T) {
 func TestRetiredFixedLandingPeerKeepsSharedConsumer(t *testing.T) {
 	retired := glivela.RouteGrant{ID: "retired", EntryID: "entry", EgressID: "old-landing"}
 	shared := glivela.RouteGrant{ID: "shared", EntryID: retired.EntryID, EgressID: retired.EgressID}
-	bindings := map[string]glivela.LandingGroupBinding{retired.ID: {
+	m := glivela.ImportMaterial{LandingGroupBindings: map[string]glivela.LandingGroupBinding{retired.ID: {
 		Active: true, PrimaryGroupID: "landing-group-example", FixedTransportRetired: true,
-	}}
-	if retiredFixedLandingPeers([]glivela.RouteGrant{retired, shared}, bindings)[retired.EgressID] {
+	}}}
+	if retiredFixedLandingPeers([]glivela.RouteGrant{retired, shared}, m)[retired.EgressID] {
 		t.Fatal("a fixed peer shared with an unmigrated grant must remain")
 	}
-	if !retiredFixedLandingPeers([]glivela.RouteGrant{retired}, bindings)[retired.EgressID] {
+	m.DeletedRoutes = map[string]bool{shared.ID: true}
+	if !retiredFixedLandingPeers([]glivela.RouteGrant{retired, shared}, m)[retired.EgressID] {
 		t.Fatal("the peer should be removed once the only grant retires its fixed path")
+	}
+}
+
+func TestPreferAdmittedGroupPathKeepsWorkingAddress(t *testing.T) {
+	preferred := groupPathPlan{landingID: "landing", source: "8.8.8.8", address: "1.1.1.1", exitIP: "9.9.9.9"}
+	current := groupPathPlan{landingID: "landing", source: "2001:4860:4860::8888", address: "2606:4700:4700::1111", exitIP: preferred.exitIP}
+	previous := []glivela.EntryLandingPath{{LandingID: current.landingID, Source: current.source, Address: current.address, ExpectedIP: current.exitIP}}
+	if got := preferAdmittedGroupPaths([]groupPathPlan{preferred, current}, previous); len(got) != 1 || got[0] != current {
+		t.Fatal("a newly available address must not prematurely withdraw the already admitted path")
 	}
 }
 
