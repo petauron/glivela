@@ -47,39 +47,44 @@ const nodesHeartbeatFlushInterval = 30 * time.Second
 // is private (0600) and must never be logged or published. Imported business
 // data is separately authenticated/encrypted; node desired plans are projections.
 type Store struct {
-	mu                   sync.Mutex
-	qualityPolls         map[string]time.Time
-	quality              *QualityHistory
-	path                 string
-	nodes                map[string]Node
-	nodesDirty           bool
-	nodesCommittedAt     time.Time
-	nodesFlushInterval   time.Duration
-	availability         availabilityState
-	business             *businessState
-	businessChanged      chan struct{}
-	managementUI         http.Handler
-	latencies            map[string]*latencyRecord
-	latencyHistory       *latencyHistoryState
-	latencyHistoryFault  bool
-	networkReports       map[string]NetworkSnapshot
-	pathMTUNodes         map[string]time.Time
-	pathMTUReports       map[string]map[string]PathMTUObservation
-	speedJobs            map[string]*speedRecord
-	nodeEvents           *nodeEventHub
-	speedHub             *speedHub
-	speedRevision        uint64
-	speedFault           bool
-	speedViewMu          sync.Mutex
-	speedView            speedWatchSnapshot
-	speedWatchTimeout    time.Duration
-	subscriptionNames    map[string]string
-	subscriptionLandings map[string]SubscriptionLanding
-	hostBindings         map[string]string
-	socketCutovers       map[string]SocketCutover
-	cutoverFaultHook     func(step string) error
-	subscriptionOrigin   string
-	lookupEntryDNS       func(context.Context, string) ([]netip.Addr, error)
+	mu                          sync.Mutex
+	qualityPolls                map[string]time.Time
+	quality                     *QualityHistory
+	path                        string
+	nodes                       map[string]Node
+	nodesDirty                  bool
+	nodesCommittedAt            time.Time
+	nodesFlushInterval          time.Duration
+	availability                availabilityState
+	business                    *businessState
+	businessChanged             chan struct{}
+	businessStateGen            uint64
+	businessTelemetryGen        uint64
+	businessStateCoalesce       time.Duration
+	businessTelemetryInterval   time.Duration
+	businessLegacyFreshInterval time.Duration
+	managementUI                http.Handler
+	latencies                   map[string]*latencyRecord
+	latencyHistory              *latencyHistoryState
+	latencyHistoryFault         bool
+	networkReports              map[string]NetworkSnapshot
+	pathMTUNodes                map[string]time.Time
+	pathMTUReports              map[string]map[string]PathMTUObservation
+	speedJobs                   map[string]*speedRecord
+	nodeEvents                  *nodeEventHub
+	speedHub                    *speedHub
+	speedRevision               uint64
+	speedFault                  bool
+	speedViewMu                 sync.Mutex
+	speedView                   speedWatchSnapshot
+	speedWatchTimeout           time.Duration
+	subscriptionNames           map[string]string
+	subscriptionLandings        map[string]SubscriptionLanding
+	hostBindings                map[string]string
+	socketCutovers              map[string]SocketCutover
+	cutoverFaultHook            func(step string) error
+	subscriptionOrigin          string
+	lookupEntryDNS              func(context.Context, string) ([]netip.Addr, error)
 }
 
 func OpenStore(path string) (*Store, error) {
@@ -487,8 +492,9 @@ func (s *Store) Exchange(ctx context.Context, certificate string, receipt *Obser
 			}
 		}
 	}
+	signal := s.classifyExchangeBusinessSignalLocked(certificate, old, node, next, poolChanged, now)
 	if poolChanged || s.exchangeRequiresCommitLocked(certificate, old, node, next, now) {
-		if err := s.commit(next); err != nil {
+		if err := s.commitWithBusinessSignal(next, signal); err != nil {
 			return Desired{}, err
 		}
 	} else {
@@ -496,7 +502,7 @@ func (s *Store) Exchange(ctx context.Context, certificate string, receipt *Obser
 		s.nodes = next
 		s.nodesDirty = true
 		s.publishSpeedNodesLocked()
-		s.signalBusinessChangeLocked()
+		s.applyBusinessSignalLocked(signal)
 	}
 	if err := s.finalizeRollingBackCutoversLocked(s.nodes, now); err != nil {
 		return Desired{}, err
@@ -514,7 +520,7 @@ func (s *Store) Flush() error {
 	if !s.nodesDirty {
 		return nil
 	}
-	return s.commit(s.nodes)
+	return s.commitWithBusinessSignal(s.nodes, businessSignalNone)
 }
 
 func (s *Store) heartbeatFlushInterval() time.Duration {
@@ -601,6 +607,10 @@ func (s *Store) copy() map[string]Node {
 }
 
 func (s *Store) commit(nodes map[string]Node) error {
+	return s.commitWithBusinessSignal(nodes, businessSignalState)
+}
+
+func (s *Store) commitWithBusinessSignal(nodes map[string]Node, signal businessSignalKind) error {
 	if err := s.retainQuotaSuspensions(nodes); err != nil {
 		return err
 	}
@@ -665,7 +675,7 @@ func (s *Store) commit(nodes map[string]Node) error {
 	}
 	s.wakeSpeedNodeChangesLocked(nodes)
 	s.nodes = nodes
-	s.signalBusinessChangeLocked()
+	s.applyBusinessSignalLocked(signal)
 	s.nodesDirty = true
 	s.nodesCommittedAt = time.Time{}
 	s.publishSpeedNodesLocked()

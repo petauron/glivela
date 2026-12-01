@@ -24,6 +24,7 @@ func (s *Store) observeBusinessTrafficLocked(node Node, receipt *Observation, no
 	trafficCounters := next.TrafficCounters
 	resetSchedules := next.ResetSchedules
 	mutated := false
+	stateChanged := false
 	ensureCloned := func() {
 		if mutated {
 			return
@@ -58,6 +59,7 @@ func (s *Store) observeBusinessTrafficLocked(node Node, receipt *Observation, no
 				due = monthlyReset(local.Year(), local.Month()+1, endpoint.ResetDay, location)
 			}
 			ensureCloned()
+			stateChanged = true
 			endpoints[i].ResetSchedule.NextResetAt = due.Format(time.RFC3339Nano)
 			continue
 		}
@@ -68,6 +70,7 @@ func (s *Store) observeBusinessTrafficLocked(node Node, receipt *Observation, no
 		due = due.In(location)
 		if !due.After(now) {
 			ensureCloned()
+			stateChanged = true
 			target := &endpoints[i]
 			target.UsedBytes = 0
 			target.QuotaAppliedEnabled = true
@@ -87,6 +90,7 @@ func (s *Store) observeBusinessTrafficLocked(node Node, receipt *Observation, no
 		schedule := resetSchedules[account.Account.ID]
 		if schedule.NextResetAt == "" {
 			ensureCloned()
+			stateChanged = true
 			schedule.NextResetAt = now.AddDate(0, 0, days).Format(time.RFC3339Nano)
 			resetSchedules[account.Account.ID] = schedule
 			continue
@@ -97,6 +101,7 @@ func (s *Store) observeBusinessTrafficLocked(node Node, receipt *Observation, no
 		}
 		if !due.After(now) {
 			ensureCloned()
+			stateChanged = true
 			target := &accounts[i]
 			target.Usage = glivela.ResetUsage(target.Usage)
 			target.RetiredUsageBytes = 0
@@ -168,6 +173,9 @@ func (s *Store) observeBusinessTrafficLocked(node Node, receipt *Observation, no
 					}
 				}
 				ensureCloned()
+				if counter.StartedAt != sample.StartedAt {
+					stateChanged = true
+				}
 				targetMember := &accounts[i].Usage[j]
 				targetMember.Observed += upload + download
 				for k := range endpoints {
@@ -177,6 +185,9 @@ func (s *Store) observeBusinessTrafficLocked(node Node, receipt *Observation, no
 					}
 					endpoint.UsedBytes += upload + download
 					if endpoint.TotalBytes > 0 && endpoint.UsedBytes >= endpoint.TotalBytes {
+						if endpoint.QuotaAppliedEnabled {
+							stateChanged = true
+						}
 						endpoint.QuotaAppliedEnabled = false
 					}
 				}
@@ -201,7 +212,25 @@ func (s *Store) observeBusinessTrafficLocked(node Node, receipt *Observation, no
 	if reflect.DeepEqual(next, s.business.material) {
 		return nil
 	}
-	return s.saveSQLiteBusiness(next, true)
+	if !stateChanged {
+		oldAccounts := s.business.material.Plan.Accounts
+		if len(oldAccounts) != len(next.Plan.Accounts) {
+			stateChanged = true
+		} else {
+			for i := range next.Plan.Accounts {
+				oldQuota, oldErr := oldAccounts[i].Quota()
+				newQuota, newErr := next.Plan.Accounts[i].Quota()
+				total := next.Plan.Accounts[i].Account.Plan.TotalBytes
+				if oldErr != nil || newErr != nil ||
+					oldQuota.Enabled != newQuota.Enabled ||
+					(total > 0 && oldQuota.UsedBytes < total && newQuota.UsedBytes >= total) {
+					stateChanged = true
+					break
+				}
+			}
+		}
+	}
+	return s.saveSQLiteBusiness(next, true, !stateChanged)
 }
 
 func monthlyReset(year int, month time.Month, day int, location *time.Location) time.Time {

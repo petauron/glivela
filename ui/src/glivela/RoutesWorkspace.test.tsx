@@ -548,7 +548,11 @@ describe("Unified Routes Workspace (#250)", () => {
         if (op === "link-speeds") {
           if (init?.signal) linkSpeedSignals.push(init.signal);
           if (body.afterRevision) return waitForAbort(init?.signal);
-          return jsonRes({ revision: "1", channels: [], tests: [] });
+          return jsonRes({
+            revision: "1",
+            channels: [],
+            tests: [{ id: "t-live", phase: "client", entryId: "entry-1", landingId: "landing-1", modes: ["direct"], state: "running", startedAt: "2026-10-28T00:00:00Z", direct: null, ss2022: null, cleanupConfirmed: false }],
+          });
         }
         if (op === "route-latencies") return jsonRes({ latencies: [] });
         if (op === "network-optimization") return jsonRes({ nodes: [] });

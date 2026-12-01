@@ -78,10 +78,10 @@ func (s *Store) UpdateAccountPlan(ctx context.Context, id string, expected uint6
 
 // Account edits and accounting observations commit through the same SQLite store.
 func (s *Store) saveOwnedBusinessLocked(next glivela.ImportMaterial) error {
-	return s.saveSQLiteBusiness(next, false)
+	return s.saveSQLiteBusiness(next, false, false)
 }
 
-func (s *Store) saveSQLiteBusiness(next glivela.ImportMaterial, accountingOnly bool) error {
+func (s *Store) saveSQLiteBusiness(next glivela.ImportMaterial, accountingOnly bool, telemetryOnly bool) error {
 	business := s.business
 	if business == nil || business.sqlite == nil || business.faulted || next.Ownership == nil || next.ServerTransportVersion != glivela.CurrentServerTransportVersion {
 		return errors.New("control: owned business write refused")
@@ -107,7 +107,11 @@ func (s *Store) saveSQLiteBusiness(next glivela.ImportMaterial, accountingOnly b
 	}
 	business.material = next
 	if changed {
-		s.signalBusinessChangeLocked()
+		if telemetryOnly {
+			s.signalBusinessTelemetryLocked()
+		} else {
+			s.signalBusinessChangeLocked()
+		}
 	}
 	return nil
 }

@@ -7,7 +7,7 @@ import { type SpeedBody, type SpeedList } from "./LinkSpeed";
 import { useRouteLatencies, type RouteLatency } from "./RouteLatency";
 import { NetworkPanel, useNetworkOptimization } from "./NetworkOptimization";
 import { RealityTarget } from "./RealityTarget";
-import { useBusinessEventsURL, useControlRequest } from "./ControlAccess";
+import { useBusinessEventsURL, useControlRequest, useHostBusinessEventScopes } from "./ControlAccess";
 import {
   describeNonOwnedState,
   formatNodeWithFlag,
@@ -18,7 +18,7 @@ import {
   repoDocURL,
   summarizePhysicalHost,
 } from "./control-format";
-import type { Inventory, Route } from "./control-types";
+import type { BusinessTelemetryEvent, BusinessTelemetryRouteEvent, EntryObservatoryPathView, Inventory, Route } from "./control-types";
 import { PanelShell, type PanelPage } from "./PanelShell";
 import type { RouteListRequest } from "./node-routes";
 import { NodeWorkspace } from "./NodeWorkspace";
@@ -67,8 +67,35 @@ type DiagnosticRoute = RouteAttention & {
   tone: RouteDeliveryStage["tone"];
 };
 
+function observatoryPathKey(path: EntryObservatoryPathView): string {
+  return `${path.entryId}\0${path.grantId ?? ""}\0${path.poolId}\0${path.relayNodeId}\0${path.egressId}\0${path.outboundTag}`;
+}
+
+function mergeObservatoryPaths(
+  prev: readonly EntryObservatoryPathView[] | undefined,
+  updates: readonly EntryObservatoryPathView[],
+): EntryObservatoryPathView[] {
+  if (updates.length === 0) return prev ? [...prev] : [];
+  const byKey = new Map<string, EntryObservatoryPathView>();
+  for (const item of updates) byKey.set(observatoryPathKey(item), item);
+  const merged: EntryObservatoryPathView[] = [];
+  for (const item of prev ?? []) {
+    const key = observatoryPathKey(item);
+    const updated = byKey.get(key);
+    if (updated) {
+      merged.push(updated);
+      byKey.delete(key);
+    } else {
+      merged.push(item);
+    }
+  }
+  for (const remaining of byKey.values()) merged.push(remaining);
+  return merged;
+}
+
 export function GlivelaControl({
   standalone = false,
+  hostActive = true,
   agents = [],
   sites = [],
   initialPage = "nodes",
@@ -76,6 +103,7 @@ export function GlivelaControl({
   readOnly = false,
 }: {
   standalone?: boolean;
+  hostActive?: boolean;
   agents?: (RelayAddressAgent & { name: string; siteId?: string })[];
   sites?: { id: string; name: string }[];
   initialPage?: PanelPage;
@@ -84,6 +112,30 @@ export function GlivelaControl({
 }) {
   const manage = useControlRequest();
   const businessEventsURL = useBusinessEventsURL();
+  const hostBusinessEventScopes = useHostBusinessEventScopes();
+  const [docHidden, setDocHidden] = useState(() => typeof document !== "undefined" && Boolean(document.hidden));
+  useEffect(() => {
+    const onVisibility = () => setDocHidden(Boolean(document.hidden));
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+  const panelVisible = hostActive && !docHidden;
+  const [displayNow, setDisplayNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!panelVisible) return;
+    setDisplayNow(Date.now());
+    const timer = window.setInterval(() => setDisplayNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [panelVisible]);
+  const [telemetryQueue, setTelemetryQueue] = useState<{ seq: number; routes: BusinessTelemetryRouteEvent[] }[]>([]);
+  const [inventorySnapshotSeq, setInventorySnapshotSeq] = useState(0);
+  const [businessStreamLive, setBusinessStreamLive] = useState(false);
+  const telemetrySeq = useRef(0);
+  const hasLoadedInventoryRef = useRef(false);
+  const wasVisibleRef = useRef(false);
+  const liveInventoryRef = useRef(false);
+  const [networkNode, setNetworkNode] = useState("");
+  const [dialog, setDialog] = useState<"account" | "route" | "availability" | null>(null);
   const loadSpeeds = useCallback((body: SpeedBody, signal?: AbortSignal) => manage<SpeedList>("link-speeds", body, signal), [manage]);
   const loadRouteLatencies = useCallback(
     (body: { refresh: boolean; force: boolean }, signal: AbortSignal) =>
@@ -169,7 +221,10 @@ export function GlivelaControl({
       const next = await manage<Inventory>("business", {}, signal);
       if (mountedRef.current && !signal?.aborted && seq >= minAcceptSeq.current && seq > appliedSeq.current) {
         appliedSeq.current = seq;
+        hasLoadedInventoryRef.current = true;
         setInventory(next);
+        setInventorySnapshotSeq((value) => value + 1);
+        setTelemetryQueue([]);
         if (syncSubscription) setManualRefreshSeq((seq) => seq + 1);
         setRefreshWarning("");
         setRecentDelivery((prev) =>
@@ -232,7 +287,10 @@ export function GlivelaControl({
             const next = await manage<Inventory>("business", {});
             if (mountedRef.current && seq >= minAcceptSeq.current && seq > appliedSeq.current) {
               appliedSeq.current = seq;
+              hasLoadedInventoryRef.current = true;
               setInventory(next);
+              setInventorySnapshotSeq((value) => value + 1);
+              setTelemetryQueue([]);
               setRefreshWarning("");
             }
             return next;
@@ -247,6 +305,16 @@ export function GlivelaControl({
   );
 
   useEffect(() => {
+    if (!panelVisible) {
+      wasVisibleRef.current = false;
+      return;
+    }
+    const returningToForeground = !wasVisibleRef.current && hasLoadedInventoryRef.current;
+    wasVisibleRef.current = true;
+    // Initial visible mount always loads inventory (and probes host capability header).
+    // When returning to foreground on a live SSE Routes page, SSE reconnect delivers
+    // the fresh snapshot directly without a duplicate business POST.
+    if (returningToForeground && liveInventoryRef.current) return;
     const controller = new AbortController();
     void refresh(controller.signal).catch((failure: unknown) => {
       if (mountedRef.current && !controller.signal.aborted) {
@@ -254,7 +322,7 @@ export function GlivelaControl({
       }
     });
     return () => controller.abort();
-  }, [refresh]);
+  }, [panelVisible, refresh]);
 
   const change = async (operation: string, body: unknown): Promise<boolean> => {
     // Read-only business refresh: single read, never duplicates business requests or clears delivery context
@@ -414,13 +482,25 @@ export function GlivelaControl({
     [inventory, agents],
   );
   const owned = inventory?.state === "owned";
-  const latency = useRouteLatencies(owned, loadRouteLatencies);
-  const network = useNetworkOptimization(!!inventory);
-  const [networkNode, setNetworkNode] = useState("");
+  const latencyConsumer = page === "routes" || page === "diagnostics" || page === "accounts" || dialog === "route";
+  const rawLatency = useRouteLatencies(owned && panelVisible && latencyConsumer, loadRouteLatencies);
+  const latency = useMemo(
+    () => ({ ...rawLatency, now: Math.max(rawLatency.now, displayNow) }),
+    [rawLatency, displayNow],
+  );
+  const network = useNetworkOptimization(!!inventory && panelVisible && (page === "nodes" || Boolean(networkNode)));
 
   const liveInventory = owned && page === "routes" && inventory?.businessEventStream === true;
+  liveInventoryRef.current = liveInventory;
+  const desiredEventScope = routesView === "topology" || routesView === "overview" ? "topology" : "state";
+  const controllerSupportsScope = Boolean(inventory?.businessEventScopes?.includes(desiredEventScope));
+  const hostSupportsScope = hostBusinessEventScopes === null || hostBusinessEventScopes.includes(desiredEventScope);
+  const scopedBusinessEventsURL = controllerSupportsScope && hostSupportsScope
+    ? `${businessEventsURL}?scope=${encodeURIComponent(desiredEventScope)}`
+    : businessEventsURL;
   useEffect(() => {
-    if (!liveInventory || busy || refreshing) return;
+    setBusinessStreamLive(false);
+    if (!liveInventory || !panelVisible || busy || refreshing) return;
     let source: EventSource | undefined;
     let retry: number | undefined;
     let backoff = 1000;
@@ -429,12 +509,13 @@ export function GlivelaControl({
       retry = undefined;
       source?.close();
       source = undefined;
+      setBusinessStreamLive(false);
       if (stopBusinessEvents.current === stop) stopBusinessEvents.current = null;
     };
     const connect = () => {
       retry = undefined;
-      if (document.hidden || pending.current || !mountedRef.current) return;
-      const current = new EventSource(businessEventsURL, { withCredentials: true });
+      if (!panelVisible || document.hidden || pending.current || !mountedRef.current) return;
+      const current = new EventSource(scopedBusinessEventsURL, { withCredentials: true });
       source = current;
       stopBusinessEvents.current = stop;
       let seq = ++nextSeq.current;
@@ -442,6 +523,7 @@ export function GlivelaControl({
         if (source !== current) return;
         current.close();
         source = undefined;
+        setBusinessStreamLive(false);
         setWatchInterrupted(true);
         retry = window.setTimeout(connect, backoff);
         backoff = Math.min(backoff * 2, 10_000);
@@ -450,17 +532,61 @@ export function GlivelaControl({
       current.onmessage = (event) => {
         if (source !== current || pending.current) return;
         try {
-          const next = JSON.parse(event.data) as Inventory;
-          if (next.businessEventStream !== true || !Array.isArray(next.routes) || !Array.isArray(next.runtimes)) {
+          const parsed = JSON.parse(event.data) as Inventory | BusinessTelemetryEvent;
+          if (parsed.businessEventStream !== true) {
+            throw new Error("Invalid business event");
+          }
+          if ("businessEventKind" in parsed && parsed.businessEventKind === "telemetry") {
+            const hasRoutes = Array.isArray(parsed.routes);
+            const hasObservatory = Array.isArray(parsed.observatoryPaths);
+            if (!hasRoutes && !hasObservatory) {
+              throw new Error("Invalid business telemetry event");
+            }
+            setWatchInterrupted(false);
+            backoff = 1000;
+            if (hasRoutes && parsed.routes!.length > 0) {
+              const batchSeq = ++telemetrySeq.current;
+              setTelemetryQueue((prev) => [...prev.slice(-15), { seq: batchSeq, routes: parsed.routes! }]);
+              const cumulativeById = new Map<string, NonNullable<BusinessTelemetryRouteEvent["cumulativeTraffic"]>>();
+              for (const item of parsed.routes!) {
+                if (item.cumulativeTraffic) cumulativeById.set(item.id, item.cumulativeTraffic);
+              }
+              if (cumulativeById.size > 0) {
+                setInventory((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        routes: prev.routes.map((route) => {
+                          const nextCumulative = cumulativeById.get(route.id);
+                          return nextCumulative ? { ...route, cumulativeTraffic: nextCumulative } : route;
+                        }),
+                      }
+                    : prev,
+                );
+              }
+            }
+            if (hasObservatory && parsed.observatoryPaths!.length > 0) {
+              setInventory((prev) =>
+                prev ? { ...prev, observatoryPaths: mergeObservatoryPaths(prev.observatoryPaths, parsed.observatoryPaths!) } : prev,
+              );
+            }
+            return;
+          }
+          const next = parsed as Inventory;
+          if (!Array.isArray(next.routes) || !Array.isArray(next.runtimes)) {
             throw new Error("Invalid business event");
           }
           setWatchInterrupted(false);
+          setBusinessStreamLive(true);
           backoff = 1000;
           const messageSeq = seq;
           seq = ++nextSeq.current;
           if (messageSeq < minAcceptSeq.current || messageSeq <= appliedSeq.current) return;
           appliedSeq.current = messageSeq;
+          hasLoadedInventoryRef.current = true;
           setInventory(next);
+          setInventorySnapshotSeq((value) => value + 1);
+          setTelemetryQueue([]);
           setRefreshWarning("");
           setRecentDelivery((prev) =>
             prev?.refreshPending ? { ...prev, refreshPending: false, refreshError: undefined } : prev,
@@ -470,17 +596,11 @@ export function GlivelaControl({
         }
       };
     };
-    const onVisibility = () => {
-      if (document.hidden) stop();
-      else if (!source && retry === undefined) connect();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    onVisibility();
+    connect();
     return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
       stop();
     };
-  }, [busy, liveInventory, businessEventsURL, refreshing, watchGeneration]);
+  }, [busy, liveInventory, panelVisible, scopedBusinessEventsURL, refreshing, watchGeneration]);
 
   const siteOnlyRegions = useMemo(
     () => (inventory ? hostRegions(inventory, agents, sites) : new Map<string, string>()),
@@ -493,7 +613,7 @@ export function GlivelaControl({
         inventory.runtimes.some((runtime) => !siteOnlyRegions.has(runtime.id))),
     [inventory, siteOnlyRegions],
   );
-  const quality = useIPQuality(!!inventory && (page === "nodes" || page === "quality"), needsQualityRegionFallback);
+  const quality = useIPQuality(!!inventory && (page === "nodes" || page === "quality"), needsQualityRegionFallback, panelVisible);
   const regions = useMemo(
     () =>
       inventory
@@ -524,7 +644,6 @@ export function GlivelaControl({
     [privacyIndex, privacyMasked, setMasked, togglePrivacy],
   );
   const names = useMemo(() => privacy.displayNames(realNames), [privacy, realNames]);
-  const [dialog, setDialog] = useState<"account" | "route" | "availability" | null>(null);
   const [routeDialogMode, setRouteDialogMode] = useState<"quick-add" | "canvas" | "classic">("canvas");
   const [routeCanvasPreset, setRouteCanvasPreset] = useState<RouteCanvasPreset | null>(null);
   const [routeDialogSeq, setRouteDialogSeq] = useState(0);
@@ -1136,7 +1255,7 @@ export function GlivelaControl({
             ) : null}
             <AccountWorkspace
               inventory={inventory}
-              active={page === "accounts"}
+              active={page === "accounts" && panelVisible}
               disabled={disabled}
               save={change}
               token={token}
@@ -1176,6 +1295,10 @@ export function GlivelaControl({
               disabled={disabled}
               standalone={standalone}
               active={page === "routes"}
+              networkActive={page === "routes" && panelVisible}
+              businessStreamLive={businessStreamLive}
+              inventorySnapshotSeq={inventorySnapshotSeq}
+              telemetryQueue={telemetryQueue}
               view={routesView}
               onViewChange={handleRoutesViewChange}
               save={change}

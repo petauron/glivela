@@ -10,6 +10,7 @@ import { NodeLabel } from "./NodeLabel";
 import { formatNodeWithFlag } from "./control-format";
 import { buildPoolAddExitPreset, poolExitAccounts } from "./corridor-quick-add-model";
 import type {
+  BusinessTelemetryRouteEvent,
   Inventory,
   RelayPoolMemberView,
   RelayPoolView,
@@ -18,6 +19,7 @@ import type {
 import {
   MAX_DRAIN_REASON_RUNES,
   advanceRouteTrafficTracker,
+  applyRouteTelemetryEvents,
   buildRelayPoolChangePayload,
   canStartSocketCutover,
   createEmptyRouteTrafficTracker,
@@ -74,6 +76,7 @@ export function RelayPoolWorkspace({
   disabled,
   standalone = false,
   active = true,
+  networkActive,
   view: controlledView,
   defaultView = "overview",
   onViewChange,
@@ -91,6 +94,9 @@ export function RelayPoolWorkspace({
   routeAttention,
   routeListRequest,
   onOpenRouteDetail,
+  businessStreamLive = false,
+  inventorySnapshotSeq,
+  telemetryQueue,
 }: {
   inventory: Inventory;
   names: Map<string, string>;
@@ -99,6 +105,7 @@ export function RelayPoolWorkspace({
   disabled: boolean;
   standalone?: boolean;
   active?: boolean;
+  networkActive?: boolean;
   view?: RouteWorkspaceView;
   defaultView?: RouteWorkspaceView;
   onViewChange?: (view: RouteWorkspaceView) => void;
@@ -122,7 +129,11 @@ export function RelayPoolWorkspace({
   routeAttention?: ReadonlyMap<string, RouteAttention>;
   routeListRequest?: RouteListRequest;
   onOpenRouteDetail?: (route: Inventory["routes"][number], landingId?: string) => void;
+  businessStreamLive?: boolean;
+  inventorySnapshotSeq?: number;
+  telemetryQueue?: readonly { seq: number; routes: BusinessTelemetryRouteEvent[] }[];
 }) {
+  const effectiveNetworkActive = networkActive ?? active;
   const privacy = usePrivacy();
   const manage = useControlRequest();
   const [uncontrolledView, setUncontrolledView] = useState<RouteWorkspaceView>(defaultView);
@@ -158,21 +169,40 @@ export function RelayPoolWorkspace({
     }),
     [latency.busy, latency.error, latency.now, latency.refresh, latency.values],
   );
+  const lastRoutesRef = useRef(inventory.routes);
+  const lastSnapshotSeqRef = useRef(inventorySnapshotSeq);
+  const lastTelemetrySeqRef = useRef(0);
   const [routeTrafficTracker, setRouteTrafficTracker] = useState<RouteTrafficTrackerState>(() =>
-    advanceRouteTrafficTracker(createEmptyRouteTrafficTracker(), inventory.routes, latency.now),
+    advanceRouteTrafficTracker(createEmptyRouteTrafficTracker(), inventory.routes, Date.now()),
   );
-  const latestLatencyNowRef = useRef(latency.now);
   useEffect(() => {
-    latestLatencyNowRef.current = latency.now;
-  }, [latency.now]);
-  useEffect(() => {
-    setRouteTrafficTracker((prev) =>
-      advanceRouteTrafficTracker(prev, inventory.routes, latestLatencyNowRef.current),
-    );
-  }, [inventory.routes]);
+    const snapshotChanged =
+      inventorySnapshotSeq !== undefined
+        ? lastSnapshotSeqRef.current !== inventorySnapshotSeq
+        : lastRoutesRef.current !== inventory.routes;
+    const pendingEntries = (telemetryQueue ?? []).filter((entry) => entry.seq > lastTelemetrySeqRef.current);
+    if (!snapshotChanged && pendingEntries.length === 0) return;
+    const now = Date.now();
+    if (snapshotChanged) {
+      lastRoutesRef.current = inventory.routes;
+      lastSnapshotSeqRef.current = inventorySnapshotSeq;
+    }
+    if (pendingEntries.length > 0) {
+      lastTelemetrySeqRef.current = pendingEntries[pendingEntries.length - 1].seq;
+    }
+    setRouteTrafficTracker((prev) => {
+      let next = snapshotChanged ? advanceRouteTrafficTracker(prev, inventory.routes, now) : prev;
+      for (const entry of pendingEntries) {
+        if (entry.routes.length > 0) {
+          next = applyRouteTelemetryEvents(next, entry.routes, now);
+        }
+      }
+      return next;
+    });
+  }, [inventory.routes, inventorySnapshotSeq, telemetryQueue]);
   const routeTraffic = useMemo(
-    () => resolveAllRouteTraffic(routeTrafficTracker, inventory.routes, latency.now),
-    [routeTrafficTracker, inventory.routes, latency.now],
+    () => resolveAllRouteTraffic(routeTrafficTracker, inventory.routes, latency.now, businessStreamLive),
+    [routeTrafficTracker, inventory.routes, latency.now, businessStreamLive],
   );
   const [topologyFocus, setTopologyFocus] = useState<{ seq: number; selection: TopologySelection } | undefined>(undefined);
   const displayInventory = useMemo(() => privacy.displayInventory(inventory), [inventory, privacy]);
@@ -565,7 +595,7 @@ export function RelayPoolWorkspace({
             latency={routeLatency}
             loadSpeeds={loadSpeeds ?? emptyLoadSpeeds}
             active={active && view === "list"}
-            visible={active && view === "list"}
+            visible={effectiveNetworkActive && view === "list"}
             focusRouteRequest={focusRouteRequest}
             routeAttention={routeAttention}
             routeListRequest={routeListRequest}

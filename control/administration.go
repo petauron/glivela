@@ -90,12 +90,17 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 			http.Error(w, "management authorization required", http.StatusForbidden)
 			return
 		}
-		if r.Method == http.MethodGet && r.URL.Path == "/v1/admin/business/events" && r.URL.RawQuery == "" {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/admin/business/events" {
 			if r.Header.Get("Sec-Fetch-Site") == "cross-site" || r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "https://"+r.Host {
 				http.Error(w, "same-origin management request required", http.StatusForbidden)
 				return
 			}
-			store.serveBusinessEvents(w, r)
+			scope, ok := parseBusinessWatchQuery(r.URL.RawQuery)
+			if !ok {
+				http.Error(w, "invalid business event scope", http.StatusBadRequest)
+				return
+			}
+			store.serveBusinessEvents(w, r, scope)
 			return
 		}
 		if r.Method != http.MethodPost || r.URL.RawQuery != "" {

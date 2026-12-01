@@ -54,14 +54,16 @@ it("shows each pair in the route table and detail, starts that pair, and stops w
  let signal:AbortSignal|undefined;
  const request=vi.fn((body:SpeedBody,received?:AbortSignal):Promise<SpeedList>=>{
   if(body.start) return Promise.resolve({revision:"2",channels,tests:[{...initial.tests[0],id:body.start.id,state:"queued",cleanupConfirmed:false,modes:body.start.modes,direct:null,ss2022:null},...initial.tests]});
-  if(request.mock.calls.length===1) return Promise.resolve(initial);
-  signal=received;return new Promise(()=>{});
+  if(body.afterRevision) { signal=received; return new Promise(()=>{}); }
+  return Promise.resolve(initial);
  });
  const names=new Map(inventory.nodes.map(node=>[node.id,node.name]));
  const latency={values:new Map(),now:Date.now(),busy:false,error:"",refresh:vi.fn(async()=>{})};
  const render=(active:boolean)=>root.render(<RouteWorkspace inventory={inventory} names={names} disabled={false} save={vi.fn(async()=>true)} latency={latency} loadSpeeds={request} active={active}/>);
  await act(async()=>render(true));
- expect(request.mock.calls[1][0]).toEqual({afterRevision:"1"});
+ // Idle completed list must not open an afterRevision long-poll loop.
+ expect(request).toHaveBeenCalledTimes(1);
+ expect(request).toHaveBeenCalledWith({}, expect.any(AbortSignal));
  const rows=[...container.querySelectorAll(".gl-routes tbody tr:not(.gl-route-group)")];
  expect(rows[0].textContent).toContain("↑5.3 ↓5.4 MB/s");
  expect(rows[0].textContent).toContain("↑6.5 ↓6.6 MB/s");
@@ -79,6 +81,7 @@ it("shows each pair in the route table and detail, starts that pair, and stops w
  await act(async()=>choices[1].click());
  await act(async()=>{(detail.querySelector('button[type="submit"]') as HTMLButtonElement).click();});
  expect(request).toHaveBeenCalledWith({start:{id:"11111111-1111-4111-8111-111111111111",entryId:"entry-a",landingId:"landing-a",modes:["direct"]}});
+ expect(request).toHaveBeenCalledWith({afterRevision:"2"}, expect.any(AbortSignal));
  expect(detail.textContent).toContain("等待节点");
  expect((detail.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(true);
  const outstanding=signal;
@@ -111,4 +114,61 @@ it("allows another submission when a request finishes while the route page is hi
  await act(async()=>complete({revision:"2",channels,tests:[]}));
  await act(async()=>render(true));
  expect(button().disabled).toBe(false);
+});
+
+it("advances across consecutive non-terminal revisions without aborting or restarting afterRevision waits", async()=>{
+ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+ Object.defineProperty(document,"hidden",{configurable:true,value:false});
+ const container=document.createElement("div");document.body.append(container);
+ const root=createRoot(container);dispose=()=>act(()=>root.unmount());
+ const runningTest=(state:string)=>({...initial.tests[0],id:"live-1",state,cleanupConfirmed:false,direct:null,ss2022:null});
+ const waiters: { revision:string; signal?:AbortSignal; resolve:(v:SpeedList)=>void }[] = [];
+ const request=vi.fn((body:SpeedBody,signal?:AbortSignal):Promise<SpeedList>=>{
+  if(body.afterRevision) return new Promise(resolve=>{waiters.push({revision:body.afterRevision!,signal,resolve});});
+  return Promise.resolve({revision:"1",channels,tests:[runningTest("queued"),...initial.tests]});
+ });
+ const names=new Map(inventory.nodes.map(node=>[node.id,node.name]));
+ const latency={values:new Map(),now:Date.now(),busy:false,error:"",refresh:vi.fn(async()=>{})};
+ await act(async()=>{root.render(<RouteWorkspace inventory={inventory} names={names} disabled={false} save={vi.fn(async()=>true)} latency={latency} loadSpeeds={request} active/>);});
+ expect(waiters).toHaveLength(1);
+ expect(waiters[0].revision).toBe("1");
+ // First non-terminal update (rev 1 -> 2): must advance once to afterRevision:"2" without aborting rev 2.
+ await act(async()=>{waiters[0].resolve({revision:"2",channels,tests:[runningTest("running"),...initial.tests]});});
+ expect(waiters).toHaveLength(2);
+ expect(waiters[1].revision).toBe("2");
+ expect(waiters[1].signal?.aborted).toBe(false);
+ // Terminal update (rev 2 -> 3): stops long-polling completely.
+ await act(async()=>{waiters[1].resolve({revision:"3",channels,tests:initial.tests});});
+ expect(waiters).toHaveLength(2);
+});
+
+it("aborts active speed long-poll when Center window becomes hidden while keeping route list active, and reloads once when visible again", async()=>{
+ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+ Object.defineProperty(document,"hidden",{configurable:true,value:false});
+ const container=document.createElement("div");document.body.append(container);
+ const root=createRoot(container);dispose=()=>act(()=>root.unmount());
+ const runningTest={...initial.tests[0],id:"live-bg",state:"running",cleanupConfirmed:false,direct:null,ss2022:null};
+ const waiters: { signal?:AbortSignal }[] = [];
+ let initialReads=0;
+ let phase:"running"|"idle"="running";
+ const request=vi.fn((body:SpeedBody,signal?:AbortSignal):Promise<SpeedList>=>{
+  if(body.afterRevision) { waiters.push({signal}); return new Promise(()=>{}); }
+  initialReads++;
+  return Promise.resolve({revision:String(initialReads),channels,tests:phase==="running"?[runningTest,...initial.tests]:initial.tests});
+ });
+ const names=new Map(inventory.nodes.map(node=>[node.id,node.name]));
+ const latency={values:new Map(),now:Date.now(),busy:false,error:"",refresh:vi.fn(async()=>{})};
+ const render=(visible:boolean)=>root.render(<RouteWorkspace inventory={inventory} names={names} disabled={false} save={vi.fn(async()=>true)} latency={latency} loadSpeeds={request} active visible={visible}/>);
+ await act(async()=>render(true));
+ expect(initialReads).toBe(1);
+ expect(waiters).toHaveLength(1);
+ expect(waiters[0].signal?.aborted).toBe(false);
+ // Covering the window sets visible=false while active stays true: active wait must abort.
+ phase="idle";
+ await act(async()=>render(false));
+ expect(waiters[0].signal?.aborted).toBe(true);
+ // Returning to foreground sets visible=true: performs one sync read and does not re-open idle wait.
+ await act(async()=>render(true));
+ expect(initialReads).toBe(2);
+ expect(waiters).toHaveLength(1);
 });

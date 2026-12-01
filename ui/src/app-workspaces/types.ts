@@ -9,6 +9,7 @@ export type AppWorkspaceProps = {
   language: Language;
   mutate: Mutate;
   showSite: boolean;
+  active?: boolean;
   onManage: (application: Application) => void;
   onUpgrade: (application: Application) => void;
   onClients: (application: Application) => void;
@@ -16,4 +17,4 @@ export type AppWorkspaceProps = {
   managerApplication?: Application | null;
   onManagerClose?: () => void;
 };
-export type AppManagerProps = Pick<AppWorkspaceProps, "data" | "language" | "mutate"> & { application: Application | null; onClose: () => void };
+export type AppManagerProps = Pick<AppWorkspaceProps, "data" | "language" | "mutate" | "active"> & { application: Application | null; onClose: () => void };

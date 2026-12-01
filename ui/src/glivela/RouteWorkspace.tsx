@@ -160,7 +160,7 @@ export function RouteWorkspace({
   const returnFocusRef = useRef<HTMLButtonElement | null>(null);
   const probeSectionRef = useRef<HTMLElement | null>(null);
   const speedSectionRef = useRef<HTMLDivElement | null>(null);
-  const speed = useLinkSpeed(loadSpeeds, active);
+  const speed = useLinkSpeed(loadSpeeds, active && visible);
   const rows = inventory.routes;
   const poolsById = new Map((inventory.relayPools ?? []).map((p) => [p.id, p]));
   const landingGroups = inventory.landingGroups ?? [];
@@ -1232,6 +1232,7 @@ export function RouteWorkspace({
                   landingName={nodeName(landingId)}
                   landingRegionCode={regions?.get(landingId)}
                   disabled={disabled}
+                  visible={active}
                 />
               ))}
               <div ref={speedSectionRef}>

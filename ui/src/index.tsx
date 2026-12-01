@@ -27,7 +27,7 @@ export function mount(element: HTMLElement, initial: GlivelaHostProps) {
   const root = createRoot(element);
   let props = initial;
   const render = () => root.render(
-    <AppErrorBoundary language={props.language}><GlivelaLauncher data={props.data} language={props.language} applications={props.group.controller ? [props.group.controller.application, ...props.group.instances.filter(instance => instance.application.id !== props.group.controller?.application.id).map(instance => instance.application)] : props.group.instances.map(instance => instance.application)} onManage={props.onManage} onUpgrade={props.onUpgrade} /></AppErrorBoundary>,
+    <AppErrorBoundary language={props.language}><GlivelaLauncher active={props.active} data={props.data} language={props.language} applications={props.group.controller ? [props.group.controller.application, ...props.group.instances.filter(instance => instance.application.id !== props.group.controller?.application.id).map(instance => instance.application)] : props.group.instances.map(instance => instance.application)} onManage={props.onManage} onUpgrade={props.onUpgrade} /></AppErrorBoundary>,
   );
   render();
   return {
@@ -45,7 +45,7 @@ export function mountManager(element: HTMLElement, initial: AppManagerProps) {
   const root = createRoot(element);
   let props = initial;
   const render = () => root.render(
-    <AppErrorBoundary language={props.language}>{props.application ? <GlivelaLauncher data={props.data} language={props.language} applications={props.data.applications.filter(application => application.appKey === props.application?.appKey)} /> : null}</AppErrorBoundary>,
+    <AppErrorBoundary language={props.language}>{props.application ? <GlivelaLauncher active={props.active} data={props.data} language={props.language} applications={props.data.applications.filter(application => application.appKey === props.application?.appKey)} /> : null}</AppErrorBoundary>,
   );
   render();
   return {

@@ -347,6 +347,19 @@ func readBusinessKey(path string) ([]byte, error) {
 func (s *Store) Business() BusinessInventory {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.businessLocked(time.Now().UTC())
+}
+
+func (s *Store) businessWatchSnapshot() (BusinessInventory, time.Time, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	view := s.businessLocked(now)
+	return view, now, businessEventDeadline(view, now)
+}
+
+func (s *Store) businessLocked(now time.Time) BusinessInventory {
+	now = now.UTC()
 	view := BusinessInventory{State: "empty", Availability: availabilityState{Version: s.availability.Version, Revision: s.availability.Revision, Nodes: s.effectiveAvailabilities()}, Accounts: []BusinessAccount{}, Nodes: []BusinessNode{}, Endpoints: []BusinessEndpoint{}, Routes: []BusinessRoute{}, Runtimes: []BusinessRuntime{}}
 	view.ServerTransports = []ServerTransportView{}
 	view.RelayPools = []RelayPoolView{}
@@ -378,7 +391,7 @@ func (s *Store) Business() BusinessInventory {
 				Role:                role,
 				Revision:            node.Desired.Revision,
 				AppliedRevision:     appliedRev,
-				RuntimeReady:        s.availableRuntime(node, time.Now()),
+				RuntimeReady:        s.availableRuntime(node, now),
 				RelayPoolCapable:    capable,
 				LandingGroupCapable: node.LandingGroupCapable,
 				PublicIPv4:          pubV4,
@@ -449,7 +462,6 @@ func (s *Store) Business() BusinessInventory {
 		view.Endpoints = append(view.Endpoints, BusinessEndpoint{NextResetAt: endpoint.ResetSchedule.NextResetAt, ID: endpoint.Reality.ID, EntryID: endpoint.Reality.EntryID, NodeID: app.NodeID, ServiceID: endpoint.ServiceID, Name: app.Name, RegionCode: service.RegionCode, Retired: endpoint.Retired})
 	}
 	slices.SortFunc(view.Endpoints, func(a, b BusinessEndpoint) int { return strings.Compare(a.ID, b.ID) })
-	now := time.Now().UTC()
 	view.RelayPools = s.relayPoolViewsLocked(now)
 	view.LandingGroups = s.landingGroupViewsLocked(now)
 	if len(m.EntryRelayConfigs) > 0 {
@@ -687,7 +699,7 @@ func (s *Store) Business() BusinessInventory {
 			Role:                role,
 			Revision:            node.Desired.Revision,
 			AppliedRevision:     appliedRev,
-			RuntimeReady:        s.availableRuntime(node, time.Now()),
+			RuntimeReady:        s.availableRuntime(node, now),
 			RelayPoolCapable:    capable,
 			LandingGroupCapable: node.LandingGroupCapable,
 			PublicIPv4:          pubV4,
