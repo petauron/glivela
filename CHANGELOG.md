@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/petauron/glivela/compare/v0.10.0...v0.10.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **routes:** complete landing group migration ([dfe63d7](https://github.com/petauron/glivela/commit/dfe63d7d3f9a2aab7a92ed43674f51034bf077c8)), closes [#301](https://github.com/petauron/glivela/issues/301)
+
 ## [0.10.0](https://github.com/petauron/glivela/compare/v0.9.0...v0.10.0) (2026-11-30)
 
 
