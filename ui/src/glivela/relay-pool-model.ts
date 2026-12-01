@@ -119,7 +119,7 @@ export type TopologySelection =
   | { kind: "legacy-relay"; id: string }
   | { kind: "legacy-route"; id: string }
   | { kind: "legacy-branch"; relayId: string; side: "entry" | "landing"; endpointId: string }
-  | { kind: "landing"; id: string }
+  | { kind: "landing"; id: string; corridorId?: string }
   | { kind: "two-hop"; id: string }
   | { kind: "path"; id: string }
   | null;
@@ -2722,9 +2722,12 @@ export type CorridorHubCard = {
   routeIds: string[];
 };
 
+export const CORRIDOR_LANDING_MEMBER_ROW_HEIGHT = 24;
+
 export type CorridorExitCard = {
   key: string;
   landingId: string;
+  landingMembers?: { nodeId: string; ready: boolean }[];
   hostId: string;
   isHostRef?: boolean;
   name: string;
@@ -2737,6 +2740,7 @@ export type CorridorExitCard = {
   secondaryBadge?: string;
   secondaryBadgeTone?: "direct" | "relay" | "pooled" | "dual" | "warning" | "blocked" | "muted";
   subtitle: string;
+  latencyText?: string;
   metaText: string;
   ready: boolean;
   suspended: boolean;
@@ -3123,6 +3127,12 @@ function formatCorridorMs(ms: number): string {
   return `${Math.round(ms)}ms`;
 }
 
+function formatCorridorMsRange(values: readonly number[]): string {
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  return Math.abs(max - min) < 0.05 ? formatCorridorMs(min) : `${formatCorridorMs(min)}–${formatCorridorMs(max)}`;
+}
+
 function formatCorridorLatencyRange(edges: readonly TopologyTwoHopEdge[]): string {
   const vals = edges
     .map((e) => e.latencyMs)
@@ -3130,9 +3140,7 @@ function formatCorridorLatencyRange(edges: readonly TopologyTwoHopEdge[]): strin
   const anyStale = edges.some((e) => e.latencyState === "stale");
   const anyUnreachable = edges.some((e) => e.latencyState === "unreachable");
   if (vals.length > 0) {
-    const min = Math.min(...vals);
-    const max = Math.max(...vals);
-    const range = Math.abs(max - min) < 0.05 ? formatCorridorMs(min) : `${formatCorridorMs(min)}–${formatCorridorMs(max)}`;
+    const range = formatCorridorMsRange(vals);
     return anyStale ? `上次参考 ${range}（样本已过期）` : `参考延迟 ${range}`;
   }
   if (anyUnreachable) return "参考探测不可达";
@@ -3431,6 +3439,26 @@ export function buildCorridorTopologyLayout(params: {
   const DIRECT_MID_X = 652;
   const RIGHT_BADGE_X = 944;
 
+  const landingGroups = new Map((inventory.landingGroups ?? []).map((group) => [group.id, group]));
+  const measureExit = (landingId: string, baseHeight: number) => {
+    const group = landingGroups.get(landingId);
+    const landingMembers = group?.members.map(({ nodeId }) => ({
+      nodeId,
+      ready: group.availableMemberIds.includes(nodeId),
+    }));
+    return { landingMembers, height: baseHeight + (landingMembers?.length ?? 0) * CORRIDOR_LANDING_MEMBER_ROW_HEIGHT };
+  };
+  const measureExitColumn = (landingIds: readonly string[], baseHeight: number, gap: number) => {
+    let height = 0;
+    const slots = landingIds.map((landingId, index) => {
+      if (index > 0) height += gap;
+      const slot = { ...measureExit(landingId, baseHeight), offsetY: height };
+      height += slot.height;
+      return slot;
+    });
+    return { height, slots };
+  };
+
   const corridors: CorridorBlock[] = [];
   let cursorY = 56;
   let blockedPooledRouteCount = 0;
@@ -3486,15 +3514,13 @@ export function buildCorridorTopologyLayout(params: {
 
     const ENTRY_H = 42;
     const ENTRY_GAP = 10;
-    const EXIT_H = 82;
-    const EXIT_GAP = 14;
     const MEMBER_ROW_H = 26;
     const MEMBER_GAP = 6;
     const memberCount = poolNode.pool.members.length;
     const hubH = Math.max(138, 108 + (memberCount > 0 ? memberCount * (MEMBER_ROW_H + MEMBER_GAP) + 8 : 30));
     const entriesInnerH = entryIds.length * ENTRY_H + Math.max(0, entryIds.length - 1) * ENTRY_GAP;
     const entryGroupH = ENTRY_GROUP_HEADER_H + entriesInnerH + ENTRY_GROUP_PAD_BOTTOM;
-    const exitsH = exitIds.length * EXIT_H + Math.max(0, exitIds.length - 1) * EXIT_GAP;
+    const { height: exitsH, slots: exitSlots } = measureExitColumn(exitIds, 82, 14);
     const bodyH = Math.max(entryGroupH, hubH, exitsH);
     const corridorH = 46 + bodyH + 20;
     const bodyTop = cursorY + 42;
@@ -3648,7 +3674,8 @@ export function buildCorridorTopologyLayout(params: {
       const allEnabledBlocked = enabledList.length > 0 && branchBlockedCount === enabledList.length;
       const partiallyBlocked = branchBlockedCount > 0 && !allEnabledBlocked;
       const allDisabled = list.every((s) => !s.route.enabled);
-      const anyEligible = list.some((s) => isPooledRouteFlowEligible(s, runtimesById, isSuspended));
+      const eligible = list.filter((s) => isPooledRouteFlowEligible(s, runtimesById, isSuspended));
+      const anyEligible = eligible.length > 0;
       const tone: CorridorPathTone = allEnabledBlocked
         ? "blocked"
         : allDisabled
@@ -3657,9 +3684,24 @@ export function buildCorridorTopologyLayout(params: {
             ? "pooled"
             : "warning";
       const exitTone: CorridorPathTone = partiallyBlocked ? "warning" : tone;
+      const liveExitPaths = eligible.flatMap((s) => s.paths.filter((path) =>
+        path.admitted && path.relayRuntimeReady && !path.memberDrained && !path.nodeSuspended,
+      ));
+      const exitDelays = liveExitPaths
+        .filter((path) => path.telemetry.state === "healthy")
+        .map((path) => path.telemetry.delayMs)
+        .filter((ms): ms is number => ms !== undefined && Number.isFinite(ms));
+      const latencyText = exitDelays.length > 0
+        ? `探测 ${formatCorridorMsRange(exitDelays)}`
+        : liveExitPaths.some((path) => path.telemetry.state === "unhealthy")
+          ? "探测失败"
+          : liveExitPaths.some((path) => path.telemetry.state === "stale")
+            ? "延迟采样过期"
+            : undefined;
 
-      const y = exitsTop + idx * (EXIT_H + EXIT_GAP);
-      const cy = y + EXIT_H / 2;
+      const { height, landingMembers, offsetY } = exitSlots[idx];
+      const y = exitsTop + offsetY;
+      const cy = y + height / 2;
       const hubPortY =
         exitIds.length === 1
           ? hubY + hubH / 2
@@ -3676,8 +3718,9 @@ export function buildCorridorTopologyLayout(params: {
         x: EXIT_X,
         y,
         width: EXIT_W,
-        height: EXIT_H,
-        badgeText: allEnabledBlocked ? "已阻断" : partiallyBlocked ? "部分受阻" : "池化固定出口",
+        height,
+        landingMembers,
+        badgeText: allEnabledBlocked ? "已阻断" : partiallyBlocked ? "部分受阻" : "落地",
         secondaryBadge: partiallyBlocked
           ? `${list.length} 条 · ${branchBlockedCount} 条受阻`
           : `${list.length} 条`,
@@ -3689,6 +3732,7 @@ export function buildCorridorTopologyLayout(params: {
             : allDisabled
               ? `${list.length} 条三跳代理均已停用`
               : `来自 ${branchEntries.length} 个入口 · 经中转池`,
+        latencyText,
         metaText: ready ? "● 节点就绪" : suspended ? "节点临时暂停" : "节点未就绪",
         ready,
         suspended,
@@ -3699,9 +3743,7 @@ export function buildCorridorTopologyLayout(params: {
       });
 
       const badgeY = hubPortY + (cy - hubPortY) * 0.58;
-      const eligiblePoolOutRoutes = list
-        .filter((s) => isPooledRouteFlowEligible(s, runtimesById, isSuspended))
-        .map((s) => s.route);
+      const eligiblePoolOutRoutes = eligible.map((s) => s.route);
       recordPathEligibleRoutes(eligiblePoolOutRoutes);
       paths.push({
         id: `corridor-pool-out-${poolNode.id}-${landingId}`,
@@ -3739,7 +3781,7 @@ export function buildCorridorTopologyLayout(params: {
       width: CORRIDOR_W,
       height: corridorH,
       title: `中转池走廊 · ${poolNode.name}`,
-      subtitle: `${entryIds.length} 个入口 → 经中转池「${poolNode.name}」转发至 ${exitIds.length} 个固定出口（${routes.length} 条）`,
+      subtitle: `${entryIds.length} 个入口 → 经中转池「${poolNode.name}」转发至 ${exitIds.length} 个落地目标（${routes.length} 条）`,
       entryGroup: {
         x: ENTRY_GROUP_X,
         y: entryGroupY,
@@ -3783,16 +3825,16 @@ export function buildCorridorTopologyLayout(params: {
 
     const ENTRY_H = 40;
     const ENTRY_GAP = 8;
-    const EXIT_H = 104;
+    const { height: exitHeight, landingMembers } = measureExit(landingId, 104);
     const entriesInnerH = entryIds.length * ENTRY_H + Math.max(0, entryIds.length - 1) * ENTRY_GAP;
     const entryGroupH = ENTRY_GROUP_HEADER_H + entriesInnerH + ENTRY_GROUP_PAD_BOTTOM;
-    const bodyH = Math.max(entryGroupH, EXIT_H + 12);
+    const bodyH = Math.max(entryGroupH, exitHeight + 12);
     const corridorH = 44 + bodyH + 18;
     const bodyTop = cursorY + 40;
     const entryGroupY = bodyTop + Math.round((bodyH - entryGroupH) / 2);
     const entriesTop = entryGroupY + ENTRY_GROUP_HEADER_H;
-    const exitY = bodyTop + Math.round((bodyH - EXIT_H) / 2);
-    const exitMidY = exitY + EXIT_H / 2;
+    const exitY = bodyTop + Math.round((bodyH - exitHeight) / 2);
+    const exitMidY = exitY + exitHeight / 2;
 
     const rt = runtimesById.get(landingId);
     const suspended = isSuspended(landingId);
@@ -3907,6 +3949,7 @@ export function buildCorridorTopologyLayout(params: {
     });
 
     const verifiedEnabledCount = eligibleEdges.length;
+    const latencyText = formatCorridorLatencyRange(edges);
     const exitCards: CorridorExitCard[] = [
       {
         key: `direct:${landingId}:exit`,
@@ -3917,13 +3960,15 @@ export function buildCorridorTopologyLayout(params: {
         x: EXIT_X,
         y: exitY,
         width: EXIT_W,
-        height: EXIT_H,
+        height: exitHeight,
+        landingMembers,
         badgeText: sameHostDirectOut ? "同机落地" : "落地",
         secondaryBadge: partialWarning
           ? `${uniqueRouteCount} 条 · ${verifiedUniqueRouteCount} 可用`
           : `${uniqueRouteCount} 条双跳代理`,
         secondaryBadgeTone: partialWarning ? "warning" : corridorTone,
-        subtitle: formatCorridorLatencyRange(edges),
+        subtitle: latencyText,
+        latencyText,
         metaText: ready
           ? verifiedEnabledCount === edges.length
             ? sameHostDirectOut
@@ -4045,13 +4090,11 @@ export function buildCorridorTopologyLayout(params: {
 
     const MULTI_H = 42;
     const MULTI_GAP = 10;
-    const EXIT_H = 82;
-    const EXIT_GAP = 16;
     const HUB_H = pendingCutoverNote ? 192 : 138;
 
     const entriesInnerH = relayEntryIds.length * MULTI_H + Math.max(0, relayEntryIds.length - 1) * MULTI_GAP;
     const entryGroupH = ENTRY_GROUP_HEADER_H + entriesInnerH + ENTRY_GROUP_PAD_BOTTOM;
-    const rightItemsH = exitIds.length * EXIT_H + Math.max(0, exitIds.length - 1) * EXIT_GAP;
+    const { height: rightItemsH, slots: exitSlots } = measureExitColumn(exitIds, 82, 16);
 
     const bodyH = Math.max(entryGroupH, HUB_H + 20, rightItemsH);
     const corridorH = 44 + bodyH + 18;
@@ -4158,8 +4201,9 @@ export function buildCorridorTopologyLayout(params: {
       const tone: CorridorPathTone = allDisabled ? "muted" : eligible ? "relay" : "warning";
       const dualEntryId = dualEntryByLanding.get(landingId);
       const branchEntries = [...new Set(list.map((e) => e.entryId))];
-      const y = exitY + idx * (EXIT_H + EXIT_GAP);
-      const cy = y + EXIT_H / 2;
+      const { height, landingMembers, offsetY } = exitSlots[idx];
+      const y = exitY + offsetY;
+      const cy = y + height / 2;
       const hubOutY =
         exitIds.length === 1
           ? hubY + Math.round(HUB_H / 2)
@@ -4174,7 +4218,8 @@ export function buildCorridorTopologyLayout(params: {
         x: EXIT_X,
         y,
         width: EXIT_W,
-        height: EXIT_H,
+        height,
+        landingMembers,
         badgeText: "固定出口",
         secondaryBadge: `${list.length} 条固定中转`,
         secondaryBadgeTone: tone,
@@ -4292,7 +4337,6 @@ export function buildCorridorTopologyLayout(params: {
   // Unified physical hosts participating vs idle (deduplicated strictly by verified hostId)
   const activeHostIds = new Set<string>();
   for (const entryId of activeEntryIds) activeHostIds.add(hostIdOf(entryId));
-  const landingGroups = new Map((inventory.landingGroups ?? []).map((group) => [group.id, group]));
   for (const landingId of activeLandingIds) {
     const group = landingGroups.get(landingId);
     if (group) {
