@@ -43,7 +43,7 @@ private authenticated control channel; proxy traffic stays on its configured pat
      2. `glivela activate-controller`：绑定业务密钥、私网订阅监听与实际发布的 HTTPS 订阅源。
      3. `glivela enroll-nodes`：首个单跳入口传入 `-entry-id` 和公开节点证书 `-certificate`，从拓扑生成运行配置。登记其他首批角色可使用 `-inventory`。
      完成后启动控制端，详见 [Fresh controller initialization](docs/fresh-install.md)。
-   - **既有环境迁移**：停止旧写入方，按 [One-time offline legacy export](tools/legacy-export/README.md) 抓取终态快照、离线导出并执行 `adopt-final` 完成数据接管；若是 `transport-only` 控制端，接管后仍须按该文档离线执行 `glivela activate-controller`（并视节点是否已在控制端完成登记决定是否执行 `glivela enroll-nodes`），再启动控制端。
+   - **既有环境迁移**：停止旧写入方，按 [One-time offline legacy export](tools/legacy-export/README.md) 抓取终态快照、离线导出并执行 `adopt-final` 完成数据接管，再执行 `migrate-business-sqlite`；若是 `transport-only` 控制端，接管后仍须按该文档离线执行 `glivela activate-controller`（并视节点是否已在控制端完成登记决定是否执行 `glivela enroll-nodes`），再启动控制端。
    - 若控制端尚未初始化也未加载暂存快照，面板会显示 `empty`；若已加载暂存快照尚未完成接管，面板会显示 `awaiting-handover`。两者均为只读保护，面板不会自动初始化或覆盖已有数据。
 3. **按需启用节点角色并确认上报**：
    - 已离线登记的首批角色，在对应节点主机用 `glivela activate-node-role` 启用。首次单跳选 `-role entry`，并指定节点安装记录里的持久 bootstrap 和该角色的证书、私钥 PEM。

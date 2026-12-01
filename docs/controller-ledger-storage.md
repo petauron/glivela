@@ -32,8 +32,13 @@ The destination contains no historical archive or legacy ledger.
 
 Use an isolated copy to verify startup, subscription formats and order,
 accounting, and a backup restore before switching the live controller. Keep
-the original key and installation identity during the switch. Use the SQLite
-database or one of its backups to recover subsequent writes. Reopening the
+the original key and installation identity during the switch. For deployments with a fixed mounted state directory, run the final migration
+with `-install-in-place` in place of `-destination` while the old controller is
+stopped. The command verifies the full copy before atomically publishing the
+new database in the original volume. Historical files remain available for
+matching-version recovery.
+
+Use the SQLite database or one of its backups to recover subsequent writes. Reopening the
 old directory with the old controller after the new controller accepts
 writes would discard those writes.
 

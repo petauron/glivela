@@ -353,8 +353,17 @@ func createBusinessSQLite(directory string, key []byte, snapshot string, materia
 	if _, err := b.save(rows, false); err != nil {
 		return err
 	}
-	if _, err := b.load(); err != nil {
+	reread, err := b.load()
+	if err != nil {
 		return err
+	}
+	before, err := json.Marshal(material)
+	if err != nil {
+		return err
+	}
+	after, err := json.Marshal(reread)
+	if err != nil || !bytes.Equal(before, after) {
+		return errors.New("control: migrated SQLite business differs from authenticated source")
 	}
 	if err := b.db.Close(); err != nil {
 		return err

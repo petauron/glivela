@@ -14,6 +14,17 @@ import (
 // and writes a standalone candidate. The source never becomes a fallback for
 // this candidate and is left available for matching-version recovery.
 func MigrateBusinessSQLite(source, keyPath, destination string) error {
+	return migrateBusinessSQLite(source, keyPath, destination, false)
+}
+
+// InstallBusinessSQLite publishes the validated database in a stopped
+// controller's existing volume. It leaves the old files available for recovery
+// up to the point when the replacement begins accepting writes.
+func InstallBusinessSQLite(source, keyPath string) error {
+	return migrateBusinessSQLite(source, keyPath, source, true)
+}
+
+func migrateBusinessSQLite(source, keyPath, destination string, inPlace bool) error {
 	if filepath.Clean(source) != source {
 		return errors.New("control: absolute, clean migration source required")
 	}
@@ -22,8 +33,10 @@ func MigrateBusinessSQLite(source, keyPath, destination string) error {
 		return err
 	}
 	defer unlock()
-	if err := validateControllerDestination(destination); err != nil {
-		return err
+	if !inPlace {
+		if err := validateControllerDestination(destination); err != nil {
+			return err
+		}
 	}
 	if _, err := os.Lstat(filepath.Join(source, businessSQLiteFile)); !errors.Is(err, os.ErrNotExist) {
 		return errors.New("control: legacy migration source already contains SQLite business state")
@@ -52,6 +65,9 @@ func MigrateBusinessSQLite(source, keyPath, destination string) error {
 	presentation, err := loadSubscriptionPresentation(source, material)
 	if err != nil {
 		return err
+	}
+	if inPlace {
+		return createBusinessSQLite(source, key, snapshot, material)
 	}
 	if err := os.Mkdir(destination, 0700); err != nil {
 		return err

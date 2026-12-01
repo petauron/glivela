@@ -15,13 +15,20 @@ func migrateBusinessCommand(args []string, output io.Writer) error {
 	source := flags.String("source", "", "stopped controller's private state directory")
 	key := flags.String("storage-key", "", "independent private business key file")
 	destination := flags.String("destination", "", "new private destination")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *source == "" || *key == "" || *destination == "" {
-		return errors.New("stopped source, retained storage key and new destination required")
+	inPlace := flags.Bool("install-in-place", false, "publish the SQLite database in the stopped source directory")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *source == "" || *key == "" || (*destination != "") == *inPlace {
+		return errors.New("stopped source, retained storage key and exactly one destination mode required")
 	}
-	if err := control.MigrateBusinessSQLite(*source, *key, *destination); err != nil {
+	status := "migrated-to-new-directory-not-activated"
+	if *inPlace {
+		if err := control.InstallBusinessSQLite(*source, *key); err != nil {
+			return err
+		}
+		status = "migrated-in-place-not-activated"
+	} else if err := control.MigrateBusinessSQLite(*source, *key, *destination); err != nil {
 		return err
 	}
 	return json.NewEncoder(output).Encode(struct {
 		Status string `json:"status"`
-	}{"migrated-to-new-directory-not-activated"})
+	}{status})
 }
