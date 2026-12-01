@@ -376,3 +376,111 @@ func TestBusinessInventoryProjectsVerifiedRouteTrafficSampleWithoutCredentials(t
 		})
 	}
 }
+
+func TestBusinessInventoryProjectsRouteCumulativeTrafficAndTransportKindWithoutCredentials(t *testing.T) {
+	d := routedEntryArtifact(t)
+	base := d.Entry.Credentials[0]
+	routeCred := d.Entry.Credentials[1]
+	grant := d.Entry.Grants[0]
+	endpoint := d.Entry.RealityEndpoints[0]
+	entryCert := glivela.Identity("entry-cert-cumulative-example")
+	observedAt := "2026-12-01T15:30:00Z"
+
+	const largeUp int64 = 9007199254740993
+	const largeDown int64 = 9007199254740995
+
+	makeStore := func(counter glivela.ImportTrafficCounters) *Store {
+		s := store(t)
+		s.nodes[entryCert] = Node{
+			ID:            grant.EntryID,
+			CertificateID: entryCert,
+			Desired:       d.clone(),
+			ReportedAt:    time.Now().UTC(),
+		}
+		s.business = &businessState{
+			material: glivela.ImportMaterial{
+				Ownership: &glivela.BusinessOwnership{},
+				Endpoints: []glivela.ImportEndpoint{{Reality: endpoint, QuotaAppliedEnabled: true}},
+				TrafficCounters: map[string]glivela.ImportTrafficCounters{
+					routeCred.Credential.ID: counter,
+				},
+				Plan: glivela.ImportPlan{
+					Accounts: []glivela.ImportAccount{{
+						Account:     glivela.Account{ID: grant.AccountID, DisplayName: "Demo", Plan: glivela.AccountPlan{Enabled: true}},
+						Credentials: []glivela.Credential{base.Credential, routeCred.Credential},
+						Grants:      []glivela.RouteGrant{grant},
+					}},
+				},
+			},
+		}
+		return s
+	}
+
+	inv := makeStore(glivela.ImportTrafficCounters{
+		UploadBytes:   largeUp,
+		DownloadBytes: largeDown,
+		ObservedAt:    observedAt,
+	}).Business()
+	if len(inv.Routes) != 1 || inv.Routes[0].CumulativeTraffic == nil {
+		t.Fatalf("expected cumulative traffic projection, got %#v", inv.Routes)
+	}
+	got := inv.Routes[0]
+	if got.TransportKind != "socks" {
+		t.Fatalf("expected transportKind socks for retained SOCKS peer, got %q", got.TransportKind)
+	}
+	if got.CumulativeTraffic.UploadBytes != largeUp || got.CumulativeTraffic.DownloadBytes != largeDown || got.CumulativeTraffic.LastActiveAt != observedAt {
+		t.Fatalf("unexpected cumulative traffic: %#v", got.CumulativeTraffic)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, want := range []string{`"transportKind":"socks"`, `"uploadBytes":"9007199254740993"`, `"downloadBytes":"9007199254740995"`, `"lastActiveAt":"2026-12-01T15:30:00Z"`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("expected %s in BusinessRoute JSON: %s", want, text)
+		}
+	}
+	for _, forbidden := range []string{routeCred.Credential.ID, base.Credential.ID, routeCred.ProtocolID, base.ProtocolID} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("credential identifier or secret %q leaked into BusinessRoute JSON: %s", forbidden, text)
+		}
+	}
+
+	// Zeroed post-reset counters must not advertise a stale pre-reset LastActiveAt timestamp.
+	resetInv := makeStore(glivela.ImportTrafficCounters{
+		UploadBytes:   0,
+		DownloadBytes: 0,
+		ObservedAt:    observedAt,
+	}).Business()
+	if len(resetInv.Routes) != 1 || resetInv.Routes[0].CumulativeTraffic == nil {
+		t.Fatalf("expected zero cumulative traffic projection, got %#v", resetInv.Routes)
+	}
+	if resetInv.Routes[0].CumulativeTraffic.LastActiveAt != "" {
+		t.Fatalf("expected empty lastActiveAt when cycle bytes are zero, got %q", resetInv.Routes[0].CumulativeTraffic.LastActiveAt)
+	}
+
+	// Transport classification covers relay pools, landing groups, EIH, LAN, IPv6, public IPv4, plain SS2022, and SOCKS.
+	cases := []struct {
+		name    string
+		grant   glivela.RouteGrant
+		binding glivela.LandingGroupBinding
+		peer    *glivela.RoutePeer
+		want    string
+	}{
+		{"relay-pool", glivela.RouteGrant{RelayPoolID: "pool-1"}, glivela.LandingGroupBinding{}, nil, "relay-pool-eih"},
+		{"landing-group", glivela.RouteGrant{}, glivela.LandingGroupBinding{Active: true}, nil, "landing-group-eih"},
+		{"nil-peer", glivela.RouteGrant{}, glivela.LandingGroupBinding{}, nil, ""},
+		{"lan-ss2022", glivela.RouteGrant{}, glivela.LandingGroupBinding{}, &glivela.RoutePeer{Transport: glivela.PrivateTransport{Protocol: "ss2022", PrivateLink: &glivela.PrivateClientLink{Address: "10.0.0.2", Source: "10.0.0.1", Interface: "eth1"}}}, "lan-ss2022"},
+		{"ss2022-eih", glivela.RouteGrant{}, glivela.LandingGroupBinding{}, &glivela.RoutePeer{Transport: glivela.PrivateTransport{Protocol: "ss2022", Key: "serverkey:userkey"}}, "ss2022-eih"},
+		{"ipv6-ss2022", glivela.RouteGrant{}, glivela.LandingGroupBinding{}, &glivela.RoutePeer{Transport: glivela.PrivateTransport{Protocol: "ss2022", PublicAddress: "2606:4700::1111"}}, "ipv6-ss2022"},
+		{"public-ss2022", glivela.RouteGrant{}, glivela.LandingGroupBinding{}, &glivela.RoutePeer{Transport: glivela.PrivateTransport{Protocol: "ss2022", PublicAddress: "1.1.1.1"}}, "public-ss2022"},
+		{"plain-ss2022", glivela.RouteGrant{}, glivela.LandingGroupBinding{}, &glivela.RoutePeer{Transport: glivela.PrivateTransport{Protocol: "ss2022"}}, "ss2022"},
+		{"socks", glivela.RouteGrant{}, glivela.LandingGroupBinding{}, &glivela.RoutePeer{}, "socks"},
+	}
+	for _, tc := range cases {
+		if gotKind := routeTransportKind(tc.grant, tc.binding, tc.peer); gotKind != tc.want {
+			t.Fatalf("case %s: routeTransportKind() = %q, want %q", tc.name, gotKind, tc.want)
+		}
+	}
+}

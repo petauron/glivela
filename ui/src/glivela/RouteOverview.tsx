@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowRight, ChevronDown, ChevronUp, List, Network, Plus, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, ChevronUp, List, Network, Plus, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { RouteLatency } from "./RouteLatency";
 import { NodeLabel } from "./NodeLabel";
@@ -7,12 +7,13 @@ import { formatNodeWithFlag, groupRuntimesByPhysicalHost, summarizePhysicalHost 
 import type { Inventory, Route } from "./control-types";
 import { accountDisplayLabel } from "./route-delivery";
 import { usePrivacy } from "./PrivacyContext";
+import { DirectRouteChainCard, PooledRouteChainCard } from "./RouteChainDetail";
 import {
   buildRouteOverview,
   buildTopologyModel,
-  formatSampleAge,
   routeReadinessState,
   usesLandingGroup,
+  type RouteLiveTraffic,
   type RouteOverviewConfiguredPool,
   type RouteOverviewConfiguredPoolMember,
   type RouteOverviewDirectGroup,
@@ -451,6 +452,7 @@ export function RouteOverview({
   latencies,
   now,
   latencyFailed,
+  routeTraffic,
   canCreateRoute = true,
   onOpenList,
   onOpenTopology,
@@ -469,6 +471,7 @@ export function RouteOverview({
   latencies: Map<string, RouteLatency>;
   now: number;
   latencyFailed: boolean;
+  routeTraffic?: ReadonlyMap<string, RouteLiveTraffic>;
   canCreateRoute?: boolean;
   onOpenList?: () => void;
   onOpenTopology: (selection?: TopologySelection) => void;
@@ -489,7 +492,9 @@ export function RouteOverview({
 
   const nodeName = (id: string) => names.get(id) ?? id;
   const nodeLabelText = (id: string, fallbackName?: string) => formatNodeWithFlag(fallbackName ?? nodeName(id), regions?.get(id));
+  const accountIds = useMemo(() => new Set(inventory.accounts.map((item) => item.account.id)), [inventory.accounts]);
   const accountName = (id: string) => privacy.accountName(id, accountDisplayLabel(inventory.accounts, id));
+  const optionalAccountLabel = (id: string) => (accountIds.has(id) ? accountName(id) : undefined);
 
   const model = useMemo(
     () =>
@@ -522,16 +527,13 @@ export function RouteOverview({
     const duplicate = duplicateTwoHopPairs.has(`${edge.entryId}::${edge.landingId}`);
     const parts: string[] = [];
     if (duplicate || inventory.accounts.length > 1) parts.push(accountName(edge.route.accountId));
-    if (edge.route.name) parts.push(edge.route.name);
-    if (edge.isIpv4Split) parts.push("IPv4 分流");
     if (duplicate) parts.push(`#${privacy.identifier(edge.route.id)}`);
     return parts.join(" · ");
   };
 
-  const routeQualifier = (route: { accountId: string; name?: string }) => {
+  const routeQualifier = (route: { accountId: string }) => {
     const parts: string[] = [];
     if (inventory.accounts.length > 1) parts.push(accountName(route.accountId));
-    if (route.name) parts.push(route.name);
     return parts.join(" · ");
   };
 
@@ -683,52 +685,21 @@ export function RouteOverview({
                       <div className="gl-overview-detail-block">
                         <h4>三跳代理（{pool.activeGroup.routes.length} 条）</h4>
                         <ul className="gl-overview-route-list" aria-label={`${pool.poolName} 已绑定线路明细`}>
-                          {pool.activeGroup.routes.map((item) => {
-                            const st = pooledRouteStatus(item);
-                            const qualifier = routeQualifier(item.route);
-                            const admittedRelayLabels = (() => {
-                              const seen = new Set<string>();
-                              const out: string[] = [];
-                              for (const path of item.admittedPaths) {
-                                if (seen.has(path.relayNodeId)) continue;
-                                seen.add(path.relayNodeId);
-                                out.push(nodeLabelText(path.relayNodeId));
-                              }
-                              return out.length > 0 ? out : item.admittedRelayNames;
-                            })();
-                            return (
-                              <li key={item.route.id} className="gl-overview-route-row">
-                                <div className="gl-overview-route-name">
-                                  <strong><NodeLabel name={item.entryName} regionCode={regions?.get(item.entryId)} /></strong>
-                                  <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                                  <span>
-                                    {admittedRelayLabels.length > 0
-                                      ? `候选：${admittedRelayLabels.join(" / ")}`
-                                      : "无可用中转候选"}
-                                  </span>
-                                  <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                                  <span><NodeLabel name={item.landingName} regionCode={regions?.get(item.landingId)} /></span>
-                                  {qualifier ? <small>{qualifier}</small> : null}
-                                </div>
-                                <div className="gl-overview-route-metric">
-                                  <span className="gl-status" data-tone={st.tone}>
-                                    {st.text}
-                                  </span>
-                                  {onOpenRouteDetail && (item.state === "blocked" || item.state === "unverified" || item.state === "unhealthy") ? (
-                                    <Button
-                                      type="button"
-                                      variant="link"
-                                      size="sm"
-                                      aria-label={`查看 ${item.entryName} → ${item.landingName} 线路详情`}
-                                      onClick={() => onOpenRouteDetail(item.route, item.landingId)}
-                                    >
-                                      查看线路详情
-                                    </Button>
-                                  ) : null}
-                                </div>
-                              </li>
-                            );
-                          })}
+                          {pool.activeGroup.routes.map((item) => (
+                            <PooledRouteChainCard
+                              key={item.route.id}
+                              item={item}
+                              status={pooledRouteStatus(item)}
+                              qualifier={routeQualifier(item.route)}
+                              accountLabel={optionalAccountLabel(item.route.accountId)}
+                              liveTraffic={routeTraffic?.get(item.route.id)}
+                              nodeName={nodeName}
+                              regions={regions}
+                              now={now}
+                              latencyFailed={latencyFailed}
+                              onOpenRouteDetail={onOpenRouteDetail}
+                            />
+                          ))}
                         </ul>
                       </div>
                     ) : null}
@@ -1071,35 +1042,22 @@ export function RouteOverview({
                 {expanded ? (
                   <div className="gl-overview-card-body">
                     <ul className="gl-overview-route-list" aria-label={`${group.landingName} 双跳代理来源明细`}>
-                      {group.edges.map((edge) => {
-                        const st = directEdgeStatus(edge);
-                        const qualifier = twoHopQualifier(edge);
-                        return (
-                          <li key={edge.id} className="gl-overview-route-row">
-                            <div className="gl-overview-route-name">
-                              <strong><NodeLabel name={nodeName(edge.entryId)} regionCode={regions?.get(edge.entryId)} /></strong>
-                              <ArrowRight className="gl-overview-arrow" aria-hidden="true" />
-                              <span><NodeLabel name={group.landingName} regionCode={regions?.get(group.landingId)} /></span>
-                              {qualifier ? <small>{qualifier}</small> : null}
-                            </div>
-                            <div className="gl-overview-route-metric">
-                              <span className="gl-status" data-tone={st.tone}>
-                                {st.text}
-                              </span>
-                              {st.showSampleAge && edge.checkedAt ? (
-                                <small title={`样本时间：${new Date(edge.checkedAt).toLocaleString()}`}>
-                                  {formatSampleAge(edge.checkedAt, now)}
-                                </small>
-                              ) : null}
-                              {onOpenRouteDetail && st.tone !== "good" ? (
-                                <Button type="button" variant="link" size="sm" onClick={() => onOpenRouteDetail(edge.route, edge.landingId)}>
-                                  查看线路详情
-                                </Button>
-                              ) : null}
-                            </div>
-                          </li>
-                        );
-                      })}
+                      {group.edges.map((edge) => (
+                        <DirectRouteChainCard
+                          key={edge.id}
+                          edge={edge}
+                          entryName={nodeName(edge.entryId)}
+                          landingName={group.landingName}
+                          status={directEdgeStatus(edge)}
+                          qualifier={twoHopQualifier(edge)}
+                          accountLabel={optionalAccountLabel(edge.route.accountId)}
+                          liveTraffic={routeTraffic?.get(edge.route.id)}
+                          regions={regions}
+                          now={now}
+                          latencyFailed={latencyFailed}
+                          onOpenRouteDetail={onOpenRouteDetail}
+                        />
+                      ))}
                     </ul>
                     <div className="gl-overview-card-actions">
                       <Button
