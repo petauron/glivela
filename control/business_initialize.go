@@ -142,7 +142,7 @@ func (s *Store) EnrollInitialEntry(entryID, certificateID string) error {
 		if err != nil {
 			return err
 		}
-		return s.putLocked(Node{ID: entryID, CertificateID: certificateID, Desired: desired}, "")
+		return s.putLocked(Node{ID: entryID, CertificateID: certificateID, Desired: desired})
 	}
 	return errors.New("control: initial entry ID not found in the initialized topology")
 }

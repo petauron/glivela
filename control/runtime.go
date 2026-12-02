@@ -210,9 +210,6 @@ func (r *NativeRuntime) Apply(ctx context.Context, desired Desired) error {
 	if desired.Validate() != nil {
 		return errors.New("control: invalid runtime artifact")
 	}
-	if err := checkLegacyCutoverApply(r, desired); err != nil {
-		return err
-	}
 	state, err := r.journal()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -270,9 +267,6 @@ func (r *NativeRuntime) ResumeAssigned(ctx context.Context, desired Desired) err
 	}
 	if r.verifyConfig(*state.Current) != nil && r.verifyConfig(*state.Candidate) != nil {
 		return errors.New("control: pending recovery configuration changed")
-	}
-	if err := checkLegacyCutoverApply(r, desired); err != nil {
-		return err
 	}
 	if err := replacePrivate(r.Directory, "candidate.json", desired.Config); err != nil {
 		return err
@@ -441,14 +435,6 @@ func (r *NativeRuntime) Recover(ctx context.Context) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Retirement must fence legacy recovery too, before it can operate services.
-	before, err := r.journal()
-	if err == nil && before.Retired {
-		return errors.New("control: runtime retired; refusing automatic startup")
-	}
-	if err := RecoverLegacyCutover(ctx, r); err != nil {
-		return err
-	}
 	state, err := r.journal()
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -548,9 +534,6 @@ func (r *NativeRuntime) retryStartup(ctx context.Context, desired Desired) (bool
 	if err != nil || state.Retired || state.Phase != "ready" || state.Current == nil || desired.Validate() != nil || !reflect.DeepEqual(*r.startupRetry, desired) || !reflect.DeepEqual(*state.Current, desired) {
 		return true, false, errors.New("control: startup retry assignment or local state changed")
 	}
-	if err := checkLegacyCutoverApply(r, desired); err != nil {
-		return true, false, err
-	}
 	if err := r.verifyConfig(desired); err != nil {
 		return true, false, err
 	}
@@ -590,19 +573,14 @@ func (r *NativeRuntime) Inspect(ctx context.Context) (Observation, error) {
 		observation.MaxLandingRenderVersion = landing.RenderVersion
 	}
 	if a.Entry != nil {
-		switch r.Driver.(type) {
-		case *NativeEntryDriver:
+		if _, ok := r.Driver.(*NativeEntryDriver); ok {
 			observation.MaxEntryRenderVersion = glivela.XrayRenderVersion
 			observation.LandingGroupCapable = true
-		case *EntryDriver:
-			observation.MaxEntryRenderVersion = 127
 		}
 	}
-	combined := false
 	if entry, ok := r.Driver.(interface {
 		observe(context.Context, Desired) (bool, *EntryTraffic, *EntryObservatoryReport)
 	}); ok {
-		combined = true
 		observation.RuntimeReady, observation.Traffic, observation.Observatory = entry.observe(ctx, a)
 	} else {
 		observation.RuntimeReady = r.Driver.Healthy(ctx, a) == nil
@@ -618,13 +596,6 @@ func (r *NativeRuntime) Inspect(ctx context.Context) (Observation, error) {
 				observation.ManagementIdentity = &identity
 			}
 		}
-	}
-	if entry, ok := r.Driver.(interface {
-		traffic(context.Context, Desired) (*EntryTraffic, error)
-	}); ok && !combined && observation.RuntimeReady {
-		// Accounting failure is not permission to restart an otherwise healthy
-		// proxy. A missing sample stays missing, never becomes zero usage.
-		observation.Traffic, _ = entry.traffic(ctx, a)
 	}
 	return observation, nil
 }

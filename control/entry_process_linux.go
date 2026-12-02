@@ -21,14 +21,6 @@ type entrySocket struct {
 	port             uint16
 }
 
-func verifyEntryProcess(container EntryContainer, state entryContainerState, desired Desired) error {
-	root := filepath.Join("/proc", strconv.Itoa(state.State.Pid))
-	if err := verifyEntryConfigFile(filepath.Join(root, "root/etc/glivela/config.json"), desired.Config); err != nil {
-		return err
-	}
-	return verifyEntryProcessResources(root, container.UID, container.GID, desired, container.GID != 0 && len(desired.Entry.HysteriaEndpoints) > 0)
-}
-
 func verifyEntryProcessResources(root string, uid, gid uint32, desired Desired, allowBind bool) error {
 	status, err := os.Open(filepath.Join(root, "status"))
 	if err != nil {
@@ -102,10 +94,6 @@ func verifyEntryProcessResources(root string, uid, gid uint32, desired Desired, 
 		return errors.New("control: entry listeners belong to another process")
 	}
 	return nil
-}
-
-func verifyEntryProcessStatus(reader io.Reader, container EntryContainer, hy2 bool) error {
-	return verifyEntryIdentity(reader, container.UID, container.GID, hy2)
 }
 
 func verifyEntryIdentity(reader io.Reader, uid, gid uint32, hy2 bool) error {

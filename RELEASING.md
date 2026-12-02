@@ -121,7 +121,6 @@ files and production acceptance evidence stay outside this public source tree.
   migration. Keep runtime data separate from source/distribution files.
 
 See [controller safety](docs/controller-safety.md),
-[landing handover](docs/landing-handover.md),
 [public egress](docs/public-egress.md) and
 [startup readiness](docs/startup-readiness.md) for the relevant operation.
 

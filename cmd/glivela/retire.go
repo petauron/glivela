@@ -15,7 +15,7 @@ import (
 func retireTargets(cfg configuration) ([]configuration, error) {
 	switch cfg.Mode {
 	case "node":
-		if cfg.Installation == "" || cfg.Entry != nil || cfg.EntryProvision || cfg.LegacyEntryCheckpoint != "" {
+		if cfg.Installation == "" {
 			return nil, errors.New("native installed node required for retirement")
 		}
 		return []configuration{cfg}, nil

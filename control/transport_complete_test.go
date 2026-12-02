@@ -104,9 +104,12 @@ func (d *transportDriverFixture) removeTransportFence(context.Context, Desired) 
 	return nil
 }
 
-func (d *transportDriverFixture) traffic(_ context.Context, desired Desired) (*EntryTraffic, error) {
+func (d *transportDriverFixture) observe(ctx context.Context, desired Desired) (bool, *EntryTraffic, *EntryObservatoryReport) {
+	if d.driverFixture.Healthy(ctx, desired) != nil {
+		return false, nil, nil
+	}
 	now := time.Now().UTC()
-	return quotaReceipt(desired, d.started, now, 7).Traffic, nil
+	return true, quotaReceipt(desired, d.started, now, 7).Traffic, nil
 }
 
 func TestExpiredPreparationCancellationPreservesLedger(t *testing.T) {

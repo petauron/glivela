@@ -29,7 +29,7 @@ func TestRetireTargetsSupportsSingleNodeAndNodePair(t *testing.T) {
 		t.Fatalf("paired node retirement targets rejected: %v %#v", err, got)
 	}
 
-	for _, name := range []string{"node-host", "controller", "single-legacy", "pair-invalid"} {
+	for _, name := range []string{"node-host", "controller", "single-uninstalled", "pair-invalid"} {
 		t.Run(name, func(t *testing.T) {
 			var bad configuration
 			switch name {
@@ -38,9 +38,9 @@ func TestRetireTargetsSupportsSingleNodeAndNodePair(t *testing.T) {
 				bad.Mode = "node-host"
 			case "controller":
 				bad = configuration{Mode: "controller", Directory: "/private/controller"}
-			case "single-legacy":
+			case "single-uninstalled":
 				bad = single
-				bad.LegacyEntryCheckpoint = "/private/checkpoint.json"
+				bad.Installation = ""
 			case "pair-invalid":
 				bad = pairedBootstrap()
 				bad.LandingNode.Xray.Service = bad.EntryNode.Xray.Service

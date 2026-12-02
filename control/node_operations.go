@@ -280,18 +280,14 @@ func (s *nodeOperationsServer) LandingAcceptance(ctx context.Context, in *pb.Nod
 	if err = nodeDocument(in, &request, 4096); err != nil {
 		return nil, err
 	}
-	if request.PeerID != "" {
-		proof, err := s.store.publicPeerAcceptance(cert, request)
-		if err != nil {
-			return nil, nodeRefused(err)
-		}
-		return nodeReply(proof)
+	if request.PeerID == "" {
+		return nil, status.Error(codes.InvalidArgument, "peer identity required")
 	}
-	v, err := s.store.ownLandingAcceptance(cert, request)
+	proof, err := s.store.publicPeerAcceptance(cert, request)
 	if err != nil {
 		return nil, nodeRefused(err)
 	}
-	return nodeReply(v)
+	return nodeReply(proof)
 }
 func (s *nodeOperationsServer) RecordTransportTail(ctx context.Context, in *pb.NodeDocument) (*pb.NodeDocument, error) {
 	cert, _, err := s.peer(ctx)

@@ -238,7 +238,7 @@ jobs:
             test "$failed" -eq 0
           }
           run_case entry-auth sudo env GLIVELA_ENTRY_AUTH_TEST=1 GLIVELA_DISTRIBUTION="$RUNNER_TEMP/native-runtime" GLIVELA_XRAY_BINARY="$RUNNER_TEMP/native-runtime/xray" unshare --net --mount --propagation private "$RUNNER_TEMP/glivela-entry-auth.test" -test.run '^TestRenderedEntryAccountAuthentication$' -test.v -test.timeout 100s
-          run_case entry-firewall sudo env GLIVELA_KERNEL_FIREWALL_TEST=1 unshare --net "$RUNNER_TEMP/glivela-entry-auth.test" -test.run '^TestEntry(StartupPeerIsolation|DriverDirectReadinessWithUnavailableLanding)$' -test.v -test.timeout 45s
+          run_case entry-firewall sudo env GLIVELA_KERNEL_FIREWALL_TEST=1 unshare --net "$RUNNER_TEMP/glivela-entry-auth.test" -test.run '^TestEntry(StartupPeerIsolation|DirectReadinessWithUnavailableLanding)$' -test.v -test.timeout 45s
           run_case ss2022-probe sudo env GLIVELA_TEST_XRAY="$RUNNER_TEMP/native-runtime/xray" GLIVELA_TEST_TRANSPORT_FENCE=1 unshare --net sh -c 'ip link set lo up; exec "$1" -test.run "^TestSS2022ProbeWithOfficialCore$" -test.v -test.timeout 45s' sh "$RUNNER_TEMP/glivela-entry-auth.test"
           wait_cases
   selection-runtime:
@@ -335,7 +335,7 @@ jobs:
           run_case firewall-lifecycle sudo env GLIVELA_KERNEL_FIREWALL_TEST=1 unshare --net "$RUNNER_TEMP/glivela-landing.test" -test.run '^TestKernelFirewallLifecycle$' -test.v -test.timeout 30s
           run_case entry-gate-lifecycle sudo env GLIVELA_KERNEL_FIREWALL_TEST=1 unshare --net "$RUNNER_TEMP/glivela-landing.test" -test.run '^TestKernelEntryGateLifecycle$' -test.v -test.timeout 45s
           run_case entry-firewall-round sudo env GLIVELA_KERNEL_FIREWALL_TEST=1 unshare --net "$RUNNER_TEMP/glivela-landing.test" -test.run '^TestEntryFirewallRoundSafety$' -test.v -test.timeout 30s
-          run_case entry-driver-blocked sudo env GLIVELA_ENTRY_RUNTIME_KERNEL_TEST=1 unshare --net "$RUNNER_TEMP/glivela-entry-control.test" -test.run '^TestKernelEntryDriverBlockedPeerAndNodeResume$' -test.v -test.timeout 45s
+          run_case entry-driver-blocked sudo env GLIVELA_ENTRY_RUNTIME_KERNEL_TEST=1 unshare --net "$RUNNER_TEMP/glivela-entry-control.test" -test.run '^TestKernelEntryBlockedPeerAndNodeResume$' -test.v -test.timeout 45s
           wait_cases
       - name: Run complete tests with race detection
         run: go test -race ./... -count=1

@@ -145,6 +145,3 @@ func (c *Client) VerifyPublicPeer(ctx context.Context, desired Desired, peer Ent
 func (d *NativeEntryDriver) SetPublicPeerVerifier(verify PublicPeerVerifier) {
 	d.monitors.verifyPublicPeer = verify
 }
-func (d *EntryDriver) SetPublicPeerVerifier(verify PublicPeerVerifier) {
-	d.monitors.verifyPublicPeer = verify
-}

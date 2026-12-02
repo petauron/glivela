@@ -30,7 +30,7 @@ func transportCommand(parent context.Context, args []string, output io.Writer, a
 	if err != nil {
 		return err
 	}
-	if cfg.Mode != "node" || cfg.Installation == "" || cfg.Xray.Role != "entry" || cfg.Entry != nil || cfg.EntryProvision || cfg.LegacyEntryCheckpoint != "" {
+	if cfg.Mode != "node" || cfg.Installation == "" || cfg.Xray.Role != "entry" {
 		return errors.New("installed native entry required")
 	}
 	if *offline && action == "prepare" {

@@ -241,16 +241,14 @@ func (policy ServerFirewall) identity() (string, string) {
 
 func (policy ServerFirewall) objects() []map[string]nftObject {
 	table, marker := policy.identity()
-	return policy.renderObjectsWithPolicy(table, marker, false, false, len(policy.UDPEgressIPs) != 0)
+	return policy.renderObjectsWithPolicy(table, marker, false, len(policy.UDPEgressIPs) != 0)
 }
 
-// legacy is used only by the one-time Dante removal verifier. It never
-// installs or selects an old runtime policy.
-func (policy ServerFirewall) renderObjects(table, marker string, legacy, management bool) []map[string]nftObject {
-	return policy.renderObjectsWithPolicy(table, marker, legacy, management, false)
+func (policy ServerFirewall) renderObjects(table, marker string, management bool) []map[string]nftObject {
+	return policy.renderObjectsWithPolicy(table, marker, management, false)
 }
 
-func (policy ServerFirewall) renderObjectsWithPolicy(table, marker string, legacy, management, blockUDP443 bool) []map[string]nftObject {
+func (policy ServerFirewall) renderObjectsWithPolicy(table, marker string, management, blockUDP443 bool) []map[string]nftObject {
 	objects := []map[string]nftObject{
 		{"table": {"family": "inet", "name": table, "comment": marker}},
 		{"chain": {"family": "inet", "table": table, "name": "input", "type": "filter", "hook": "input", "prio": -10, "policy": "accept"}},
@@ -272,13 +270,7 @@ func (policy ServerFirewall) renderObjectsWithPolicy(table, marker string, legac
 		if policy.IPv6Only {
 			continue
 		}
-		var port any = policy.listenerPort()
-		if protocol == "udp" {
-			if legacy {
-				port = nftObject{"range": []int{1081, 1208}}
-			}
-		}
-		rule("input", match(payload("ip", "daddr"), policy.Address), match(payload(protocol, "dport"), port), nftObject{"jump": nftObject{"target": "sources"}})
+		rule("input", match(payload("ip", "daddr"), policy.Address), match(payload(protocol, "dport"), policy.listenerPort()), nftObject{"jump": nftObject{"target": "sources"}})
 	}
 	// A shared primary socket is already governed by all exact server sources.
 	// Do not append a client-only terminal drop that would revoke a migrated
@@ -367,9 +359,7 @@ func (policy ServerFirewall) renderObjectsWithPolicy(table, marker string, legac
 			// association. Replies retain the dedicated UID, exact interface,
 			// landing/source addresses and conntrack reply-direction checks;
 			// they cannot be constrained to the TCP control listener's port.
-			if protocol == "udp" && legacy {
-				expr = append(expr, match(payload("udp", "sport"), nftObject{"range": []int{1081, 1208}}))
-			} else if protocol == "tcp" {
+			if protocol == "tcp" {
 				expr = append(expr, match(payload("tcp", "sport"), policy.listenerPort()))
 			} else if policy.Public {
 				expr = append(expr, match(payload("udp", "sport"), policy.listenerPort()))
@@ -469,10 +459,6 @@ func (policy ServerFirewall) renderObjectsWithPolicy(table, marker string, legac
 				// EgressIP is mandatory. Its IP payload match enforces IPv4;
 				// nft strips a redundant nfproto condition on kernel read-back.
 				expr := []any{match(meta("l4proto"), protocol), match(payload("ip", "saddr"), ip)}
-				if legacy && policy.EgressIP == "" {
-					// Exact historical read/remove shape; never installed by Xray.
-					expr = []any{match(meta("nfproto"), "ipv4"), match(meta("l4proto"), protocol)}
-				}
 				rule("destinations", append(expr, nftObject{"return": nil})...)
 			}
 		}
@@ -702,10 +688,10 @@ func (policy ServerFirewall) removeLegacy(ctx context.Context, run func(context.
 	sum := policy.digest()
 	if len(policy.UDPEgressIPs) != 0 {
 		table, marker := "glivela_landing_server_v2_"+sum[:16], "glivela-landing-server-v2:"+sum
-		if err := removeOwnedFirewall(ctx, run, table, policy.renderObjects(table, marker, false, false)); err != nil {
+		if err := removeOwnedFirewall(ctx, run, table, policy.renderObjects(table, marker, false)); err != nil {
 			return err
 		}
 	}
 	table, marker := "glivela_landing_server_"+sum[:16], "glivela-landing-server-v1:"+sum
-	return removeOwnedFirewall(ctx, run, table, policy.renderObjects(table, marker, false, true))
+	return removeOwnedFirewall(ctx, run, table, policy.renderObjects(table, marker, true))
 }

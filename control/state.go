@@ -236,16 +236,12 @@ func normalizeStoredRouteChecks(node Node) (Node, error) {
 // Stable node identity survives configuration changes. Certificate rotation
 // requires the same node ID and atomically revokes the previous certificate.
 func (s *Store) Put(node Node) error {
-	return s.put(node, "")
-}
-
-func (s *Store) put(node Node, previousVerifierCertificate string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.putLocked(node, previousVerifierCertificate)
+	return s.putLocked(node)
 }
 
-func (s *Store) putLocked(node Node, previousVerifierCertificate string) error {
+func (s *Store) putLocked(node Node) error {
 	if err := validateSupportedEntry(node.Desired); err != nil {
 		return err
 	}
@@ -273,11 +269,6 @@ func (s *Store) putLocked(node Node, previousVerifierCertificate string) error {
 		return errors.New("control: invalid enrollment")
 	}
 	next := s.copy()
-	if previousVerifierCertificate != "" {
-		if err := s.retireLegacyVerifierReferences(next, node, previousVerifierCertificate); err != nil {
-			return err
-		}
-	}
 	if existing, ok := next[node.CertificateID]; ok && existing.ID != node.ID {
 		return errors.New("control: certificate already assigned")
 	}
@@ -341,13 +332,6 @@ func (s *Store) putLocked(node Node, previousVerifierCertificate string) error {
 			return err
 		}
 		next = projected
-	}
-	if previousVerifierCertificate != "" {
-		for certificate, before := range s.nodes {
-			if after, ok := next[certificate]; !ok || !reflect.DeepEqual(before.Desired, after.Desired) {
-				return errors.New("control: verifier handover would change another runtime")
-			}
-		}
 	}
 	return s.commit(next)
 }
