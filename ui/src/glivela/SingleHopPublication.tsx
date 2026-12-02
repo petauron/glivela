@@ -42,7 +42,7 @@ export function SingleHopPublishStatus({ inventory, account, entryId, publicatio
     reason = "账户已停用";
   } else if (expiry > 0 && expiry <= now) {
     reason = "账户已到期";
-  } else if (limit > 0n && used(account) >= limit) {
+  } else if (limit > 0n && BigInt(used(account)) >= limit) {
     reason = "账户用量已达上限";
   } else if (isSuspensionActive(inventory.availability?.nodes[entryId], now)) {
     reason = "入口临时停用";
