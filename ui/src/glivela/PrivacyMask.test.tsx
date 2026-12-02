@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { IPQualityAssessment } from "../ip-quality-types";
+import { act } from "react";
+import { describe, expect, it, vi } from "vitest";
 import type { Inventory } from "./control-types";
 import { hostNames } from "./control-format";
 import { GlivelaControl } from "./Control";
@@ -23,137 +21,35 @@ import {
   readPrivacyMaskPreference,
   writePrivacyMaskPreference,
 } from "./privacy-mask";
+import {
+  createTestMount,
+  findButtonByText,
+  findNavButton,
+  flushMicrotasks as flush,
+  jsonRes,
+  makeAccount,
+  makeAssessment as makeBaseAssessment,
+  makeCert,
+  makeInventory,
+  makePoolMember,
+  makeRoute,
+  makeRuntime,
+  setSelectValue,
+  waitForAbort,
+} from "./test-helpers";
 
-vi.mock("@/components/SelectControl", () => ({
-  SelectControl: ({
-    id,
-    value,
-    onValueChange,
-    options,
-    disabled,
-    placeholder,
-    "aria-label": ariaLabel,
-  }: {
-    id?: string;
-    value: string;
-    onValueChange: (value: string) => void;
-    options: readonly { value: string; label: ReactNode; disabled?: boolean }[];
-    disabled?: boolean;
-    placeholder?: ReactNode;
-    "aria-label"?: string;
-  }) => (
-    <select
-      id={id}
-      aria-label={ariaLabel}
-      disabled={disabled}
-      value={value}
-      onChange={(e) => onValueChange(e.target.value)}
-    >
-      {placeholder ? <option value="">{placeholder}</option> : null}
-      {options.map((opt) => (
-        <option key={opt.value} value={opt.value} disabled={opt.disabled}>
-          {opt.label}
-        </option>
-      ))}
-    </select>
-  ),
-}));
-
-(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let activeRoot: Root | null = null;
-afterEach(() => {
-  if (activeRoot) {
-    act(() => activeRoot?.unmount());
-    activeRoot = null;
-  }
-  window.localStorage.clear();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  document.body.replaceChildren();
+vi.mock("@/components/SelectControl", async () => {
+  const { MockSelectControl } = await import("./test-helpers");
+  return { SelectControl: MockSelectControl };
 });
 
-function mount(node: ReactNode): HTMLDivElement {
-  const container = document.createElement("div");
-  document.body.append(container);
-  activeRoot = createRoot(container);
-  act(() => {
-    activeRoot?.render(node);
-  });
-  return container;
-}
-
-function makeCert(char: string): string {
-  return char.repeat(64);
-}
-
-function jsonRes(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-function waitForAbort(signal?: AbortSignal | null): Promise<never> {
-  return new Promise<never>((_resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException("Aborted", "AbortError"));
-      return;
-    }
-    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
-  });
-}
-
-async function flush(rounds = 6) {
-  for (let i = 0; i < rounds; i += 1) {
-    await act(async () => {
-      await Promise.resolve();
-    });
-  }
-}
-
-function findNavButton(root: ParentNode, exactLabel: string): HTMLButtonElement {
-  const button = [...root.querySelectorAll<HTMLButtonElement>("nav button")].find(
-    (btn) => btn.textContent?.trim() === exactLabel,
-  );
-  if (!button) throw new Error(`Nav button not found: ${exactLabel}`);
-  return button;
-}
-
-function findButtonByText(root: ParentNode, text: string): HTMLButtonElement {
-  const button = [...root.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
-    btn.textContent?.includes(text),
-  );
-  if (!button) throw new Error(`Button not found: ${text}`);
-  return button;
-}
-
-function setSelectValue(select: HTMLSelectElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
-  setter?.call(select, value);
-  select.dispatchEvent(new Event("change", { bubbles: true }));
-}
-
-function makeAssessment(): IPQualityAssessment {
-  return {
-    version: "1",
-    status: "complete",
-    score: 92,
-    min: 92,
-    max: 92,
-    grade: "excellent",
+const mount = createTestMount({ clearLocalStorage: true });
+const makeAssessment = () =>
+  makeBaseAssessment({
     ipType: "residential",
     typeCandidates: ["residential"],
-    typeEvidence: [],
-    contributions: [],
-    missing: [],
-    advice: "direct",
-    reasons: [],
-    requiredFailed: [],
-    requiredUnknown: [],
     preferences: { requiredServices: [], targetRegion: "JP" },
-  };
-}
+  });
 
 function buildSyntheticFixture(): {
   inventory: Inventory;
@@ -171,25 +67,10 @@ function buildSyntheticFixture(): {
     { id: "agent-b2", name: "Delta Backup Relay", siteId: "site-sg" },
     { id: "agent-c", name: "Gamma Exit", siteId: "site-jp" },
   ];
-  const inventory: Inventory = {
-    state: "owned",
-    accounts: [
-      {
-        account: {
-          id: "acct-alpha",
-          displayName: "Primary Family Account",
-          desiredRevision: "10",
-          plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
-        },
-        entryIds: ["entry-a"],
-        usage: [],
-        schedule: { nextResetAt: "" },
-        traffic: {},
-      },
-    ],
-    endpoints: [
-      { id: "ep-a", entryId: "entry-a", nodeId: "entry-a", name: "Alpha Entry", retired: false },
-    ],
+  const reportedAt = "2026-11-30T10:00:00Z";
+  const inventory = makeInventory({
+    accounts: [makeAccount("acct-alpha", "Primary Family Account", { desiredRevision: "10", entryIds: ["entry-a"] })],
+    endpoints: [{ id: "ep-a", entryId: "entry-a", nodeId: "entry-a", name: "Alpha Entry", retired: false }],
     nodes: [
       { id: "entry-a", name: "Alpha Entry", centerAgentId: "agent-a" },
       { id: "relay-b", name: "Beta Relay", centerAgentId: "agent-b" },
@@ -197,56 +78,10 @@ function buildSyntheticFixture(): {
       { id: "landing-c", name: "Gamma Exit", centerAgentId: "agent-c" },
     ],
     runtimes: [
-      {
-        id: "entry-a",
-        role: "entry",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.10",
-        reportedAt: "2026-11-30T10:00:00Z",
-        peers: ["landing-c"],
-      },
-      {
-        id: "relay-b",
-        certificateId: makeCert("1"),
-        role: "landing",
-        revision: "4",
-        appliedRevision: "4",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.21",
-        egressIp: "198.51.100.21",
-        reportedAt: "2026-11-30T10:00:00Z",
-        peers: [],
-      },
-      {
-        id: "relay-b2",
-        certificateId: makeCert("2"),
-        role: "landing",
-        revision: "4",
-        appliedRevision: "4",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.22",
-        egressIp: "198.51.100.22",
-        reportedAt: "2026-11-30T10:00:00Z",
-        peers: [],
-      },
-      {
-        id: "landing-c",
-        certificateId: makeCert("3"),
-        role: "landing",
-        revision: "6",
-        appliedRevision: "6",
-        runtimeReady: true,
-        publicIpv4: "203.0.113.20",
-        publicIpv6: "2001:db8::20",
-        egressIp: "203.0.113.20",
-        reportedAt: "2026-11-30T10:00:00Z",
-        peers: [],
-      },
+      makeRuntime("entry-a", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.10", reportedAt, peers: ["landing-c"] }),
+      makeRuntime("relay-b", "landing", { certificateId: makeCert("1"), revision: "4", appliedRevision: "4", relayPoolCapable: true, publicIpv4: "198.51.100.21", egressIp: "198.51.100.21", reportedAt }),
+      makeRuntime("relay-b2", "landing", { certificateId: makeCert("2"), revision: "4", appliedRevision: "4", relayPoolCapable: true, publicIpv4: "198.51.100.22", egressIp: "198.51.100.22", reportedAt }),
+      makeRuntime("landing-c", "landing", { certificateId: makeCert("3"), revision: "6", appliedRevision: "6", publicIpv4: "203.0.113.20", publicIpv6: "2001:db8::20", egressIp: "203.0.113.20", reportedAt }),
     ],
     relayPools: [
       {
@@ -255,25 +90,8 @@ function buildSyntheticFixture(): {
         revision: "3",
         strategy: { expected: 2, maxRttMs: 500, tolerance: 0.05 },
         members: [
-          {
-            nodeId: "relay-b",
-            certificateId: makeCert("1"),
-            ingressIpv4: "198.51.100.21",
-            egressIpv4: "198.51.100.21",
-            drained: false,
-            nodeSuspended: false,
-            runtimeReady: true,
-          },
-          {
-            nodeId: "relay-b2",
-            certificateId: makeCert("2"),
-            ingressIpv4: "198.51.100.22",
-            egressIpv4: "198.51.100.22",
-            drained: true,
-            drainReason: "Maintenance Window Secret",
-            nodeSuspended: false,
-            runtimeReady: true,
-          },
+          makePoolMember("relay-b", "1", { ingressIpv4: "198.51.100.21", egressIpv4: "198.51.100.21" }),
+          makePoolMember("relay-b2", "2", { ingressIpv4: "198.51.100.22", egressIpv4: "198.51.100.22", drained: true, drainReason: "Maintenance Window Secret" }),
         ],
         routeIds: ["rt-pool-1"],
       },
@@ -291,33 +109,21 @@ function buildSyntheticFixture(): {
       "entry-a": {
         revision: "2",
         sourceIpv4: "198.51.100.10",
-        observatory: {
-          destination: "https://probe.example.test/generate_204",
-          intervalSec: 30,
-          sampling: 3,
-          timeoutSec: 5,
-        },
+        observatory: { destination: "https://probe.example.test/generate_204", intervalSec: 30, sampling: 3, timeoutSec: 5 },
       },
     },
     routes: [
-      {
-        id: "rt-pool-1",
+      makeRoute("rt-pool-1", "entry-a", "landing-c", {
         accountId: "acct-alpha",
-        entryId: "entry-a",
-        egressId: "landing-c",
         relayPoolId: "pool-alpha",
         activeRelays: 1,
         activeRelayIds: ["relay-b"],
         name: "VIP Custom Route",
         landingAddress: "203.0.113.20",
         egressIp: "203.0.113.20",
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
+      }),
     ],
-  };
+  });
   return { inventory, agents, sites };
 }
 

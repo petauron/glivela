@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
-import { act, useState, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, useState } from "react";
+import { describe, expect, it, vi } from "vitest";
 import type { AccountChangeResult, Inventory, Route } from "./control-types";
 import { GlivelaControl } from "./Control";
 import { CorridorQuickAdd } from "./CorridorQuickAdd";
@@ -22,116 +21,35 @@ import {
   type CorridorQuickAddDraft,
 } from "./corridor-quick-add-model";
 import type { RecentRouteDelivery } from "./route-delivery";
+import {
+  createTestMount,
+  findButtonByText,
+  flushMicrotasks,
+  jsonRes,
+  makeAccount,
+  makeCert,
+  makeInventory,
+  makePoolMember,
+  makeRoute,
+  makeRuntime,
+  namesOf,
+  waitForAbort,
+} from "./test-helpers";
 
-vi.mock("@/components/SelectControl", () => ({
-  SelectControl: ({
-    id,
-    value,
-    onValueChange,
-    options,
-    disabled,
-    placeholder,
-    "aria-label": ariaLabel,
-  }: {
-    id?: string;
-    value: string;
-    onValueChange: (value: string) => void;
-    options: readonly { value: string; label: ReactNode; disabled?: boolean }[];
-    disabled?: boolean;
-    placeholder?: ReactNode;
-    "aria-label"?: string;
-  }) => (
-    <select
-      id={id}
-      aria-label={ariaLabel}
-      disabled={disabled}
-      value={value}
-      onChange={(e) => onValueChange(e.target.value)}
-    >
-      {placeholder ? <option value="">{placeholder}</option> : null}
-      {options.map((opt) => (
-        <option key={opt.value} value={opt.value} disabled={opt.disabled}>
-          {opt.label}
-        </option>
-      ))}
-    </select>
-  ),
-}));
-
-(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let activeRoot: Root | null = null;
-afterEach(() => {
-  if (activeRoot) {
-    act(() => activeRoot?.unmount());
-    activeRoot = null;
-  }
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  document.body.replaceChildren();
+vi.mock("@/components/SelectControl", async () => {
+  const { MockSelectControl } = await import("./test-helpers");
+  return { SelectControl: MockSelectControl };
 });
 
-function mount(node: ReactNode): HTMLDivElement {
-  const container = document.createElement("div");
-  document.body.append(container);
-  activeRoot = createRoot(container);
-  act(() => {
-    activeRoot?.render(node);
-  });
-  return container;
-}
-
-function makeCert(char: string): string {
-  return char.repeat(64);
-}
-
-function jsonRes(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-function waitForAbort(signal?: AbortSignal | null): Promise<never> {
-  return new Promise<never>((_resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException("Aborted", "AbortError"));
-      return;
-    }
-    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
-  });
-}
-
-async function flushMicrotasks(rounds = 6) {
-  for (let i = 0; i < rounds; i += 1) {
-    await act(async () => {
-      await Promise.resolve();
-    });
-  }
-}
-
-function findButtonByText(root: ParentNode, text: string): HTMLButtonElement {
-  const btn = [...root.querySelectorAll("button")].find((b) => b.textContent?.includes(text));
-  if (!btn) throw new Error(`Button not found: ${text}`);
-  return btn;
-}
+const mount = createTestMount();
 
 function buildSyntheticInventory(overrides?: Partial<Inventory>): Inventory {
-  const base: Inventory = {
-    state: "owned",
+  return makeInventory({
     accounts: [
-      {
-        account: {
-          id: "acct-1",
-          displayName: "Synthetic Primary",
-          desiredRevision: "10",
-          plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
-        },
+      makeAccount("acct-1", "Synthetic Primary", {
+        desiredRevision: "10",
         entryIds: ["entry-existing", "entry-partial", "entry-new-a", "entry-new-b", "entry-legacy"],
-        usage: [],
-        schedule: { nextResetAt: "" },
-        traffic: {},
-      },
+      }),
     ],
     endpoints: [
       { id: "ep-1", entryId: "entry-existing", nodeId: "entry-existing", name: "Entry Existing", retired: false },
@@ -156,152 +74,18 @@ function buildSyntheticInventory(overrides?: Partial<Inventory>): Inventory {
       { id: "exit-direct", name: "Exit Direct" },
     ],
     runtimes: [
-      {
-        id: "entry-existing",
-        role: "entry",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.1",
-        publicIpv6: "2001:db8::1",
-        reportedAt: "",
-        peers: ["exit-direct"],
-      },
-      {
-        id: "entry-partial",
-        role: "entry",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.2",
-        publicIpv6: "2001:db8::2",
-        reportedAt: "",
-        peers: ["exit-direct"],
-      },
-      {
-        id: "entry-new-a",
-        role: "entry",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.3",
-        publicIpv6: "2001:db8::3",
-        reportedAt: "",
-        peers: ["exit-direct"],
-      },
-      {
-        id: "entry-new-b",
-        role: "entry",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.4",
-        publicIpv6: "2001:db8::4",
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "entry-legacy",
-        role: "entry",
-        revision: "3",
-        appliedRevision: "3",
-        runtimeReady: true,
-        relayPoolCapable: false,
-        publicIpv4: "198.51.100.5",
-        reportedAt: "",
-        peers: ["exit-direct"],
-      },
-      {
-        id: "entry-unauth",
-        role: "entry",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.6",
-        reportedAt: "",
-        peers: ["exit-direct"],
-      },
-      {
-        id: "relay-core",
-        certificateId: makeCert("a"),
-        role: "landing",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        publicIpv4: "198.51.100.21",
-        publicIpv6: "2001:db8::21",
-        egressIp: "198.51.100.21",
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "relay-fixed",
-        certificateId: makeCert("b"),
-        role: "landing",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        publicIpv4: "198.51.100.22",
-        egressIp: "198.51.100.22",
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "exit-1",
-        certificateId: makeCert("c"),
-        role: "landing",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        publicIpv4: "198.51.100.31",
-        publicIpv6: "2001:db8::31",
-        egressIp: "198.51.100.31",
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "exit-2",
-        certificateId: makeCert("d"),
-        role: "landing",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        publicIpv4: "198.51.100.32",
-        publicIpv6: "2001:db8::32",
-        egressIp: "198.51.100.32",
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "exit-3",
-        certificateId: makeCert("e"),
-        role: "landing",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        publicIpv4: "198.51.100.33",
-        publicIpv6: "2001:db8::33",
-        egressIp: "198.51.100.33",
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "exit-direct",
-        certificateId: makeCert("f"),
-        role: "landing",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        publicIpv4: "198.51.100.34",
-        egressIp: "198.51.100.34",
-        reportedAt: "",
-        peers: [],
-      },
+      makeRuntime("entry-existing", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.1", publicIpv6: "2001:db8::1", peers: ["exit-direct"] }),
+      makeRuntime("entry-partial", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.2", publicIpv6: "2001:db8::2", peers: ["exit-direct"] }),
+      makeRuntime("entry-new-a", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.3", publicIpv6: "2001:db8::3", peers: ["exit-direct"] }),
+      makeRuntime("entry-new-b", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.4", publicIpv6: "2001:db8::4" }),
+      makeRuntime("entry-legacy", "entry", { revision: "3", appliedRevision: "3", relayPoolCapable: false, publicIpv4: "198.51.100.5", peers: ["exit-direct"] }),
+      makeRuntime("entry-unauth", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.6", peers: ["exit-direct"] }),
+      makeRuntime("relay-core", "landing", { certificateId: makeCert("a"), revision: "5", appliedRevision: "5", publicIpv4: "198.51.100.21", publicIpv6: "2001:db8::21", egressIp: "198.51.100.21" }),
+      makeRuntime("relay-fixed", "landing", { certificateId: makeCert("b"), revision: "5", appliedRevision: "5", publicIpv4: "198.51.100.22", egressIp: "198.51.100.22" }),
+      makeRuntime("exit-1", "landing", { certificateId: makeCert("c"), revision: "5", appliedRevision: "5", publicIpv4: "198.51.100.31", publicIpv6: "2001:db8::31", egressIp: "198.51.100.31" }),
+      makeRuntime("exit-2", "landing", { certificateId: makeCert("d"), revision: "5", appliedRevision: "5", publicIpv4: "198.51.100.32", publicIpv6: "2001:db8::32", egressIp: "198.51.100.32" }),
+      makeRuntime("exit-3", "landing", { certificateId: makeCert("e"), revision: "5", appliedRevision: "5", publicIpv4: "198.51.100.33", publicIpv6: "2001:db8::33", egressIp: "198.51.100.33" }),
+      makeRuntime("exit-direct", "landing", { certificateId: makeCert("f"), revision: "5", appliedRevision: "5", publicIpv4: "198.51.100.34", egressIp: "198.51.100.34" }),
     ],
     relayPools: [
       {
@@ -310,89 +94,22 @@ function buildSyntheticInventory(overrides?: Partial<Inventory>): Inventory {
         revision: "2",
         strategy: { expected: 1, maxRttMs: 500, tolerance: 0.05 },
         members: [
-          {
-            nodeId: "relay-core",
-            certificateId: makeCert("a"),
-            ingressIpv4: "198.51.100.21",
-            ingressIpv6: "2001:db8::21",
-            egressIpv4: "198.51.100.21",
-            egressIpv6: "2001:db8::21",
-            drained: false,
-            nodeSuspended: false,
-            runtimeReady: true,
-          },
+          makePoolMember("relay-core", "a", { ingressIpv4: "198.51.100.21", ingressIpv6: "2001:db8::21", egressIpv4: "198.51.100.21", egressIpv6: "2001:db8::21" }),
         ],
         routeIds: ["rt-pool-e1", "rt-pool-e2", "rt-pool-e3", "rt-pool-p1"],
       },
     ],
     routes: [
       // Pool corridor has 3 exits: entry-existing covers all 3, entry-partial covers exit-1 only
-      {
-        id: "rt-pool-e1",
-        accountId: "acct-1",
-        entryId: "entry-existing",
-        relayPoolId: "pool-syn-relay",
-        egressId: "exit-1",
-        activeRelayIds: ["relay-core"],
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
-      {
-        id: "rt-pool-e2",
-        accountId: "acct-1",
-        entryId: "entry-existing",
-        relayPoolId: "pool-syn-relay",
-        egressId: "exit-2",
-        activeRelayIds: ["relay-core"],
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
-      {
-        id: "rt-pool-e3",
-        accountId: "acct-1",
-        entryId: "entry-existing",
-        relayPoolId: "pool-syn-relay",
-        egressId: "exit-3",
-        activeRelayIds: ["relay-core"],
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
-      {
-        id: "rt-pool-p1",
-        accountId: "acct-1",
-        entryId: "entry-partial",
-        relayPoolId: "pool-syn-relay",
-        egressId: "exit-1",
-        activeRelayIds: ["relay-core"],
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
+      makeRoute("rt-pool-e1", "entry-existing", "exit-1", { relayPoolId: "pool-syn-relay", activeRelayIds: ["relay-core"] }),
+      makeRoute("rt-pool-e2", "entry-existing", "exit-2", { relayPoolId: "pool-syn-relay", activeRelayIds: ["relay-core"] }),
+      makeRoute("rt-pool-e3", "entry-existing", "exit-3", { relayPoolId: "pool-syn-relay", activeRelayIds: ["relay-core"] }),
+      makeRoute("rt-pool-p1", "entry-partial", "exit-1", { relayPoolId: "pool-syn-relay", activeRelayIds: ["relay-core"] }),
       // Direct corridor has 1 exit: exit-direct
-      {
-        id: "rt-direct-1",
-        accountId: "acct-1",
-        entryId: "entry-existing",
-        egressId: "exit-direct",
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
+      makeRoute("rt-direct-1", "entry-existing", "exit-direct"),
     ],
-  };
-  return { ...base, ...overrides };
-}
-
-function namesOf(inv: Inventory): Map<string, string> {
-  return new Map(inv.nodes.map((n) => [n.id, n.name]));
+    ...overrides,
+  });
 }
 
 describe("corridor-quick-add-model", () => {

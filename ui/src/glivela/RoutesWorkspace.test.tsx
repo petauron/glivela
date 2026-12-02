@@ -1,150 +1,38 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { describe, expect, it, vi } from "vitest";
 import type { Inventory, Route } from "./control-types";
 import { relatedRoutesForHost } from "./node-routes";
 import { GlivelaControl } from "./Control";
+import {
+  createTestMount,
+  findButtonByText,
+  findNavButton,
+  flushMicrotasks as flush,
+  jsonRes,
+  makeAccount,
+  makeCert,
+  makeInventory,
+  makePoolMember,
+  makeRoute,
+  makeRuntime,
+  setInputValue,
+  setSelectValue,
+  waitForAbort,
+} from "./test-helpers";
 
-vi.mock("@/components/SelectControl", () => ({
-  SelectControl: ({
-    id,
-    value,
-    onValueChange,
-    options,
-    disabled,
-    placeholder,
-    "aria-label": ariaLabel,
-  }: {
-    id?: string;
-    value: string;
-    onValueChange: (value: string) => void;
-    options: readonly { value: string; label: ReactNode; disabled?: boolean }[];
-    disabled?: boolean;
-    placeholder?: ReactNode;
-    "aria-label"?: string;
-  }) => (
-    <select
-      id={id}
-      aria-label={ariaLabel}
-      disabled={disabled}
-      value={value}
-      onChange={(e) => onValueChange(e.target.value)}
-    >
-      {placeholder ? <option value="">{placeholder}</option> : null}
-      {options.map((opt) => (
-        <option key={opt.value} value={opt.value} disabled={opt.disabled}>
-          {opt.label}
-        </option>
-      ))}
-    </select>
-  ),
-}));
-
-(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let activeRoot: Root | null = null;
-afterEach(() => {
-  if (activeRoot) {
-    act(() => activeRoot?.unmount());
-    activeRoot = null;
-  }
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  document.body.replaceChildren();
+vi.mock("@/components/SelectControl", async () => {
+  const { MockSelectControl } = await import("./test-helpers");
+  return { SelectControl: MockSelectControl };
 });
 
-function mount(node: ReactNode): HTMLDivElement {
-  const container = document.createElement("div");
-  document.body.append(container);
-  activeRoot = createRoot(container);
-  act(() => {
-    activeRoot?.render(node);
-  });
-  return container;
-}
-
-function makeCert(char: string): string {
-  return char.repeat(64);
-}
-
-function jsonRes(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-function waitForAbort(signal?: AbortSignal | null): Promise<never> {
-  return new Promise<never>((_resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException("Aborted", "AbortError"));
-      return;
-    }
-    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
-  });
-}
-
-function findButtonByText(root: ParentNode, text: string): HTMLButtonElement {
-  const button = [...root.querySelectorAll("button")].find((btn) => btn.textContent?.includes(text));
-  if (!button) throw new Error(`Button not found: ${text}`);
-  return button;
-}
-
-function findNavButton(root: ParentNode, exactLabel: string): HTMLButtonElement {
-  const button = [...root.querySelectorAll<HTMLButtonElement>("nav button")].find((btn) => btn.textContent?.trim() === exactLabel);
-  if (!button) throw new Error(`Nav button not found: ${exactLabel}`);
-  return button;
-}
-
-function setInputValue(input: HTMLInputElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-  setter?.call(input, value);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
-function setSelectValue(select: HTMLSelectElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
-  setter?.call(select, value);
-  select.dispatchEvent(new Event("change", { bubbles: true }));
-}
-
-async function flush(rounds = 4) {
-  for (let i = 0; i < rounds; i += 1) {
-    await act(async () => {
-      await Promise.resolve();
-    });
-  }
-}
+const mount = createTestMount();
 
 function unifiedInventory(overrides?: Partial<Inventory>): Inventory {
-  const base: Inventory = {
-    state: "owned",
+  return makeInventory({
     accounts: [
-      {
-        account: {
-          id: "acct-1",
-          displayName: "主账户",
-          desiredRevision: "10",
-          plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
-        },
-        entryIds: ["entry-a", "entry-b"],
-        usage: [],
-        schedule: { nextResetAt: "" },
-        traffic: {},
-      },
-      {
-        account: {
-          id: "acct-2",
-          displayName: "主账户",
-          desiredRevision: "4",
-          plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
-        },
-        entryIds: ["entry-a"],
-        usage: [],
-        schedule: { nextResetAt: "" },
-        traffic: {},
-      },
+      makeAccount("acct-1", "主账户", { desiredRevision: "10", entryIds: ["entry-a", "entry-b"] }),
+      makeAccount("acct-2", "主账户", { desiredRevision: "4", entryIds: ["entry-a"] }),
     ],
     endpoints: [
       { id: "ep-a", entryId: "entry-a", nodeId: "entry-a", name: "上海入口", retired: false },
@@ -158,68 +46,11 @@ function unifiedInventory(overrides?: Partial<Inventory>): Inventory {
       { id: "relay-hk", name: "香港中转" },
     ],
     runtimes: [
-      {
-        id: "entry-a",
-        role: "entry",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.1",
-        reportedAt: "",
-        peers: ["landing-jp", "landing-sg"],
-      },
-      {
-        id: "entry-b",
-        role: "entry",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.2",
-        reportedAt: "",
-        peers: ["landing-jp", "landing-sg"],
-      },
-      {
-        id: "landing-jp",
-        certificateId: makeCert("1"),
-        role: "landing",
-        revision: "6",
-        appliedRevision: "6",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "203.0.113.10",
-        egressIp: "203.0.113.10",
-        occupiedPort24000: ["203.0.113.10"],
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "landing-sg",
-        certificateId: makeCert("2"),
-        role: "landing",
-        revision: "6",
-        appliedRevision: "6",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "203.0.113.11",
-        egressIp: "203.0.113.11",
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "relay-hk",
-        certificateId: makeCert("3"),
-        role: "landing",
-        revision: "6",
-        appliedRevision: "6",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.41",
-        egressIp: "198.51.100.41",
-        reportedAt: "",
-        peers: [],
-      },
+      makeRuntime("entry-a", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.1", peers: ["landing-jp", "landing-sg"] }),
+      makeRuntime("entry-b", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.2", peers: ["landing-jp", "landing-sg"] }),
+      makeRuntime("landing-jp", "landing", { certificateId: makeCert("1"), revision: "6", appliedRevision: "6", relayPoolCapable: true, publicIpv4: "203.0.113.10", egressIp: "203.0.113.10", occupiedPort24000: ["203.0.113.10"] }),
+      makeRuntime("landing-sg", "landing", { certificateId: makeCert("2"), revision: "6", appliedRevision: "6", relayPoolCapable: true, publicIpv4: "203.0.113.11", egressIp: "203.0.113.11" }),
+      makeRuntime("relay-hk", "landing", { certificateId: makeCert("3"), revision: "6", appliedRevision: "6", relayPoolCapable: true, publicIpv4: "198.51.100.41", egressIp: "198.51.100.41" }),
     ],
     relayPools: [
       {
@@ -227,47 +58,16 @@ function unifiedInventory(overrides?: Partial<Inventory>): Inventory {
         name: "香港共享池",
         revision: "2",
         strategy: { expected: 1, maxRttMs: 500, tolerance: 0.1 },
-        members: [
-          {
-            nodeId: "relay-hk",
-            certificateId: makeCert("3"),
-            ingressIpv4: "198.51.100.41",
-            egressIpv4: "198.51.100.41",
-            drained: false,
-            nodeSuspended: false,
-            runtimeReady: true,
-          },
-        ],
+        members: [makePoolMember("relay-hk", "3", { ingressIpv4: "198.51.100.41", egressIpv4: "198.51.100.41" })],
         routeIds: ["rt-pool-1"],
       },
     ],
     routes: [
-      {
-        id: "rt-pool-1",
-        accountId: "acct-1",
-        entryId: "entry-a",
-        egressId: "landing-jp",
-        relayPoolId: "pool-hk",
-        activeRelays: 1,
-        activeRelayIds: ["relay-hk"],
-        port: 24001,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
-      {
-        id: "rt-direct-1",
-        accountId: "acct-1",
-        entryId: "entry-b",
-        egressId: "landing-sg",
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
+      makeRoute("rt-pool-1", "entry-a", "landing-jp", { relayPoolId: "pool-hk", activeRelays: 1, activeRelayIds: ["relay-hk"], port: 24001 }),
+      makeRoute("rt-direct-1", "entry-b", "landing-sg"),
     ],
-  };
-  return { ...base, ...overrides };
+    ...overrides,
+  });
 }
 
 describe("Unified Routes Workspace (#250)", () => {
@@ -455,7 +255,7 @@ describe("Unified Routes Workspace (#250)", () => {
     // Accounts and authorized peers are present, without any existing forwarding routes.
     server = unifiedInventory({ routes: [], relayPools: [] });
     await act(async () => {
-      activeRoot?.render(<GlivelaControl key="with-accounts" standalone initialPage="routes" />);
+      mount.rerender(<GlivelaControl key="with-accounts" standalone initialPage="routes" />);
     });
     await flush();
 
@@ -1129,7 +929,7 @@ describe("Unified Routes Workspace (#250)", () => {
 
     // 5. Read-only mode allows opening「管理落地」for inspection while keeping controls disabled
     await act(async () => {
-      activeRoot?.render(<GlivelaControl key="readonly-list" standalone initialPage="routes" initialRoutesView="list" readOnly />);
+      mount.rerender(<GlivelaControl key="readonly-list" standalone initialPage="routes" initialRoutesView="list" readOnly />);
     });
     await flush();
     await act(async () => container.querySelector<HTMLButtonElement>('tr[data-route-id="rt-prepared"] button.gl-route-landing-trigger')!.click());

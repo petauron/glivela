@@ -1,38 +1,15 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Inventory } from "./control-types";
 import { CreateAccount, CreateRoute } from "./ControlForms";
+import { makeAccount, makeCert, makeInventory, makePoolMember, makeRuntime } from "./test-helpers";
 
-vi.mock("@/components/SelectControl", () => ({
-  SelectControl: ({
-    id,
-    value,
-    onValueChange,
-    options,
-    disabled,
-    placeholder,
-    "aria-label": ariaLabel,
-  }: {
-    id?: string;
-    value: string;
-    onValueChange: (value: string) => void;
-    options: readonly { value: string; label: ReactNode; disabled?: boolean }[];
-    disabled?: boolean;
-    placeholder?: ReactNode;
-    "aria-label"?: string;
-  }) => (
-    <select id={id} aria-label={ariaLabel} disabled={disabled} value={value} onChange={(e) => onValueChange(e.target.value)}>
-      {placeholder ? <option value="">{placeholder}</option> : null}
-      {options.map((opt) => (
-        <option key={opt.value} value={opt.value} disabled={opt.disabled}>
-          {opt.label}
-        </option>
-      ))}
-    </select>
-  ),
-}));
+vi.mock("@/components/SelectControl", async () => {
+  const { MockSelectControl } = await import("./test-helpers");
+  return { SelectControl: MockSelectControl };
+});
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => {
@@ -40,39 +17,17 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-const inventory: Inventory = {
-  state: "owned",
-  accounts: [
-    {
-      account: { id: "acct-1", displayName: "Primary", desiredRevision: "9", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } },
-      usage: [],
-      schedule: { nextResetAt: "" },
-      traffic: {},
-    },
-  ],
-  endpoints: [],
+const inventory: Inventory = makeInventory({
+  accounts: [makeAccount("acct-1", "Primary", { desiredRevision: "9" })],
   nodes: [
     { id: "entry-capable", name: "Entry Capable" },
     { id: "entry-old", name: "Entry Old" },
     { id: "landing-dual", name: "Dual-Stack Exit" },
   ],
   runtimes: [
-    { id: "entry-capable", role: "entry", revision: "5", appliedRevision: "5", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.2", reportedAt: "", peers: [] },
-    { id: "entry-old", role: "entry", revision: "2", appliedRevision: "2", runtimeReady: true, relayPoolCapable: false, publicIpv4: "198.51.100.3", reportedAt: "", peers: [] },
-    {
-      id: "landing-dual",
-      certificateId: "d".repeat(64),
-      role: "landing",
-      revision: "6",
-      appliedRevision: "6",
-      runtimeReady: true,
-      relayPoolCapable: true,
-      publicIpv4: "198.51.100.30",
-      publicIpv6: "2001:db8::30",
-      egressIp: "203.0.113.30",
-      reportedAt: "",
-      peers: [],
-    },
+    makeRuntime("entry-capable", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.2" }),
+    makeRuntime("entry-old", "entry", { revision: "2", appliedRevision: "2", relayPoolCapable: false, publicIpv4: "198.51.100.3" }),
+    makeRuntime("landing-dual", "landing", { certificateId: makeCert("d"), revision: "6", appliedRevision: "6", relayPoolCapable: true, publicIpv4: "198.51.100.30", publicIpv6: "2001:db8::30", egressIp: "203.0.113.30" }),
   ],
   relayPools: [
     {
@@ -80,12 +35,11 @@ const inventory: Inventory = {
       name: "IPv4 Pool",
       revision: "2",
       strategy: { expected: 1, maxRttMs: 500 },
-      members: [{ nodeId: "relay-1", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.11", egressIpv4: "198.51.100.11", drained: false, nodeSuspended: false, runtimeReady: true }],
+      members: [makePoolMember("relay-1", "a", { ingressIpv4: "198.51.100.11", egressIpv4: "198.51.100.11" })],
       routeIds: [],
     },
   ],
-  routes: [],
-};
+});
 
 it("keeps landingAddress empty for dual-stack backend default, allows explicit address selection, and blocks incapable entries", async () => {
   const names = new Map(inventory.nodes.map((n) => [n.id, n.name]));
