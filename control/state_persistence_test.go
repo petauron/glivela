@@ -290,7 +290,7 @@ func TestBackupControllerFlushesDirtyNodesBeforeAvailabilitySnapshot(t *testing.
 	if s.availability.Revision != revBefore+1 {
 		t.Fatalf("expected availability revision to advance during flush (%d -> %d)", revBefore, s.availability.Revision)
 	}
-	paths, err := filepath.Glob(filepath.Join(filepath.Dir(s.path), "controller-backup-*.gcm"))
+	paths, err := filepath.Glob(filepath.Join(filepath.Dir(s.path), "controller-backup-*.json"))
 	if err != nil || len(paths) != 1 {
 		t.Fatal("backup snapshot missing", err)
 	}
@@ -302,7 +302,7 @@ func TestBackupControllerFlushesDirtyNodesBeforeAvailabilitySnapshot(t *testing.
 		t.Fatal(err)
 	}
 	destination := filepath.Join(parent, "restored")
-	if err := RestoreControllerBackup(paths[0], s.business.keyPath, destination); err != nil {
+	if err := RestoreControllerBackup(paths[0], destination); err != nil {
 		t.Fatal("RestoreControllerBackup rejected flushed availability/nodes snapshot:", err)
 	}
 	restored, err := OpenStore(filepath.Join(destination, "nodes.json"))

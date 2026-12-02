@@ -7,7 +7,6 @@ import (
 	"errors"
 	"math"
 	"net"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"time"
@@ -86,20 +85,14 @@ func (s *Store) saveSQLiteBusiness(next glivela.ImportMaterial, accountingOnly b
 	if business == nil || business.sqlite == nil || business.faulted || next.Ownership == nil || next.ServerTransportVersion != glivela.CurrentServerTransportVersion {
 		return errors.New("control: owned business write refused")
 	}
-	database := business.sqlite
-	key, err := readBusinessKey(business.keyPath)
-	defer clear(key)
-	intent, intentErr := readBusinessAdoptionIntent(filepath.Dir(database.path))
-	if err != nil || sha256.Sum256(key) != business.keySHA256 || intentErr != nil ||
-		!database.matchesIntent(intent, business.material) || !database.matchesIntent(intent, next) ||
-		!reflect.DeepEqual(business.material.Ownership, next.Ownership) ||
+	if !reflect.DeepEqual(business.material.Ownership, next.Ownership) ||
 		sha256.Sum256(next.RetainedSource) != business.sourceSHA256 ||
 		!bytes.Equal(business.material.RetainedSource, next.RetainedSource) {
 		business.faulted = true
 		s.signalBusinessChangeLocked()
 		return errors.New("control: SQLite business identity changed; explicit recovery required")
 	}
-	changed, err := database.persist(next, accountingOnly)
+	changed, err := business.sqlite.persist(next, accountingOnly)
 	if err != nil {
 		business.faulted = true
 		s.signalBusinessChangeLocked()

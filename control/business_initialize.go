@@ -22,21 +22,15 @@ type FreshBusiness struct {
 	References glivela.ImportReferences `json:"references"`
 }
 
-// InitializeBusiness is an offline, one-time operation. It never imports a
-// legacy archive and never recreates a missing live ledger after an intent exists.
-func InitializeBusiness(directory string, topology FreshBusiness, storageKey []byte) error {
+// InitializeBusiness is an offline, one-time operation that creates a fresh
+// plaintext business.sqlite database in an uninitialized controller directory.
+func InitializeBusiness(directory string, topology FreshBusiness) error {
 	unlock, err := LockDirectory(directory)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if len(storageKey) != 32 {
-		return errors.New("control: 256-bit storage key required")
-	}
-	if started, checkErr := businessAdoptionStarted(directory); checkErr != nil || started {
-		return errors.New("control: initialization requires a fresh business directory; existing state retained")
-	}
-	for _, name := range []string{"business.json", "business.pending.json", "business.adoption.json", "business.nodes.applied.json"} {
+	for _, name := range []string{businessSQLiteFile, "business.json", "business.pending.json", "business.adoption.json", "business.nodes.applied.json"} {
 		if _, err := os.Lstat(filepath.Join(directory, name)); !errors.Is(err, os.ErrNotExist) {
 			return errors.New("control: initialization requires a fresh business directory; existing state retained")
 		}
@@ -95,14 +89,7 @@ func InitializeBusiness(directory string, topology FreshBusiness, storageKey []b
 		ResetSchedules: map[string]glivela.ImportResetSchedule{}, TrafficCounters: map[string]glivela.ImportTrafficCounters{},
 		Ownership: &glivela.BusinessOwnership{Origin: "native", SourceSHA256: origin, CaptureSHA256: origin, CapturedAt: time.Now().UTC().Format(time.RFC3339Nano)},
 	}
-	intent, err := json.Marshal(businessAdoptionIntent{Version: 1, SnapshotID: snapshot, SourceSHA256: origin, CaptureSHA256: origin})
-	if err != nil {
-		return err
-	}
-	if err := writeNewBusinessFile(directory, "business.adoption.json", intent); err != nil {
-		return err
-	}
-	return createBusinessSQLite(directory, storageKey, snapshot, material)
+	return createBusinessSQLite(directory, snapshot, material)
 }
 
 // EnrollInitialEntry builds a credential-free single-hop plan from the owned

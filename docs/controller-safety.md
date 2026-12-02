@@ -23,17 +23,17 @@ does not periodically restart it or reselect its target.
 
 The controller starts its own backup loop, independent of Vastora heartbeat.
 After the controller owns its business state it captures a consistent
-`business.sqlite` snapshot, `business.adoption.json`, `nodes.json` and applicable
-configuration under the existing Store lock. It verifies the snapshot and
-encrypts it with AES-256-GCM using the independently held business key. Each successful write requires byte readback
-and authenticated decryption. Errors are reported without exposing data/paths.
+`business.sqlite` snapshot, `nodes.json` and applicable configuration under the
+existing Store lock. It verifies the snapshot and writes a private `0600` JSON
+file. Each successful write requires byte readback and validation. Errors are
+reported without exposing data/paths.
 
-Two private `controller-backup-0.gcm` / `controller-backup-1.gcm` slots rotate
-hourly. An existing slot must authenticate before it can be replaced; an
-unknown/corrupt file is not deleted. Other migration/upgrade backups are never
-touched. The storage key and installation TLS credentials remain separately
-protected and must be retained; these data snapshots do not replace the generic
-installation/volume backup made before an upgrade. Backups never grant health.
+Two private `controller-backup-0.json` / `controller-backup-1.json` slots rotate
+hourly. An existing slot must validate as a controller snapshot before it can be
+replaced; an unknown/corrupt file is not deleted. Installation TLS credentials
+remain separately protected and must be retained; these data snapshots do not
+replace the generic installation/volume backup made before an upgrade. Backups
+never grant health.
 
 An enrolled management certificate can request an immediate snapshot with the
 same-origin JSON `POST /v1/admin/backup`. Nodes cannot invoke this operation.
@@ -42,14 +42,13 @@ To recover, use the installed Glivela executable locally:
 
 ```sh
 glivela restore-controller-backup \
-  -backup /private/recovery/controller-backup-0.gcm \
-  -storage-key /private/keys/business.key \
+  -backup /private/recovery/controller-backup-0.json \
   -destination /private/recovery/restored-controller
 ```
 
 The destination must not exist, and its parent must be private. The command
-authenticates the snapshot, then opens the restored Store and checks its
-adopted business/key binding. It does not
+validates the snapshot, then opens the restored Store and checks the SQLite
+database. It does not
 overwrite the active directory, change bootstrap, restart a service, claim
 current route health or automatically downgrade data. Partial destinations stay
 private for explicit inspection. After operator review, activate the restored

@@ -427,6 +427,11 @@ func (m ImportMaterial) CompactSourceIdentity(snapshot string) (ImportMaterial, 
 	return m, err
 }
 
+// SourceSnapshot returns the validated snapshot identifier embedded in RetainedSource.
+func (m ImportMaterial) SourceSnapshot() (string, error) {
+	return m.sourceSnapshot()
+}
+
 func (m ImportMaterial) sourceSnapshot() (string, error) {
 	header, err := m.sourceHeader()
 	if err != nil {

@@ -109,7 +109,7 @@ func TestExchangeToleratesBoundedForwardClockSkewAndPreservesReplayBarrier(t *te
 	if err != nil {
 		t.Fatalf("reopen failed after skewed observations: %v", err)
 	}
-	if err := reopened.LoadBusiness(s.business.keyPath); err != nil {
+	if err := reopened.LoadBusiness(""); err != nil {
 		t.Fatalf("business reload failed after skewed observations: %v", err)
 	}
 	if !reopened.nodes[entryCert].EntryHealthBarrierAt.Equal(t2) {
@@ -147,7 +147,7 @@ func TestExchangeToleratesBoundedForwardClockSkewAndPreservesReplayBarrier(t *te
 	if err := s.BackupController(time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	paths, err := filepath.Glob(filepath.Join(filepath.Dir(s.path), "controller-backup-*.gcm"))
+	paths, err := filepath.Glob(filepath.Join(filepath.Dir(s.path), "controller-backup-*.json"))
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("expected controller backup snapshot, err=%v paths=%v", err, paths)
 	}
@@ -159,7 +159,7 @@ func TestExchangeToleratesBoundedForwardClockSkewAndPreservesReplayBarrier(t *te
 		t.Fatal(err)
 	}
 	destination := filepath.Join(parent, "restored")
-	if err := RestoreControllerBackup(paths[0], s.business.keyPath, destination); err != nil {
+	if err := RestoreControllerBackup(paths[0], destination); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := OpenStore(filepath.Join(destination, "nodes.json"))

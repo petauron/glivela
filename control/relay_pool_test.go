@@ -956,7 +956,6 @@ func TestSocketCutoverTwoHopTransportExchangeAndCrashRecovery(t *testing.T) {
 			reportFreshLanding(t, s, targetCert, targetID)
 			reportFreshEntry(t, s, entryCert)
 
-			keyPath := filepath.Join(filepath.Dir(s.path), "business.key")
 			injected := errors.New("simulated crash at " + boundary)
 			s.cutoverFaultHook = func(step string) error {
 				if step == boundary {
@@ -974,7 +973,7 @@ func TestSocketCutoverTwoHopTransportExchangeAndCrashRecovery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := reloaded.LoadBusiness(keyPath); err != nil {
+				if err := reloaded.LoadBusiness(""); err != nil {
 					t.Fatalf("startup recovery after %s failed: %v", boundary, err)
 				}
 				// Real Exchange on target during listener-pending must succeed for two-hop-transport!
@@ -1023,7 +1022,7 @@ func TestSocketCutoverTwoHopTransportExchangeAndCrashRecovery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := reloaded.LoadBusiness(keyPath); err != nil {
+				if err := reloaded.LoadBusiness(""); err != nil {
 					t.Fatalf("startup recovery after %s failed: %v", boundary, err)
 				}
 				if !strings.Contains(reloaded.nodes[entryCert].Desired.Entry.Peers[0].Transport.Key, ":") {
@@ -1076,7 +1075,7 @@ func TestSocketCutoverTwoHopTransportExchangeAndCrashRecovery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := reloaded.LoadBusiness(keyPath); err != nil {
+				if err := reloaded.LoadBusiness(""); err != nil {
 					t.Fatalf("startup recovery after %s failed: %v", boundary, err)
 				}
 				if len(reloaded.nodes[targetCert].Desired.Landing.EIHListeners) != 0 || len(reloaded.business.material.TwoHopEIHBindings) != 0 {
@@ -1650,12 +1649,11 @@ func TestSocketCutoverDisableLastRouteSurvivesRestart(t *testing.T) {
 	}
 
 	// Restart controller (OpenStore + LoadBusiness) while Sources and EIHListeners are both empty.
-	keyPath := filepath.Join(filepath.Dir(s.path), "business.key")
 	reloaded, err := OpenStore(s.path)
 	if err != nil {
 		t.Fatalf("OpenStore failed after disabling last cut-over EIH route: %v", err)
 	}
-	if err := reloaded.LoadBusiness(keyPath); err != nil {
+	if err := reloaded.LoadBusiness(""); err != nil {
 		t.Fatalf("LoadBusiness failed after disabling last cut-over EIH route: %v", err)
 	}
 	if reloaded.nodes[targetCert].RouteEntries["entry-example"].EIHAddress != "9.9.9.9" {

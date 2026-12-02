@@ -70,8 +70,7 @@ func TestBootstrapFailsClosed(t *testing.T) {
 func TestSubscriptionOriginRequiresSeparateControllerStorage(t *testing.T) {
 	for _, cfg := range []configuration{
 		{Mode: "node", SubscriptionsListen: "127.0.0.1:8080"},
-		{Mode: "controller", SubscriptionsListen: "127.0.0.1:8080"},
-		{Mode: "controller", BusinessKey: "/private/example/key", Listen: "127.0.0.1:8080", SubscriptionsListen: "127.0.0.1:8080"},
+		{Mode: "controller", Listen: "127.0.0.1:8080", SubscriptionsListen: "127.0.0.1:8080"},
 	} {
 		path := filepath.Join(t.TempDir(), "bootstrap.json")
 		raw, err := json.Marshal(cfg)
@@ -82,10 +81,10 @@ func TestSubscriptionOriginRequiresSeparateControllerStorage(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := readConfiguration(path); err == nil {
-			t.Fatal("subscription origin accepted without separate controller storage", cfg.Mode)
+			t.Fatal("subscription origin accepted without separate controller listener", cfg.Mode)
 		}
 	}
-	cfg := configuration{Mode: "controller", BusinessKey: "/private/example/key", Listen: "127.0.0.1:8443", SubscriptionsListen: "127.0.0.1:8080"}
+	cfg := configuration{Mode: "controller", Listen: "127.0.0.1:8443", SubscriptionsListen: "127.0.0.1:8080"}
 	path := filepath.Join(t.TempDir(), "bootstrap.json")
 	raw, err := json.Marshal(cfg)
 	if err != nil {

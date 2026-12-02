@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -102,27 +101,10 @@ func ownedSubscriptionFixture(t *testing.T, m glivela.ImportMaterial, d Desired,
 	}
 	ownership := ownershipFixture(m)
 	m.Ownership = &ownership
-	storage := bytes.Repeat([]byte{32}, 32)
-	intentRaw, err := json.Marshal(businessAdoptionIntent{
-		Version:       1,
-		SnapshotID:    "snapshot-example",
-		SourceSHA256:  ownership.SourceSHA256,
-		CaptureSHA256: ownership.CaptureSHA256,
-	})
-	if err != nil {
+	if err := createBusinessSQLite(dir, "snapshot-example", m); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeNewBusinessFile(dir, "business.adoption.json", intentRaw); err != nil {
-		t.Fatal(err)
-	}
-	if err := createBusinessSQLite(dir, storage, "snapshot-example", m); err != nil {
-		t.Fatal(err)
-	}
-	key := filepath.Join(dir, "business.key")
-	if err := os.WriteFile(key, storage, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.LoadBusiness(key); err != nil {
+	if err := s.LoadBusiness(""); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
@@ -202,7 +184,7 @@ func TestSubscriptionHTTPSIdentitySurvivesControllerHandover(t *testing.T) {
 	if err := s.BackupController(time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	paths, err := filepath.Glob(filepath.Join(filepath.Dir(s.path), "controller-backup-*.gcm"))
+	paths, err := filepath.Glob(filepath.Join(filepath.Dir(s.path), "controller-backup-*.json"))
 	if err != nil || len(paths) != 1 {
 		t.Fatal("private backup missing", err)
 	}
@@ -214,14 +196,14 @@ func TestSubscriptionHTTPSIdentitySurvivesControllerHandover(t *testing.T) {
 		t.Fatal(err)
 	}
 	directory := filepath.Join(parent, "restored")
-	if err := RestoreControllerBackup(paths[0], s.business.keyPath, directory); err != nil {
+	if err := RestoreControllerBackup(paths[0], directory); err != nil {
 		t.Fatal(err)
 	}
 	next, err := OpenStore(filepath.Join(directory, "nodes.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := next.LoadBusiness(s.business.keyPath); err != nil {
+	if err := next.LoadBusiness(""); err != nil {
 		t.Fatal(err)
 	}
 	if err := next.ConfigureSubscriptionOrigin(origin); err != nil {
@@ -299,7 +281,7 @@ func TestOwnedSubscriptionRetainsIdentityQuotaAndFormats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := loaded.LoadBusiness(filepath.Join(filepath.Dir(s.path), "business.key")); err != nil {
+	if err := loaded.LoadBusiness(""); err != nil {
 		t.Fatal(err)
 	}
 	if got := getSubscription(t, loaded, "/sub/example-token", ""); got.Code != 200 || got.Body.String() != w.Body.String() {

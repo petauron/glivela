@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,16 +14,13 @@ import (
 )
 
 // businessState is loaded only by the controller while it holds the directory
-// lease. The staged checkpoint is recovery evidence. The SQLite database is
-// the current source after offline ownership commit. Loading
-// either does not establish runtime or end-to-end route health.
+// lease. The SQLite database is the authoritative business store. Loading it
+// does not establish runtime or end-to-end route health.
 type businessState struct {
 	sqlite       *businessSQLite
 	snapshotID   string
 	material     glivela.ImportMaterial
-	keyPath      string
 	faulted      bool
-	keySHA256    [32]byte
 	sourceSHA256 [32]byte
 }
 
@@ -198,9 +194,10 @@ func (s *Store) Close() error {
 }
 
 // LoadBusiness must run before serving requests and under the same directory
-// lease as OpenStore. A present checkpoint without its independent storage key
-// is a startup error, never a reason to initialize an empty business database.
-// Bootstrap supplies a key FILE, not any business data or raw inline secrets.
+// lease as OpenStore. An uninitialized directory starts in read-only "empty"
+// state without creating an empty database. When an existing encrypted v1
+// business.sqlite is detected, keyPath is used once to decrypt and convert it
+// atomically into plaintext v2 SQLite.
 func (s *Store) LoadBusiness(keyPath string) (loadErr error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -208,31 +205,14 @@ func (s *Store) LoadBusiness(keyPath string) (loadErr error) {
 		return errors.New("control: business state already loaded")
 	}
 	directory := filepath.Dir(s.path)
-	owned, err := businessAdoptionStarted(directory)
-	if err != nil {
-		return err
-	}
-	if keyPath == "" {
-		if owned {
-			return errors.New("control: owned business requires its storage key")
-		}
-		return nil
-	}
-	key, err := readBusinessKey(keyPath)
-	if err != nil {
-		return err
-	}
-	defer clear(key)
-	if !owned {
-		return errors.New("control: business database unavailable or not initialized")
-	}
 	var material glivela.ImportMaterial
 	var snapshot string
 	var database *businessSQLite
 	_, statErr := os.Lstat(filepath.Join(directory, businessSQLiteFile))
 	switch {
 	case statErr == nil:
-		database, material, err = openBusinessSQLite(directory, key)
+		var err error
+		database, material, err = openBusinessSQLite(directory, keyPath)
 		if err != nil {
 			return err
 		}
@@ -244,7 +224,12 @@ func (s *Store) LoadBusiness(keyPath string) (loadErr error) {
 		}()
 		snapshot = database.snapshot
 	case errors.Is(statErr, os.ErrNotExist):
-		return errors.New("control: owned SQLite business database missing; restore an SQLite backup")
+		if _, adoptionErr := os.Lstat(filepath.Join(directory, "business.adoption.json")); adoptionErr == nil {
+			return errors.New("control: owned SQLite business database missing; restore a controller backup")
+		} else if !errors.Is(adoptionErr, os.ErrNotExist) {
+			return adoptionErr
+		}
+		return nil
 	default:
 		return statErr
 	}
@@ -265,7 +250,7 @@ func (s *Store) LoadBusiness(keyPath string) (loadErr error) {
 	}
 	if material.Ownership != nil {
 		now := time.Now().UTC()
-		s.business = &businessState{sqlite: database, snapshotID: snapshot, material: material, keyPath: keyPath, keySHA256: sha256.Sum256(key), sourceSHA256: sha256.Sum256(material.RetainedSource)}
+		s.business = &businessState{sqlite: database, snapshotID: snapshot, material: material, sourceSHA256: sha256.Sum256(material.RetainedSource)}
 		if err := s.recoverSocketCutoversLocked(now); err != nil {
 			s.business = nil
 			return err
@@ -284,45 +269,13 @@ func (s *Store) LoadBusiness(keyPath string) (loadErr error) {
 	}
 	s.subscriptionNames = presentation.Names
 	s.subscriptionLandings = presentation.Landings
-	s.business = &businessState{sqlite: database, snapshotID: snapshot, material: material, keyPath: keyPath, keySHA256: sha256.Sum256(key), sourceSHA256: sha256.Sum256(material.RetainedSource)}
+	s.business = &businessState{sqlite: database, snapshotID: snapshot, material: material, sourceSHA256: sha256.Sum256(material.RetainedSource)}
 	// Persist any validated schema update after reconciling the projection.
 	if err := s.saveOwnedBusinessLocked(material); err != nil {
 		s.business = nil
 		return err
 	}
 	return nil
-}
-
-func readBusinessKey(path string) ([]byte, error) {
-	invalid := errors.New("control: private 256-bit business storage key file required")
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return nil, invalid
-	}
-	for parent := filepath.Dir(path); parent != "/"; parent = filepath.Dir(parent) {
-		info, err := os.Lstat(parent)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return nil, invalid
-		}
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() != 32 {
-		return nil, invalid
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, invalid
-	}
-	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil || !os.SameFile(info, opened) || !opened.Mode().IsRegular() || opened.Mode().Perm()&0077 != 0 {
-		return nil, invalid
-	}
-	key, err := io.ReadAll(io.LimitReader(file, 33))
-	if err != nil || len(key) != 32 {
-		clear(key)
-		return nil, invalid
-	}
-	return key, nil
 }
 
 // Business returns a detached, secret-free view. No caller receives a pointer

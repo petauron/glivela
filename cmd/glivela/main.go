@@ -169,8 +169,8 @@ func readConfigurationMode(path string, maintenance bool) (configuration, error)
 	if cfg.Mode != "controller" && cfg.ManagementUI {
 		return cfg, errors.New("only the controller may serve the management UI")
 	}
-	if cfg.SubscriptionsListen != "" && (cfg.Mode != "controller" || cfg.BusinessKey == "" || cfg.SubscriptionsListen == cfg.Listen) {
-		return cfg, errors.New("only a controller with business storage may publish a separate private subscription origin")
+	if cfg.SubscriptionsListen != "" && (cfg.Mode != "controller" || cfg.SubscriptionsListen == cfg.Listen) {
+		return cfg, errors.New("only a controller may publish a separate private subscription origin")
 	}
 	if cfg.Mode != "controller" && cfg.PublicSubscriptionOrigin != "" {
 		return cfg, errors.New("published subscription origin belongs to the controller only")
