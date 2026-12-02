@@ -4,7 +4,6 @@ import type { Inventory, Route, SocketCutoverPlan } from "./control-types";
 import {
   ROUTE_TRAFFIC_MAX_GAP_MS,
   ROUTE_TRAFFIC_STALE_MS,
-  TWO_HOP_GROUP_INLINE_LABEL_LIMIT,
   advanceRouteTrafficTracker,
   applyRouteTelemetryEvents,
   buildCorridorTopologyLayout,
@@ -19,16 +18,11 @@ import {
   createEmptyRouteTrafficTracker,
   estimateSvgTextWidth,
   evaluateObservatorySample,
-  findNearestDenseTwoHopEdge,
-  findNearestTwoHopGroup,
   findPoolAtSvgPoint,
   findRelayPoolLegLatencies,
   findTwoHopLatency,
   indexTwoHopLatencies,
-  isEntryPoolSelectedOrConnected,
-  isPathSelectedOrConnected,
   isRelayPoolCandidateRuntime,
-  isTwoHopSelectedOrConnected,
   isValidDisplayName,
   isValidIdentifier,
   resolveAllRouteTraffic,
@@ -337,68 +331,7 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(none.state).toBe("no-sample");
   });
 
-  it("keeps multi-row two-hop segmented bridge lanes strictly inside the top corridor above every pool card", () => {
-    const now = Date.parse("2026-11-28T12:00:00Z");
-    const inv: Inventory = {
-      state: "owned",
-      accounts: [],
-      endpoints: [],
-      nodes: [
-        { id: "e1", name: "Entry 1" },
-        { id: "e2", name: "Entry 2" },
-        { id: "e3", name: "Entry 3" },
-        { id: "e4", name: "Entry 4" },
-        { id: "r1", name: "Relay 1" },
-        { id: "l1", name: "Landing 1" },
-        { id: "l2", name: "Landing 2" },
-        { id: "l3", name: "Landing 3" },
-        { id: "l4", name: "Landing 4" },
-      ],
-      runtimes: [
-        ...["e1", "e2", "e3", "e4"].map((id) => ({ id, role: "entry", revision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
-        ...["r1", "l1", "l2", "l3", "l4"].map((id) => ({ id, certificateId: "a".repeat(64), role: "landing", revision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
-      ],
-      relayPools: [
-        {
-          id: "pool-1",
-          name: "Pool 1",
-          revision: "1",
-          strategy: { expected: 1, maxRttMs: 500 },
-          members: [{ nodeId: "r1", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.11", egressIpv4: "198.51.100.11", drained: false, nodeSuspended: false, runtimeReady: true }],
-          routeIds: [],
-        },
-        {
-          id: "pool-2",
-          name: "Pool 2",
-          revision: "1",
-          strategy: { expected: 1, maxRttMs: 500 },
-          members: [{ nodeId: "r1", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.11", egressIpv4: "198.51.100.11", drained: false, nodeSuspended: false, runtimeReady: true }],
-          routeIds: [],
-        },
-      ],
-      routes: [
-        { id: "rt1", accountId: "a1", entryId: "e1", egressId: "l1", port: 1080, enabled: true, hideNative: false, state: "verified" },
-        { id: "rt2", accountId: "a1", entryId: "e2", egressId: "l2", port: 1080, enabled: true, hideNative: false, state: "verified" },
-        { id: "rt3", accountId: "a1", entryId: "e3", egressId: "l3", port: 1080, enabled: true, hideNative: false, state: "verified" },
-        { id: "rt4", accountId: "a1", entryId: "e4", egressId: "l4", port: 1080, enabled: true, hideNative: false, state: "verified" },
-      ],
-    };
-    const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
-    const model = buildTopologyModel({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false, filter: "all" });
-    const minPoolY = Math.min(...model.pools.map((p) => p.y));
-    const minPoolX = Math.min(...model.pools.map((p) => p.x));
-    const maxPoolRightX = Math.max(...model.pools.map((p) => p.x + p.width));
-
-    expect(model.twoHopEdges).toHaveLength(4);
-    for (const edge of model.twoHopEdges) {
-      expect(edge.corridorY).toBeLessThan(minPoolY);
-      expect(edge.corridorLeftX).toBeLessThan(minPoolX);
-      expect(edge.corridorRightX).toBeGreaterThan(maxPoolRightX);
-      expect(edge.d).toContain(`L ${edge.corridorRightX} ${edge.corridorY}`);
-    }
-  });
-
-  it("builds 3-column topology separating two-hop direct bridges from three-hop pooled paths", () => {
+  it("separates two-hop direct edges from three-hop pooled paths and summarizes pooled telemetry", () => {
     const now = Date.parse("2026-11-28T12:00:00Z");
     const inv = sampleInventory(now);
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
@@ -412,319 +345,17 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(summary.bestDelayMs).toBe(38);
     expect(summary.blockedByEmptyPool).toBe(false);
 
-    const model = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false, filter: "all" });
+    const model = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false });
     expect(model.entries).toHaveLength(1);
     expect(model.pools).toHaveLength(1);
     expect(model.pools[0].members).toHaveLength(2);
     expect(model.landings.map((l) => l.id).sort()).toEqual(["landing-direct", "landing-fixed"]);
     expect(model.twoHopEdges).toHaveLength(1);
     expect(model.entryPoolEdges).toHaveLength(1);
-    expect(model.poolLandingEdges).toHaveLength(2);
-
-    const memberSelection = { kind: "member" as const, poolId: "pool-east", nodeId: "relay-1" };
-    expect(isPathSelectedOrConnected(memberSelection, model.poolLandingEdges[0].path)).toBe(true);
-    expect(isPathSelectedOrConnected(memberSelection, model.poolLandingEdges[1].path)).toBe(false);
-    expect(isTwoHopSelectedOrConnected(memberSelection, model.twoHopEdges[0])).toBe(false);
-    expect(isEntryPoolSelectedOrConnected(memberSelection, model.entryPoolEdges[0], model.allFullPaths)).toBe(true);
+    expect(model.allFullPaths).toHaveLength(2);
   });
 
-  it("bounds dense two-hop corridor height and sorts pool-bound entries and landings to the top", () => {
-    const now = Date.parse("2026-11-28T12:00:00Z");
-    const entryNodes = Array.from({ length: 18 }, (_, i) => ({
-      id: `entry-${String(i + 1).padStart(2, "0")}`,
-      name: `Alpha Entry ${String(i + 1).padStart(2, "0")}`,
-    }));
-    // Alphabetically last entry & landing participate in the relay pool and must sort FIRST
-    entryNodes.push({ id: "entry-z-pooled", name: "Zulu Pooled Entry" });
-    const landingNodes = Array.from({ length: 10 }, (_, i) => ({
-      id: `landing-${String(i + 1).padStart(2, "0")}`,
-      name: `Alpha Exit ${String(i + 1).padStart(2, "0")}`,
-    }));
-    landingNodes.push({ id: "landing-z-pooled", name: "Zulu Pooled Exit" });
-
-    const inv: Inventory = {
-      state: "owned",
-      accounts: [],
-      endpoints: [],
-      nodes: [...entryNodes, { id: "relay-1", name: "Relay One" }, ...landingNodes],
-      runtimes: [
-        ...entryNodes.map((n) => ({ id: n.id, role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] })),
-        { id: "relay-1", certificateId: "a".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
-        ...landingNodes.map((n) => ({ id: n.id, certificateId: "b".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] })),
-      ],
-      relayPools: [
-        {
-          id: "pool-z",
-          name: "synth-ap-relay-pool-2026",
-          revision: "1",
-          strategy: { expected: 1, maxRttMs: 500 },
-          members: [{ nodeId: "relay-1", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.11", egressIpv4: "198.51.100.11", drained: false, nodeSuspended: false, runtimeReady: true }],
-          routeIds: ["rt-pooled"],
-        },
-      ],
-      routes: [
-        ...Array.from({ length: 16 }, (_, i) => ({
-          id: `rt-twohop-${i + 1}`,
-          accountId: "a1",
-          entryId: entryNodes[i].id,
-          egressId: landingNodes[i % 10].id,
-          port: 1080,
-          enabled: true,
-          hideNative: false,
-          state: "verified",
-        })),
-        {
-          id: "rt-pooled",
-          accountId: "a1",
-          entryId: "entry-z-pooled",
-          egressId: "landing-z-pooled",
-          relayPoolId: "pool-z",
-          activeRelays: 1,
-          activeRelayIds: ["relay-1"],
-          port: 24000,
-          enabled: true,
-          hideNative: false,
-          state: "verified",
-        },
-      ],
-    };
-    const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
-    const latencies = new Map<string, RouteLatency>(
-      Array.from({ length: 10 }, (_, i) => [
-        latencyKey(entryNodes[i].id, landingNodes[i % 10].id, 1080),
-        { entryId: entryNodes[i].id, landingId: landingNodes[i % 10].id, port: 1080, state: "ready", latencyMs: 2 + i, samples: 3, checkedAt: new Date(now - 3_000).toISOString() },
-      ]),
-    );
-    const model = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false, filter: "all" });
-
-    expect(model.corridor.dense).toBe(true);
-    expect(model.corridor.tracksCollapsed).toBe(false);
-    expect(model.corridor.totalCount).toBe(16);
-    expect(model.twoHopGroups).toHaveLength(10);
-    expect(model.twoHopGroups.reduce((sum, group) => sum + group.edges.length, 0)).toBe(16);
-    expect(model.corridor.healthyCount).toBe(10);
-    expect(model.corridor.staleOrEmptyCount).toBe(6);
-    // 10 exits get readable 14px horizontal track pitch (not crushed into 44px) while keeping middle cards visible
-    expect(model.corridorBottomY).toBeLessThanOrEqual(210);
-
-    const minPoolY = Math.min(...model.pools.map((p) => p.y));
-    const minPoolX = Math.min(...model.pools.map((p) => p.x));
-    const maxPoolRightX = Math.max(...model.pools.map((p) => p.x + p.width));
-    expect(minPoolY).toBeLessThanOrEqual(226);
-    for (const edge of model.twoHopEdges) {
-      expect(edge.corridorY).toBeLessThan(minPoolY);
-      expect(edge.corridorLeftX).toBeLessThan(minPoolX);
-      expect(edge.corridorRightX).toBeGreaterThan(maxPoolRightX);
-      expect(edge.d).toContain(`L ${edge.corridorRightX} ${edge.corridorY}`);
-    }
-
-    // Pool-participating entry and landing sort to the very top of left and right columns
-    expect(model.entries[0].id).toBe("entry-z-pooled");
-    expect(model.landings[0].id).toBe("landing-z-pooled");
-
-    // Multi-exit group tracks maintain >=12px vertical separation, readable "Exit · N 条" pills,
-    // clear the summary pill, and have zero 2D pill bounding-box overlaps using actual pillWidth
-    for (let i = 0; i < model.twoHopGroups.length; i++) {
-      const a = model.twoHopGroups[i];
-      expect(a.labelText).toContain(`${a.edges.length} 条`);
-      expect(a.labelY - 9).toBeGreaterThanOrEqual(model.corridor.summaryY + 9 + 4);
-      if (i > 0) {
-        expect(a.corridorY - model.twoHopGroups[i - 1].corridorY).toBeGreaterThanOrEqual(12);
-      }
-      for (let j = i + 1; j < model.twoHopGroups.length; j++) {
-        const b = model.twoHopGroups[j];
-        const minHorizontalGap = (a.pillWidth + b.pillWidth) / 2;
-        const overlaps = Math.abs(a.labelX - b.labelX) < minHorizontalGap && Math.abs(a.labelY - b.labelY) < 18;
-        expect(overlaps).toBe(false);
-      }
-    }
-
-    // Nearest group resolution applies strictly inside the shared horizontal corridor span
-    expect(findNearestTwoHopGroup(model.twoHopGroups, 520, model.twoHopGroups[0].corridorY)?.landingId).toBe(
-      model.twoHopGroups[0].landingId,
-    );
-    expect(findNearestTwoHopGroup(model.twoHopGroups, 520, model.twoHopGroups[9].corridorY)?.landingId).toBe(
-      model.twoHopGroups[9].landingId,
-    );
-    expect(findNearestTwoHopGroup(model.twoHopGroups, 100, model.twoHopGroups[0].corridorY)).toBeNull();
-    expect(findNearestTwoHopGroup(model.twoHopGroups, 320, model.twoHopGroups[5].corridorY)).toBeNull();
-    expect(findNearestTwoHopGroup(model.twoHopGroups, 720, model.twoHopGroups[5].corridorY)).toBeNull();
-  });
-
-  it("keeps dense two-hop group pills non-overlapping", () => {
-    const now = Date.parse("2026-11-28T12:00:00Z");
-    const entries = Array.from({ length: TWO_HOP_GROUP_INLINE_LABEL_LIMIT }, (_, i) => ({
-      id: `e-${i + 1}`,
-      name: `Entry ${i + 1}`,
-    }));
-    const landings = Array.from({ length: TWO_HOP_GROUP_INLINE_LABEL_LIMIT }, (_, i) => ({
-      id: `l-${i + 1}`,
-      name: `Exit ${i + 1}`,
-    }));
-    const inv: Inventory = {
-      state: "owned",
-      accounts: [],
-      endpoints: [],
-      nodes: [...entries, ...landings],
-      runtimes: [
-        ...entries.map((e) => ({ id: e.id, role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
-        ...landings.map((l) => ({ id: l.id, role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
-      ],
-      routes: [
-        ...entries.map((e, i): Route => ({
-          id: `rt-2h-${i + 1}`,
-          accountId: "a1",
-          entryId: e.id,
-          egressId: landings[i].id,
-          port: 24000,
-          enabled: true,
-          hideNative: false,
-          state: "verified",
-        })),
-      ],
-    };
-    const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
-    const model = buildTopologyModel({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false, filter: "all" });
-
-    expect(model.twoHopGroups).toHaveLength(TWO_HOP_GROUP_INLINE_LABEL_LIMIT);
-    for (let i = 0; i < model.twoHopGroups.length; i++) {
-      const a = model.twoHopGroups[i];
-      for (let j = i + 1; j < model.twoHopGroups.length; j++) {
-        const b = model.twoHopGroups[j];
-        const minHorizontalGap = (a.pillWidth + b.pillWidth) / 2;
-        const overlaps = Math.abs(a.labelX - b.labelX) < minHorizontalGap && Math.abs(a.labelY - b.labelY) < 18;
-        expect(overlaps).toBe(false);
-      }
-    }
-
-    // 3 fixed exits get spacious 26px centered tracks; >12 fixed exits collapse inline tracks in favor of the group picker
-    const threeExitInv: Inventory = {
-      ...inv,
-      routes: entries.slice(0, 9).map((e, i): Route => ({
-        id: `rt-3x-${i + 1}`,
-        accountId: "a1",
-        entryId: e.id,
-        egressId: landings[i < 4 ? 0 : i < 7 ? 1 : 2].id,
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      })),
-    };
-    const threeExitModel = buildTopologyModel({ inventory: threeExitInv, names, latencies: new Map(), now, latencyFailed: false, filter: "all" });
-    expect(threeExitModel.corridor.tracksCollapsed).toBe(false);
-    expect(threeExitModel.twoHopGroups).toHaveLength(3);
-    expect(threeExitModel.twoHopGroups[1].corridorY - threeExitModel.twoHopGroups[0].corridorY).toBe(26);
-    expect(threeExitModel.twoHopGroups[2].corridorY - threeExitModel.twoHopGroups[1].corridorY).toBe(26);
-    // Round-robin lane assignment spreads exit 0's 4 edges across >70% of the corridor height
-    const exit0Edges = threeExitModel.twoHopEdges.filter((e) => e.landingId === landings[0].id);
-    const exit0Span = Math.max(...exit0Edges.map((e) => e.corridorY)) - Math.min(...exit0Edges.map((e) => e.corridorY));
-    expect(exit0Span).toBeGreaterThanOrEqual(40);
-
-    const manyLandings = Array.from({ length: TWO_HOP_GROUP_INLINE_LABEL_LIMIT + 3 }, (_, i) => ({
-      id: `ml-${i + 1}`,
-      name: `Many Exit ${i + 1}`,
-    }));
-    const manyInv: Inventory = {
-      state: "owned",
-      accounts: [],
-      endpoints: [],
-      nodes: [entries[0], ...manyLandings],
-      runtimes: [
-        { id: entries[0].id, role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] },
-        ...manyLandings.map((l) => ({ id: l.id, role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
-      ],
-      routes: manyLandings.map((l, i): Route => ({
-        id: `rt-many-${i + 1}`,
-        accountId: "a1",
-        entryId: entries[0].id,
-        egressId: l.id,
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      })),
-    };
-    const manyModel = buildTopologyModel({
-      inventory: manyInv,
-      names: new Map(manyInv.nodes.map((n) => [n.id, n.name])),
-      latencies: new Map(),
-      now,
-      latencyFailed: false,
-      filter: "all",
-    });
-    expect(manyModel.corridor.tracksCollapsed).toBe(true);
-    expect(manyModel.twoHopGroups).toHaveLength(TWO_HOP_GROUP_INLINE_LABEL_LIMIT + 3);
-    expect(manyModel.corridorBottomY).toBeLessThanOrEqual(112);
-  });
-
-  it("categorizes mixed two-hop states accurately, resolves nearest dense centerline, and bounds wide ASCII truncation", () => {
-    const now = Date.parse("2026-11-28T12:00:00Z");
-    const entries = Array.from({ length: 8 }, (_, i) => ({ id: `e${i + 1}`, name: `Entry ${i + 1}` }));
-    const inv: Inventory = {
-      state: "owned",
-      accounts: [],
-      endpoints: [],
-      availability: {
-        revision: "1",
-        nodes: {
-          e7: { reason: "maintenance", changedAt: new Date(now - 60_000).toISOString() },
-        },
-      },
-      nodes: [...entries, { id: "l1", name: "Landing One" }],
-      runtimes: [
-        ...entries.map((e) => ({ id: e.id, role: "entry", revision: "1", runtimeReady: true, reportedAt: "", peers: [] })),
-        { id: "l1", certificateId: "a".repeat(64), role: "landing", revision: "1", runtimeReady: true, reportedAt: "", peers: [] },
-      ],
-      routes: [
-        // 1: ready (healthy), 2: slow (healthy), 3: unreachable (unhealthy), 4: stale (staleOrEmpty),
-        // 5: no-sample (staleOrEmpty), 6: unavailable (inactive), 7: node-suspended (inactive), 8: disabled (inactive)
-        ...entries.map((e, i) => ({
-          id: `rt-${i + 1}`,
-          accountId: "a1",
-          entryId: e.id,
-          egressId: "l1",
-          port: 1080,
-          enabled: i !== 7,
-          hideNative: false,
-          state: i === 6 ? "temporarily-suspended" : "verified",
-        })),
-      ],
-    };
-    const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
-    const latencies = new Map<string, RouteLatency>([
-      [latencyKey("e1", "l1", 1080), { entryId: "e1", landingId: "l1", port: 1080, state: "ready", latencyMs: 12, samples: 3, checkedAt: new Date(now - 5_000).toISOString() }],
-      [latencyKey("e2", "l1", 1080), { entryId: "e2", landingId: "l1", port: 1080, state: "ready", latencyMs: 140, samples: 3, checkedAt: new Date(now - 5_000).toISOString() }],
-      [latencyKey("e3", "l1", 1080), { entryId: "e3", landingId: "l1", port: 1080, state: "unreachable", samples: 0, checkedAt: new Date(now - 5_000).toISOString() }],
-      [latencyKey("e4", "l1", 1080), { entryId: "e4", landingId: "l1", port: 1080, state: "ready", latencyMs: 15, samples: 3, checkedAt: new Date(now - 240_000).toISOString() }],
-      [latencyKey("e6", "l1", 1080), { entryId: "e6", landingId: "l1", port: 1080, state: "unavailable", samples: 0 }],
-    ]);
-
-    const model = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false, filter: "all" });
-    expect(model.corridor.dense).toBe(true);
-    expect(model.corridor.totalCount).toBe(8);
-    expect(model.corridor.healthyCount).toBe(2);
-    expect(model.corridor.unhealthyCount).toBe(1);
-    expect(model.corridor.staleOrEmptyCount).toBe(2);
-    expect(model.corridor.inactiveCount).toBe(3);
-    expect(
-      model.corridor.healthyCount +
-        model.corridor.unhealthyCount +
-        model.corridor.staleOrEmptyCount +
-        model.corridor.inactiveCount,
-    ).toBe(model.corridor.totalCount);
-
-    // Nearest centerline selection is restricted strictly to the common horizontal corridor span
-    const first = model.twoHopEdges[0];
-    const middle = model.twoHopEdges[4];
-    expect(findNearestDenseTwoHopEdge(model.twoHopEdges, 520, first.corridorY)?.id).toBe(first.id);
-    expect(findNearestDenseTwoHopEdge(model.twoHopEdges, 520, middle.corridorY)?.id).toBe(middle.id);
-    expect(findNearestDenseTwoHopEdge(model.twoHopEdges, 100, first.corridorY)).toBeNull();
-    // Fanned left/right transition curves (e.g. x=324, inside edge[4].corridorLeftX=316 but left of commonLeftX=332) return null
-    expect(findNearestDenseTwoHopEdge(model.twoHopEdges, 324, middle.corridorY)).toBeNull();
-    expect(findNearestDenseTwoHopEdge(model.twoHopEdges, 716, middle.corridorY)).toBeNull();
-
-    // Wide uppercase ASCII names are conservatively truncated within pixel budget
+  it("bounds wide uppercase ASCII truncation within pixel budget", () => {
     const wide = "W".repeat(26);
     const truncatedEntry = truncateSvgText(wide, 183, 12.5);
     expect(truncatedEntry.endsWith("…")).toBe(true);
@@ -732,7 +363,7 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(truncateSvgText("synth-ap-relay-pool-2026", 258, 12.5)).toBe("synth-ap-relay-pool-2026");
   });
 
-  it("matches full-key sourced IPv6 two-hop probes in production shape (bare IPv6, no landingAddress/ingressFamily) including unknown/pending attention consistency", () => {
+  it("matches full-key sourced IPv6 two-hop probes in production shape (bare IPv6, no landingAddress/ingressFamily)", () => {
     const now = Date.parse("2026-11-28T12:00:00Z");
     const entries = Array.from({ length: 6 }, (_, i) => ({ id: `e${i + 1}`, name: `Entry ${i + 1}` }));
     const inv: Inventory = {
@@ -785,12 +416,8 @@ describe("observatory evaluation and three-column topology model", () => {
       // e6 has no latency entry at all
     ]);
 
-    const model = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false, filter: "all" });
-    expect(model.corridor.dense).toBe(true);
-    expect(model.corridor.totalCount).toBe(6);
-    expect(model.corridor.healthyCount).toBe(2);
-    expect(model.corridor.inactiveCount).toBe(1);
-    expect(model.corridor.staleOrEmptyCount).toBe(3);
+    const model = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false });
+    expect(model.twoHopEdges).toHaveLength(6);
     expect(model.twoHopEdges[0].latencyState).toBe("ready");
     expect(model.twoHopEdges[0].latencyMs).toBe(18);
     expect(model.twoHopEdges[1].latencyState).toBe("slow");
@@ -798,36 +425,27 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(model.twoHopEdges[3].latencyState).toBe("no-sample");
     expect(model.twoHopEdges[4].latencyState).toBe("no-sample");
     expect(model.twoHopEdges[5].latencyState).toBe("no-sample");
-
-    // Attention filter shares evaluateTwoHopLatencyState: healthy e1/e2 are excluded, while offline e3,
-    // waiting-for-first-sample e4 (unknown) / e5 (pending), and missing e6 are ALL included consistently!
-    const attention = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false, filter: "attention" });
-    expect(attention.twoHopEdges.map((e) => e.entryId)).toEqual(["e3", "e4", "e5", "e6"]);
   });
 
-  it("preserves full pool counts under attention and aligns group status counts", () => {
+  it("computes pool admittedRouteCount for both activeRelayIds and legacy activeRelays-only routes", () => {
     const now = Date.parse("2026-11-28T12:00:00Z");
-    const entries = Array.from({ length: 5 }, (_, i) => ({ id: `e${i + 1}`, name: `Entry ${i + 1}` }));
-    const landings = [
-      { id: "l1", name: "Landing 1" },
-      { id: "l2", name: "Landing 2" },
-    ];
-    const relays = [
-      { id: "r-leg-1", name: "Legacy Relay 1" },
-      { id: "r-leg-2", name: "Legacy Relay 2" },
-      { id: "r-leg-3", name: "Legacy Relay 3" },
-      { id: "r-pool-ok", name: "Pool Relay Ready" },
-      { id: "r-pool-drained", name: "Pool Relay Drained" },
-    ];
-    const inv: Inventory = {
+    const baseInv: Inventory = {
       state: "owned",
       accounts: [],
       endpoints: [],
-      nodes: [...entries, ...relays, ...landings],
+      nodes: [
+        { id: "e1", name: "Entry 1" },
+        { id: "e2", name: "Entry 2" },
+        { id: "r-pool-ok", name: "Pool Relay Ready" },
+        { id: "r-pool-drained", name: "Pool Relay Drained" },
+        { id: "l1", name: "Landing 1" },
+      ],
       runtimes: [
-        ...entries.map((e) => ({ id: e.id, role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] })),
-        ...relays.map((r) => ({ id: r.id, certificateId: "a".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] })),
-        ...landings.map((l) => ({ id: l.id, certificateId: "b".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] })),
+        { id: "e1", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "e2", role: "entry", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "r-pool-ok", certificateId: "a".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "r-pool-drained", certificateId: "a".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
+        { id: "l1", certificateId: "b".repeat(64), role: "landing", revision: "1", appliedRevision: "1", runtimeReady: true, relayPoolCapable: true, reportedAt: "", peers: [] },
       ],
       relayPools: [
         {
@@ -843,34 +461,7 @@ describe("observatory evaluation and three-column topology model", () => {
           ],
         },
       ],
-      observatoryPaths: [
-        {
-          entryId: "e1",
-          grantId: "rt-pooled-healthy",
-          poolId: "pool-mixed",
-          relayNodeId: "r-pool-ok",
-          egressId: "l1",
-          outboundTag: "pool-mixed:r-pool-ok",
-          alive: true,
-          delayMs: 22,
-          allSamples: 3,
-          failedSamples: 0,
-          sampledAt: new Date(now - 3_000).toISOString(),
-        },
-      ],
       routes: [
-        // 5 two-hop routes to l1 with mixed exact states: ready, slow, unreachable, no-sample, unavailable
-        ...entries.map((e, i): Route => ({
-          id: `rt-2h-${i + 1}`,
-          accountId: "a1",
-          entryId: e.id,
-          egressId: "l1",
-          port: 24000,
-          enabled: true,
-          hideNative: false,
-          state: "verified",
-        })),
-        // Healthy admitted pooled route on a pool that also has an independent revocation/drained alert
         {
           id: "rt-pooled-healthy",
           accountId: "a1",
@@ -886,40 +477,14 @@ describe("observatory evaluation and three-column topology model", () => {
         },
       ],
     };
-    const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
-    const latencies = new Map<string, RouteLatency>([
-      [latencyKey("e1", "l1", 24000), { entryId: "e1", landingId: "l1", port: 24000, state: "ready", latencyMs: 14, samples: 3, checkedAt: new Date(now - 2_000).toISOString() }],
-      [latencyKey("e2", "l1", 24000), { entryId: "e2", landingId: "l1", port: 24000, state: "ready", latencyMs: 145, samples: 3, checkedAt: new Date(now - 2_000).toISOString() }],
-      [latencyKey("e3", "l1", 24000), { entryId: "e3", landingId: "l1", port: 24000, state: "unreachable", samples: 0, checkedAt: new Date(now - 2_000).toISOString() }],
-      // e4: no-sample
-      [latencyKey("e5", "l1", 24000), { entryId: "e5", landingId: "l1", port: 24000, state: "unavailable", samples: 0 }],
-    ]);
+    const names = new Map(baseInv.nodes.map((n) => [n.id, n.name]));
 
-    const allModel = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false, filter: "all" });
+    const exactModel = buildTopologyModel({ inventory: baseInv, names, latencies: new Map(), now, latencyFailed: false });
+    expect(exactModel.pools).toHaveLength(1);
+    expect(exactModel.pools[0].admittedRouteCount).toBe(1);
 
-    // Group status counts match corridor classification exactly (slow counted in healthy + slowCount, unavailable in inactive)
-    expect(allModel.twoHopGroups).toHaveLength(1);
-    expect(allModel.twoHopGroups[0].status).toEqual({
-      healthyCount: 2,
-      slowCount: 1,
-      unhealthyCount: 1,
-      staleOrEmptyCount: 1,
-      inactiveCount: 1,
-    });
-    expect(allModel.corridor.healthyCount).toBe(2);
-    expect(allModel.corridor.slowCount).toBe(1);
-    expect(allModel.corridor.inactiveCount).toBe(1);
-
-    // Attention filter: healthy admitted route is excluded from allFullPaths, while pool stays visible due to revocation/drained member;
-    // pool node preserves full admittedRouteCount = 1 instead of falsely dropping to 0.
-    const attention = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false, filter: "attention" });
-    expect(attention.allFullPaths).toHaveLength(0);
-    expect(attention.pools).toHaveLength(1);
-    expect(attention.pools[0].admittedRouteCount).toBe(1);
-
-    // Compatibility: activeRelays-only route (without activeRelayIds) outside entryFilter still counts via lightweight full-pool check
     const compatInv: Inventory = {
-      ...inv,
+      ...baseInv,
       routes: [
         {
           id: "rt-pooled-compat-e1",
@@ -948,17 +513,9 @@ describe("observatory evaluation and three-column topology model", () => {
         },
       ],
     };
-    const scopedModel = buildTopologyModel({
-      inventory: compatInv,
-      names,
-      latencies: new Map(),
-      now,
-      latencyFailed: false,
-      filter: "all",
-      entryFilter: "e2",
-    });
-    expect(scopedModel.pools).toHaveLength(1);
-    expect(scopedModel.pools[0].admittedRouteCount).toBe(1);
+    const compatModel = buildTopologyModel({ inventory: compatInv, names, latencies: new Map(), now, latencyFailed: false });
+    expect(compatModel.pools).toHaveLength(1);
+    expect(compatModel.pools[0].admittedRouteCount).toBe(1);
   });
 
   it("buildRouteOverview derives direct and pooled groups and lists unbound pools separately", () => {
@@ -1023,7 +580,7 @@ describe("observatory evaluation and three-column topology model", () => {
       }),
     );
 
-    const model = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false, filter: "all" });
+    const model = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false });
     const overview = buildRouteOverview(model, names, inv);
 
     expect(overview.directGroupCount).toBe(3);
@@ -1087,7 +644,7 @@ describe("observatory evaluation and three-column topology model", () => {
         },
       ],
     };
-    const coexModel = buildTopologyModel({ inventory: coexInv, names, latencies, now, latencyFailed: false, filter: "all" });
+    const coexModel = buildTopologyModel({ inventory: coexInv, names, latencies, now, latencyFailed: false });
     const coexOverview = buildRouteOverview(coexModel, names, coexInv);
     expect(coexOverview.pooledGroupCount).toBe(1);
     expect(coexOverview.totalRouteCount).toBe(17);
@@ -1206,7 +763,7 @@ describe("observatory evaluation and three-column topology model", () => {
       [latencyKey("e-split", "l-v4", 24000), { entryId: "e-split", landingId: "l-v4", port: 24000, state: "ready", latencyMs: 31, samples: 3, checkedAt: new Date(now - 2_000).toISOString() }],
     ]);
 
-    const model = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false, filter: "all" });
+    const model = buildTopologyModel({ inventory: inv, names, latencies, now, latencyFailed: false });
     const overview = buildRouteOverview(model, names, inv);
 
     // The two IPv4 split legs count as one grant.
@@ -1266,7 +823,7 @@ describe("observatory evaluation and three-column topology model", () => {
     expect(summarizePooledRoute(offlineRoute, offlineInventory, now)).toMatchObject({
       blockedByEmptyPool: true, awaitingAdmission: false,
     });
-    const offlineTopology = buildTopologyModel({ inventory: offlineInventory, names, latencies, now, latencyFailed: false, filter: "all" });
+    const offlineTopology = buildTopologyModel({ inventory: offlineInventory, names, latencies, now, latencyFailed: false });
     const offlinePool = buildRouteOverview(offlineTopology, names, offlineInventory)
       .configuredPools.find((pool) => pool.poolId === "pool-blocked-online");
     expect(offlinePool).toMatchObject({ statusKind: "unavailable", availableMemberCount: 0 });
@@ -1275,7 +832,7 @@ describe("observatory evaluation and three-column topology model", () => {
       ...inv,
       routes: inv.routes.map((route) => route.id === "rt-pool-blocked" ? { ...route, state: "reconciling" } : route),
     };
-    const syncingTopology = buildTopologyModel({ inventory: syncingInventory, names, latencies, now, latencyFailed: false, filter: "all" });
+    const syncingTopology = buildTopologyModel({ inventory: syncingInventory, names, latencies, now, latencyFailed: false });
     const syncingPool = buildRouteOverview(syncingTopology, names, syncingInventory)
       .groups.find((group) => group.kind === "pooled" && group.poolId === "pool-blocked-online");
     expect(syncingPool).toMatchObject({ blockedRouteCount: 0, unverifiedRouteCount: 1 });
@@ -1287,7 +844,7 @@ describe("observatory evaluation and three-column topology model", () => {
           ? { ...pool, members: pool.members.map((member) => ({ ...member, ...excluded })) }
           : pool),
       };
-      const blockedTopology = buildTopologyModel({ inventory: blockedInventory, names, latencies, now, latencyFailed: false, filter: "all" });
+      const blockedTopology = buildTopologyModel({ inventory: blockedInventory, names, latencies, now, latencyFailed: false });
       const excludedPool = buildRouteOverview(blockedTopology, names, blockedInventory)
         .groups.find((group) => group.kind === "pooled" && group.poolId === "pool-blocked-online");
       expect(excludedPool).toMatchObject({ blockedRouteCount: 1, unverifiedRouteCount: 0 });
@@ -1312,7 +869,7 @@ describe("observatory evaluation and three-column topology model", () => {
       [latencyKey("e-split", "l-v6", 24000), { entryId: "e-split", landingId: "l-v6", port: 24000, state: "unavailable", samples: 0 }],
     ]);
     const offlineOverview = buildRouteOverview(
-      buildTopologyModel({ inventory: offlineInv, names, latencies: offlineLatencies, now, latencyFailed: false, filter: "all" }),
+      buildTopologyModel({ inventory: offlineInv, names, latencies: offlineLatencies, now, latencyFailed: false }),
       names,
       offlineInv,
     );
@@ -1422,12 +979,13 @@ describe("topology drag-to-pool candidate helpers", () => {
     const now = Date.parse("2026-11-29T00:00:00Z");
     const inv = sampleInventory(now);
     const names = new Map(inv.nodes.map((n) => [n.id, n.name]));
-    const model = buildTopologyModel({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false, filter: "all" });
-    expect(model.pools.length).toBeGreaterThan(0);
-    const pool = model.pools[0];
-    expect(findPoolAtSvgPoint(model.pools, pool.x + pool.width / 2, pool.y + pool.height / 2)?.id).toBe(pool.id);
-    expect(findPoolAtSvgPoint(model.pools, pool.x - 4, pool.y + 4, 6)?.id).toBe(pool.id);
-    expect(findPoolAtSvgPoint(model.pools, pool.x - 20, pool.y - 20, 6)).toBeNull();
+    const layout = buildCorridorTopologyLayout({ inventory: inv, names, latencies: new Map(), now, latencyFailed: false });
+    const hubs = layout.corridors.flatMap((c) => (c.hub ? [c.hub] : []));
+    expect(hubs.length).toBeGreaterThan(0);
+    const pool = hubs[0];
+    expect(findPoolAtSvgPoint(hubs, pool.x + pool.width / 2, pool.y + pool.height / 2)?.id).toBe(pool.id);
+    expect(findPoolAtSvgPoint(hubs, pool.x - 4, pool.y + 4, 6)?.id).toBe(pool.id);
+    expect(findPoolAtSvgPoint(hubs, pool.x - 20, pool.y - 20, 6)).toBeNull();
   });
 });
 
