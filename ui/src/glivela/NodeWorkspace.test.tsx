@@ -111,8 +111,13 @@ it("deduplicates same physical host via verifiable entry endpoint.nodeId, never 
   const nav = div.querySelector("nav")!;
   await act(async () => button(nav, "诊断").click());
   expect(diagnostics.textContent).toContain("临时停用节点角色：1 个");
-  await act(async () => button(diagnostics, "未就绪节点角色：2 个（查看主机）").click());
+  await act(async () => button(diagnostics, "2 个待核验角色，涉及 1 台主机").click());
   expect(hostIds()).toEqual(["land-other"]);
+  const pendingHost = div.querySelector<HTMLButtonElement>('tr[data-node-id="land-other"] button.gl-node-name')!;
+  await act(async () => pendingHost.click());
+  const pendingRoles = document.querySelector<HTMLElement>('section[aria-label="待核验角色"]')!;
+  expect([...pendingRoles.querySelectorAll("li")].map((item) => item.textContent?.split(" · ")[0])).toEqual(["入口", "落地 / 中转"]);
+  await act(async () => document.querySelector<HTMLButtonElement>(".gl-node-drawer [data-slot='sheet-close']")!.click());
   await act(async () => button(nav, "诊断").click());
   await act(async () => button(diagnostics, "查看节点状态与网络优化").click());
   expect(hostIds()).toEqual(["land-other", "land-sg"]);

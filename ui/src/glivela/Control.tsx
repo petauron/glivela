@@ -653,6 +653,7 @@ export function GlivelaControl({
   const [pauseNode, setPauseNode] = useState("");
   const [createdAccountId, setCreatedAccountId] = useState("");
   const [singleHopGuide, setSingleHopGuide] = useState(false);
+  const dismissSingleHopGuide = useCallback(() => setSingleHopGuide(false), []);
   const nodeRouteTrigger = useRef<HTMLButtonElement>(null);
   const restoreNodeRouteFocus = useRef(false);
   const [routeListRequest, setRouteListRequest] = useState<RouteListRequest>();
@@ -751,6 +752,7 @@ export function GlivelaControl({
       if (operation === "accounts") {
         const accountId = (body as { id: string }).id;
         setPage("accounts");
+        setSingleHopGuide(false);
         setCreatedAccountId(accountId);
         if (inventory?.accounts.length === 0) {
           setFocusAccountRequest({
@@ -812,7 +814,7 @@ export function GlivelaControl({
       return;
     }
     closeDialog();
-    openSubscriptions();
+    navigateTo("accounts");
     setSingleHopGuide(true);
   };
   const canStartFirstAccount =
@@ -825,12 +827,9 @@ export function GlivelaControl({
     );
   const diagnosticSummary = useMemo(() => {
     const attentionRoutes: DiagnosticRoute[] = [];
-    if (!inventory) return { pausedNodes: 0, notReadyNodes: 0, attentionRoutes };
+    if (!inventory) return { pausedNodes: 0, attentionRoutes };
     const pausedNodes = inventory.runtimes.filter((rt) =>
       isSuspensionActive(inventory.availability?.nodes[rt.id], latency.now),
-    ).length;
-    const notReadyNodes = inventory.runtimes.filter(
-      (rt) => !isSuspensionActive(inventory.availability?.nodes[rt.id], latency.now) && !rt.runtimeReady,
     ).length;
     const sampleIndex = indexTwoHopLatencies(latency.values);
     const landingGroups = new Map((inventory.landingGroups ?? []).map((group) => [group.id, group]));
@@ -888,7 +887,7 @@ export function GlivelaControl({
       });
     }
     attentionRoutes.sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad"));
-    return { pausedNodes, notReadyNodes, attentionRoutes };
+    return { pausedNodes, attentionRoutes };
   }, [inventory, latency.now, latency.values, names, privacy, regions]);
   const routeAttention = useMemo(
     () => new Map<string, RouteAttention>(diagnosticSummary.attentionRoutes.map(
@@ -909,16 +908,20 @@ export function GlivelaControl({
   const hostCounts = useMemo(() => {
     let readyCount = 0;
     const pendingIds = new Set<string>();
+    let pendingRoleCount = 0;
     let partiallyPausedCount = 0;
     let pausedCount = 0;
     for (const host of hostGroups) {
       const status = summarizePhysicalHost(host.runtimes, inventory?.availability, latency.now);
-      if (status.pendingRoleCount > 0) pendingIds.add(host.id);
+      if (status.pendingRoleCount > 0) {
+        pendingIds.add(host.id);
+        pendingRoleCount += status.pendingRoleCount;
+      }
       else if (status.kind === "ready") readyCount++;
       else if (status.kind === "paused") pausedCount++;
       else partiallyPausedCount++;
     }
-    return { readyCount, pendingIds, pausedCount, partiallyPausedCount };
+    return { readyCount, pendingIds, pendingRoleCount, pausedCount, partiallyPausedCount };
   }, [hostGroups, inventory?.availability, latency.now]);
 
   const nodeSubtitle = inventory ? (
@@ -1248,13 +1251,10 @@ export function GlivelaControl({
             />
           </div>
           <div className="gl-tab-body" hidden={page !== "accounts"}>
-            {singleHopGuide ? (
-              <p className="gl-message" role="note">
-                单跳由同一台入口接入和出网。在现有账户点「查看订阅状态」核对已授权入口；需要授权其他入口时，点「新增账户」并勾选对应入口。
-              </p>
-            ) : null}
             <AccountWorkspace
               inventory={inventory}
+              singleHopGuide={singleHopGuide}
+              onDismissSingleHopGuide={dismissSingleHopGuide}
               active={page === "accounts" && panelVisible}
               disabled={disabled}
               save={change}
@@ -1330,12 +1330,12 @@ export function GlivelaControl({
               </p>
               <div className="gl-diag-summary-strip">
                 <span>需关注的启用线路：{routeAttention.size} 条</span>
-                {diagnosticSummary.notReadyNodes > 0 ? (
+                {hostCounts.pendingRoleCount > 0 ? (
                   <Button type="button" variant="link" size="sm" onClick={() => {
                     navigateTo("nodes");
                     setPendingHostsOnly(true);
-                  }}>未就绪节点角色：{diagnosticSummary.notReadyNodes} 个（查看主机）</Button>
-                ) : <span>未就绪节点角色：0 个</span>}
+                  }}>{hostCounts.pendingRoleCount} 个待核验角色，涉及 {hostCounts.pendingIds.size} 台主机</Button>
+                ) : <span>待核验角色：0 个</span>}
                 <span>临时停用节点角色：{diagnosticSummary.pausedNodes} 个</span>
               </div>
               {diagnosticSummary.attentionRoutes.length > 0 ? (

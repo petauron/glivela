@@ -507,11 +507,28 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(container.textContent).not.toContain("synthetic-first-account-token");
     expect(linkReads).toBe(0);
 
-    await act(async () => findNavButton(container, "线路").click());
-    await act(async () => findButtonByText(container.querySelector(".gl-page-actions")!, "新增线路").click());
-    await act(async () => findButtonByText(document.body, "单跳 · 一台节点").click());
-    await flush();
+    const openSingleHopGuide = async () => {
+      await act(async () => findNavButton(container, "线路").click());
+      await act(async () => findButtonByText(container.querySelector(".gl-page-actions")!, "新增线路").click());
+      await act(async () => findButtonByText(document.body, "单跳 · 一台节点").click());
+      await flush();
+    };
+    await openSingleHopGuide();
     expect(container.textContent).toContain("单跳由同一台入口接入和出网");
+    expect(container.querySelector('[aria-label="账户详情"]')?.getAttribute("data-mobile-open")).toBe("false");
+    await act(async () => findButtonByText(container.querySelector(".gl-accounts")!, "编辑配置").click());
+    expect(container.querySelector('[aria-label="单跳订阅引导"]')).toBeNull();
+    expect(container.querySelector('[aria-label="账户详情"]')?.getAttribute("data-mobile-open")).toBe("true");
+    await openSingleHopGuide();
+    const guide = container.querySelector('[aria-label="单跳订阅引导"]')!;
+    expect(guide.textContent).toContain("独立的订阅链接和用量记录");
+    await act(async () => findButtonByText(guide, "新增独立账户").click());
+    const independentAccount = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(independentAccount.textContent).toContain("独立的订阅链接和用量记录");
+    await act(async () => independentAccount.querySelector<HTMLButtonElement>('[data-slot="sheet-close"]')!.click());
+    await act(async () => findButtonByText(guide, "查看现有订阅").click());
+    await flush();
+    expect(document.activeElement).toBe(subscription.querySelector("h3"));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(linkReads).toBe(0);
 

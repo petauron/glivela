@@ -6,6 +6,9 @@ uses that order after the client refreshes its subscription. The link-list
 format uses the same relative order for the proxy kinds it supports. `DIRECT`
 remains last.
 
+Use **线路概览 → 单跳代理** or **账户与订阅 → 订阅访问 → 单跳入口发布状态**
+to compare authorized entries with the account's publishable proxies.
+
 Names are display-only. Order is keyed by the existing native credential and
 protocol or route ID (historical client-chain IDs remain read-only compatible
 after client-side chain retirement). Saving changes only account presentation
@@ -16,8 +19,9 @@ traffic. Consistent controller backups already contain this business file.
 The administrator-only `POST /v1/admin/subscription-order` reads the account's
 actual published inventory with `{ "accountId": "account-example" }`. It returns
 `revision` as a decimal string, a metadata-only `inventory` fingerprint, and
-`items` containing stable IDs, names, kinds and protocols, never connection keys
-or subscription URLs. Saving adds `expectedRevision`, that `inventory`, and an
+`items` containing stable IDs, names, kinds, protocols, and an optional `entryId`
+for native proxies. The response excludes connection keys and subscription URLs.
+Saving adds `expectedRevision`, that `inventory`, and an
 `ids` array containing each currently visible item exactly once. Stale revisions,
 changed publication inventories, duplicates and foreign IDs are refused.
 

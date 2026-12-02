@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Layers, List, Network, Plus, RefreshCw, Settings2, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { SelectControl } from "@/components/SelectControl";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import type { RouteLatency } from "./RouteLatency";
 import type { SpeedBody, SpeedList } from "./LinkSpeed";
@@ -45,7 +46,8 @@ import type { RouteListRequest } from "./node-routes";
 import { RouteWorkspace } from "./RouteWorkspace";
 import { LandingGroupWorkspace, landingGroupTopology } from "./LandingGroups";
 import type { RouteCanvasPreset } from "./route-canvas-model";
-import { accountDisplayLabel, type RouteAttention } from "./route-delivery";
+import { accountDisplayLabel, type RouteAttention, type SubscriptionOrderView } from "./route-delivery";
+import { singleHopPublication, SingleHopPublishStatus } from "./SingleHopPublication";
 import { usePrivacy } from "./PrivacyContext";
 
 export type RouteWorkspaceView = "overview" | "list" | "topology" | "manage";
@@ -138,6 +140,38 @@ export function RelayPoolWorkspace({
   const manage = useControlRequest();
   const [uncontrolledView, setUncontrolledView] = useState<RouteWorkspaceView>(defaultView);
   const view: RouteWorkspaceView = controlledView ?? uncontrolledView;
+  const [nativeExpanded, setNativeExpanded] = useState(false);
+  const [nativeAccountId, setNativeAccountId] = useState("");
+  const [nativeReadSeq, setNativeReadSeq] = useState(0);
+  const [nativeRead, setNativeRead] = useState<{ key: string; phase: "loading" | "loaded" | "error"; view?: SubscriptionOrderView }>();
+  const nativeAccounts = inventory.accounts.filter(({ entryIds }) => entryIds?.length);
+  const nativeAccount = nativeAccounts.length === 1
+    ? nativeAccounts[0]
+    : nativeAccounts.find(({ account }) => account.id === nativeAccountId);
+  const selectedNativeId = nativeAccount?.account.id;
+  const nativeReadKey = nativeAccount
+    ? `${nativeAccount.account.id}/${nativeAccount.account.desiredRevision}/${inventory.availability?.revision ?? ""}/${inventorySnapshotSeq ?? 0}/${nativeReadSeq}`
+    : undefined;
+  const currentNativeRead = nativeRead?.key === nativeReadKey ? nativeRead : undefined;
+  const nativeItems = currentNativeRead?.phase === "loaded" ? currentNativeRead.view?.items : undefined;
+  const nativePublication = useMemo(() => singleHopPublication(nativeItems), [nativeItems]);
+  const canReadNative = effectiveNetworkActive && inventory.state === "owned" && nativeExpanded && view !== "manage";
+  useEffect(() => {
+    if (!canReadNative || !selectedNativeId || !nativeReadKey) {
+      setNativeRead(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    setNativeRead({ key: nativeReadKey, phase: "loading" });
+    void manage<SubscriptionOrderView>("subscription-order", { accountId: selectedNativeId }, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) setNativeRead({ key: nativeReadKey, phase: "loaded", view: result });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setNativeRead({ key: nativeReadKey, phase: "error" });
+      });
+    return () => controller.abort();
+  }, [canReadNative, manage, nativeReadKey, selectedNativeId]);
   const nativeEntries = useMemo(() => {
     const byEntry = new Map<string, string[]>();
     for (const { account, entryIds } of inventory.accounts) {
@@ -527,13 +561,26 @@ export function RelayPoolWorkspace({
       </div>
 
       {view !== "manage" && nativeEntries.length > 0 ? (
-        <details className="gl-context-details gl-native-entries">
+        <details className="gl-context-details gl-native-entries" open={nativeExpanded}
+          onToggle={(event) => setNativeExpanded(event.currentTarget.open)}>
           <summary>
             <strong>单跳代理</strong>
             <small>入口兼作出口</small>
             <span>{nativeEntries.length} 个账户已授权入口</span>
           </summary>
-          <p>这里统计获得账户授权的入口。实际发布状态见对应账户的订阅清单。</p>
+          <p>入口获授权后，按账户核对本次读取的订阅发布状态。</p>
+          <div className="gl-overview-actions">
+            {nativeAccounts.length > 1 ? (
+              <SelectControl aria-label="核对单跳发布的账户" value={selectedNativeId ?? ""} onValueChange={setNativeAccountId}
+                placeholder="选择账户" options={nativeAccounts.map(({ account }) => ({ value: account.id, label: accountLabelFor(account.id) }))}/>
+            ) : null}
+            {nativeAccount ? (
+              <Button type="button" size="sm" variant="outline" disabled={!canReadNative || currentNativeRead?.phase === "loading"}
+                onClick={() => setNativeReadSeq((seq) => seq + 1)}>重新读取发布状态</Button>
+            ) : null}
+          </div>
+          {currentNativeRead?.phase === "loading" ? <p role="status">正在读取订阅清单…</p> : null}
+          {currentNativeRead?.phase === "error" ? <p role="status">订阅清单读取失败，可重新读取发布状态。</p> : null}
           <ul className="gl-overview-route-list" aria-label="已配置的单跳代理">
             {nativeEntries.map(([entryId, accountIds]) => (
               <li className="gl-overview-route-row" key={entryId}>
@@ -541,18 +588,18 @@ export function RelayPoolWorkspace({
                 <div className="gl-native-entry-accounts">
                   {accountIds.map((accountId) => {
                     const label = accountLabelFor(accountId);
-                    return onOpenAccountSubscription ? (
-                      <Button
-                        key={accountId}
-                        type="button"
-                        variant="link"
-                        size="sm"
-                        aria-label={`查看 ${label} 的订阅`}
-                        onClick={() => onOpenAccountSubscription(accountId)}
-                      >
-                        {label}
-                      </Button>
-                    ) : <span key={accountId}>{label}</span>;
+                    return (
+                      <span key={accountId} className="gl-native-entry-account">
+                        {onOpenAccountSubscription ? (
+                          <Button type="button" variant="link" size="sm" aria-label={`查看 ${label} 的订阅`}
+                            onClick={() => onOpenAccountSubscription(accountId)}>{label}</Button>
+                        ) : label}
+                        {nativeAccount && accountId === selectedNativeId ? (
+                          <SingleHopPublishStatus inventory={inventory} account={nativeAccount} entryId={entryId}
+                            publication={nativePublication} now={latency.now}/>
+                        ) : null}
+                      </span>
+                    );
                   })}
                 </div>
               </li>

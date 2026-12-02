@@ -392,7 +392,22 @@ function NodeDetails({ node, inventory, quality, agents = [], sites = [], onBind
   const [selectedAgent, setSelectedAgent] = useState(binding?.centerAgentId ?? "");
   const siteRegions = new Map(sites.map(site => [site.id, siteRegionCode(site)]));
   const relatedCount = onOpenHostRoutes ? relatedRoutesForHost(inventory, node.runtimes).size : 0;
+  const pendingRoles = node.runtimes.filter((runtime) =>
+    !runtime.runtimeReady && !isSuspensionActive(inventory.availability?.nodes[runtime.id], props.now),
+  );
   return <div className="gl-overview-detail">
+    {pendingRoles.length > 0 ? (
+      <section aria-label="待核验角色" className="gl-overview-runtime">
+        <h3>待核验角色（{pendingRoles.length}）</h3>
+        <ul className="gl-overview-route-list">
+          {pendingRoles.map((runtime) => (
+            <li key={runtime.id}>
+              {runtime.role === "entry" ? "入口" : "落地 / 中转"} · {privacy.nodeName(runtime.id, props.names.get(runtime.id))}
+            </li>
+          ))}
+        </ul>
+      </section>
+    ) : null}
     {onOpenHostRoutes ? <div>
       {relatedCount > 0
         ? <Button type="button" variant="outline" onClick={() => onOpenHostRoutes(node.id)}>查看关联线路（{relatedCount}）</Button>

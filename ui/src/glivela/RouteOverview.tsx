@@ -408,7 +408,7 @@ function configuredPoolSummary(pool: RouteOverviewConfiguredPool): {
 
   if (group.healthyRouteCount === total) {
     return {
-      statusText: range ? `已接入 · 探活通过 ${range}` : "已接入 · 探活通过",
+      statusText: range ? `已接入 · 探活通过 · 各线路最快路径 ${range}` : "已接入 · 探活通过",
       tone: "good",
       countsText: countParts.join(" · "),
       actionLabel: "查看线路",
@@ -986,6 +986,10 @@ export function RouteOverview({
             const expanded = expandedId === group.id;
 
             const headline = directGroupHeadline(group);
+            const hasLatency = group.edges.some((edge) =>
+              edge.latencyMs != null && Number.isFinite(edge.latencyMs) &&
+              directEdgeStatus(edge).showSampleAge && edge.latencyState !== "unreachable",
+            );
             const allSplit = group.splitEdgeCount === group.edges.length;
             const hasSplit = group.splitEdgeCount > 0;
             const countText = allSplit
@@ -1034,7 +1038,7 @@ export function RouteOverview({
                       {headline.text}
                     </span>
                     <span className="gl-overview-toggle-hint">
-                      {expanded ? "收起明细" : "查看来源与延迟"}
+                      {expanded ? "收起明细" : hasLatency ? "查看来源与延迟" : "查看来源与核验状态"}
                     </span>
                   </div>
                 </button>

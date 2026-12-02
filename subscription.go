@@ -49,6 +49,7 @@ type NativeEntry struct {
 // SubscriptionItem identifies an actual selectable output without its credential.
 type SubscriptionItem struct {
 	ID       string       `json:"id"`
+	EntryID  string       `json:"entryId,omitempty"`
 	Kind     string       `json:"kind"`
 	Name     string       `json:"name"`
 	Protocol ProtocolKind `json:"protocol"`
@@ -91,12 +92,14 @@ func resolveSubscription(entries []NativeEntry, accountID string, mode Publishin
 		for _, entry := range entries {
 			if entry.Protocol == protocol && sameProtocolLinkIdentity(line, entry.Link, protocol) {
 				item.ID = "native/" + string(protocol) + "/" + entry.Material.Credential.ID
+				item.EntryID = entry.Material.Credential.EntryID
 				break
 			}
 		}
 		for _, route := range routes {
 			if route.Grant.Publishable() && sameProtocolLinkIdentity(line, route.RouteLink, protocol) {
 				item.ID, item.Kind = "route/"+route.Grant.ID, "route"
+				item.EntryID = ""
 				break
 			}
 		}
