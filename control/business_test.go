@@ -114,6 +114,10 @@ func TestControllerLoadsOwnedBusinessWithoutLeakingSecrets(t *testing.T) {
 			t.Fatal("private business material in management response")
 		}
 	}
+	beforeJSON, marshalErr := json.Marshal(s.business.material)
+	if marshalErr != nil {
+		t.Fatal(marshalErr)
+	}
 	view.Accounts[0].Account.DisplayName = "changed"
 	view.Accounts[0].Usage[0].Observed++
 	view.Accounts[0].Traffic["credential-example"] = glivela.ImportTrafficCounters{}
@@ -126,11 +130,7 @@ func TestControllerLoadsOwnedBusinessWithoutLeakingSecrets(t *testing.T) {
 	if marshalErr != nil {
 		t.Fatal(marshalErr)
 	}
-	originalJSON, marshalErr := json.Marshal(m)
-	if marshalErr != nil {
-		t.Fatal(marshalErr)
-	}
-	if !bytes.Equal(observedJSON, originalJSON) {
+	if !bytes.Equal(observedJSON, beforeJSON) {
 		t.Fatal("view mutation changed private state")
 	}
 	if s.LoadBusiness(key) == nil {
