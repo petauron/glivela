@@ -595,6 +595,7 @@ tr[data-selected="true"] .gl-node-symbol{color:var(--gl-accent);}
 .gl-native-entries summary :is(small,span),.gl-native-entry-accounts{color:var(--gl-muted);}
 .gl-native-entries .gl-overview-route-list{margin-top:10px;}
 .gl-native-entry-accounts{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;}
+.gl-native-entry-account{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;}
 .gl-native-entry-accounts button{height:auto;min-height:44px;padding:4px 0;white-space:normal;text-align:left;}
 .gl-route-overview{display:flex;flex-direction:column;gap:14px;min-width:0;}
 .gl-overview-pools-section{display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1px solid var(--gl-line);border-radius:var(--radius);background:color-mix(in srgb,var(--gl-panel) 35%,var(--gl-bg));min-width:0;}

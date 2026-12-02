@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { UserRound, X, ExternalLink, Link2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { SelectControl } from "@/components/SelectControl";
 import { PlanEditor } from "./ControlForms";
+import { NodeLabel } from "./NodeLabel";
+import { singleHopPublication, SingleHopPublishStatus } from "./SingleHopPublication";
 import { SubscriptionAccess } from "./SubscriptionAccess";
 import { SubscriptionOrderEditor } from "./SubscriptionOrder";
 import { amount, formatNodeWithFlag, used } from "./control-format";
@@ -25,6 +28,7 @@ type Save = (operation: string, body: unknown) => Promise<boolean>;
 
 export function AccountWorkspace({
   inventory,
+  singleHopGuide = false,
   active,
   disabled,
   save,
@@ -46,6 +50,7 @@ export function AccountWorkspace({
   onCreate,
 }: {
   inventory: Inventory;
+  singleHopGuide?: boolean;
   active: boolean;
   disabled: boolean;
   save: Save;
@@ -83,6 +88,8 @@ export function AccountWorkspace({
   const [orderDirty, setOrderDirty] = useState(false);
   const [orderStatus, setOrderStatus] = useState<SubscriptionOrderStatus>();
   const [syncingAll, setSyncingAll] = useState(false);
+  const [guideAccountId, setGuideAccountId] = useState("");
+  const guideHeadingRef = useRef<HTMLHeadingElement>(null);
   const lastHandledFocusSeq = useRef(0);
   const subscriptionSectionRef = useRef<HTMLElement | null>(null);
   const subscriptionHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -109,6 +116,13 @@ export function AccountWorkspace({
   const current = selected
     ? inventory.accounts.find((a) => a.account.id === selected)
     : inventory.accounts[0];
+  const guideAccount = inventory.accounts.length === 1
+    ? inventory.accounts[0]
+    : inventory.accounts.find(({ account }) => account.id === guideAccountId);
+
+  useEffect(() => {
+    if (active && singleHopGuide) guideHeadingRef.current?.focus();
+  }, [active, singleHopGuide]);
 
   const select = useCallback(
     (id: string) => {
@@ -285,6 +299,7 @@ export function AccountWorkspace({
       ? currentOrderMatchesAccount.view?.items
       : undefined;
   const accountPublishableCount = publishedItems?.length ?? 0;
+  const nativePublication = useMemo(() => singleHopPublication(publishedItems), [publishedItems]);
   const publishedBreakdown = useMemo(() => {
     if (!publishedItems?.length) return "";
     const routeKindsById = new Map(inventory.routes
@@ -347,6 +362,23 @@ export function AccountWorkspace({
   return (
     <div className="gl-split">
       <div className="gl-primary">
+        {singleHopGuide && inventory.accounts.length ? (
+          <section className="gl-message" aria-label="单跳订阅引导">
+            <h2 ref={guideHeadingRef} tabIndex={-1}>单跳订阅</h2>
+            <p>单跳由同一台入口接入和出网。可以继续使用已授权入口的订阅，也可以创建独立账户。</p>
+            {inventory.accounts.length > 1 ? (
+              <SelectControl aria-label="选择现有订阅账户" value={guideAccount?.account.id ?? ""}
+                onValueChange={setGuideAccountId} placeholder="选择账户"
+                options={inventory.accounts.map(({ account }) => ({ value: account.id, label: accountLabelFor(account.id) }))}/>
+            ) : null}
+            <div className="gl-overview-actions">
+              <Button type="button" disabled={!guideAccount}
+                onClick={() => guideAccount && onOpenSubscriptionStatus(guideAccount.account.id)}>查看现有订阅</Button>
+              <Button type="button" variant="outline" disabled={disabled} onClick={onCreate}>新增独立账户</Button>
+            </div>
+            <p>新账户有独立的订阅链接和用量记录。原账户继续使用原链接。</p>
+          </section>
+        ) : null}
         {missingFocusAccountId ? (
           <div className="gl-delivery-missing-bar" role="status">
             <span>目标账户（{privacy.identifier(missingFocusAccountId)}）暂未出现在当前本地清单中，请点击刷新状态后查看。</span>
@@ -475,7 +507,7 @@ export function AccountWorkspace({
         <aside
           className="gl-inspector gl-account-inspector"
           data-account-id={current.account.id}
-          data-mobile-open={!!selected}
+          data-mobile-open={!!selected && !singleHopGuide}
           aria-label="账户详情"
         >
           <header>
@@ -603,6 +635,24 @@ export function AccountWorkspace({
                   ) : null}
                 </div>
               )}
+
+              {current.entryIds?.length ? (
+                <details className="gl-context-details gl-native-entries">
+                  <summary>
+                    <strong>单跳入口发布状态</strong>
+                    <span>{current.entryIds.length} 个已授权入口</span>
+                  </summary>
+                  <ul className="gl-overview-route-list" aria-label="本账户的单跳入口发布状态">
+                    {current.entryIds.map((entryId) => (
+                      <li className="gl-overview-route-row" key={entryId}>
+                        <strong><NodeLabel name={resolvedNames.get(entryId) ?? privacy.nodeName(entryId)} regionCode={regions?.get(entryId)} /></strong>
+                        <SingleHopPublishStatus inventory={inventory} account={current} entryId={entryId}
+                          publication={nativePublication} now={now ?? Date.now()}/>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
 
               {trackedPublishChecks.length > 0 ? (
                 <ul className="gl-sub-tracked-list" aria-label="目标线路的订阅发布核对">

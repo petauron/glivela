@@ -29,6 +29,7 @@ export type RecentRouteDelivery = {
 
 export type SubscriptionOrderItem = {
   id: string;
+  entryId?: string;
   name: string;
   kind: string;
   protocol: string;

@@ -251,7 +251,7 @@ function pooledCandidateEndToEnd(
   if (routeState === "policy-disabled") return { text: "策略停用", tone: "warning" };
   if (routeState === "unverified") return { text: "待节点确认", tone: "warning" };
   if (path.telemetry.state === "healthy" && path.telemetry.delayMs != null) {
-    return { text: `端到端 ${formatCompactLatencyMs(path.telemetry.delayMs)}`, tone: "good" };
+    return { text: `候选路径端到端 ${formatCompactLatencyMs(path.telemetry.delayMs)}`, tone: "good" };
   }
   if (path.telemetry.state === "unhealthy") return { text: "探活失败", tone: "bad" };
   if (path.telemetry.state === "stale") {
@@ -495,8 +495,10 @@ export function DirectRouteChainCard({
               {formatSampleAge(edge.checkedAt, now)}
             </small>
           ) : null}
-          {onOpenRouteDetail && status.tone !== "good" ? (
-            <Button type="button" variant="link" size="sm" onClick={() => onOpenRouteDetail(edge.route, edge.landingId)}>
+          {onOpenRouteDetail ? (
+            <Button type="button" variant="link" size="sm"
+              aria-label={`查看 ${entryName} → ${landingName}${qualifier ? `（${qualifier}）` : ""} 线路详情`}
+              onClick={() => onOpenRouteDetail(edge.route, edge.landingId)}>
               查看线路详情
             </Button>
           ) : null}

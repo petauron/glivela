@@ -132,11 +132,20 @@ function fixtureInventory(now: number): Inventory {
 it("shows configured native entries independently of forwarded routes", async () => {
   const now = Date.parse("2026-11-28T12:00:00Z");
   const inventory = fixtureInventory(now);
-  const nativeAccount = { ...inventory.accounts[0], entryIds: ["entry-a"] };
-  const nativeOnly = { ...inventory, accounts: [nativeAccount], routes: [], relayPools: [] };
+  const nativeAccount = { ...inventory.accounts[0], entryIds: ["entry-a", "entry-old"] };
+  const nativeOnly = {
+    ...inventory, accounts: [nativeAccount], routes: [], relayPools: [],
+    availability: { revision: "1", nodes: { "entry-old": { reason: "maintenance", changedAt: "" } } },
+  };
   const names = new Map(inventory.nodes.map(({ id, name }) => [id, name]));
   const openSubscription = vi.fn();
   const save = vi.fn(async () => true);
+  let withEntryId = true;
+  const fetch = vi.fn(async () => new Response(JSON.stringify({
+    revision: "0", inventory: "opaque", available: true,
+    items: [{ id: "native/vless-reality/base-credential", entryId: withEntryId ? "entry-a" : undefined, name: "Published Alias", kind: "native", protocol: "vless-reality" }],
+  }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  vi.stubGlobal("fetch", fetch);
   const latency = { values: new Map<string, RouteLatency>(), now, error: "" };
   const div = document.createElement("div");
   document.body.append(div);
@@ -151,23 +160,37 @@ it("shows configured native entries independently of forwarded routes", async ()
     await render(nativeOnly);
     const nativeDetails = div.querySelector<HTMLDetailsElement>(".gl-native-entries")!;
     expect(nativeDetails.querySelector("summary strong")?.textContent).toBe("单跳代理");
-    expect(nativeDetails.querySelector("summary span")?.textContent).toBe("1 个账户已授权入口");
+    expect(nativeDetails.querySelector("summary span")?.textContent).toBe("2 个账户已授权入口");
+    expect(fetch).not.toHaveBeenCalled();
     expect(div.querySelector('[data-group-kind="direct"]')).toBeNull();
-    await act(async () => { nativeDetails.querySelector("summary")!.click(); });
+    await act(async () => {
+      nativeDetails.querySelector("summary")!.click();
+      nativeDetails.dispatchEvent(new Event("toggle"));
+    });
     expect(nativeDetails.open).toBe(true);
     expect(nativeDetails.textContent).toContain("Entry Alpha");
     expect(nativeDetails.textContent).not.toContain("Direct Exit");
+    const published = [...nativeDetails.querySelectorAll("li")].find((row) => row.textContent?.includes("Entry Alpha"))!;
+    const paused = [...nativeDetails.querySelectorAll("li")].find((row) => row.textContent?.includes("Entry Legacy"))!;
+    expect(published.textContent).toContain("可发布 · VLESS");
+    expect(paused.textContent).toContain("未列入订阅 · 入口临时停用");
+    expect(fetch.mock.calls).toHaveLength(1);
+    withEntryId = false;
+    const reload = [...nativeDetails.querySelectorAll("button")].find((button) => button.textContent === "重新读取发布状态")!;
+    await act(async () => reload.click());
+    expect(published.textContent).toContain("发布状态待确认");
+    expect(paused.textContent).toContain("发布状态待确认");
     await act(async () => { nativeDetails.querySelector<HTMLButtonElement>('button[aria-label="查看 Primary 的订阅"]')!.click(); });
     expect(openSubscription).toHaveBeenCalledWith("acct-1");
     expect(save).not.toHaveBeenCalled();
 
     await render({ ...inventory, accounts: [nativeAccount] });
-    expect(nativeDetails.querySelector("summary")?.textContent).toContain("1 个账户已授权入口");
+    expect(nativeDetails.querySelector("summary")?.textContent).toContain("2 个账户已授权入口");
     expect(div.querySelector('[data-group-kind="direct"]')?.textContent).toContain("双跳代理");
     await openWorkspaceView(div, "线路列表");
     expect(div.querySelector('[data-route-id="route-direct"] .gl-route-meta')?.textContent).toContain("双跳代理");
     expect(div.querySelector('[data-route-id="route-pooled"] .gl-route-meta')?.textContent).toContain("三跳代理");
-    expect(nativeDetails.querySelectorAll("li")).toHaveLength(1);
+    expect(nativeDetails.querySelectorAll("li")).toHaveLength(2);
   } finally {
     await act(async () => root.unmount());
     div.remove();

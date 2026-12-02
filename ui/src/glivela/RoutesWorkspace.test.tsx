@@ -512,6 +512,15 @@ describe("Unified Routes Workspace (#250)", () => {
     await act(async () => findButtonByText(document.body, "单跳 · 一台节点").click());
     await flush();
     expect(container.textContent).toContain("单跳由同一台入口接入和出网");
+    const guide = container.querySelector('[aria-label="单跳订阅引导"]')!;
+    expect(guide.textContent).toContain("独立的订阅链接和用量记录");
+    await act(async () => findButtonByText(guide, "新增独立账户").click());
+    const independentAccount = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(independentAccount.textContent).toContain("独立的订阅链接和用量记录");
+    await act(async () => independentAccount.querySelector<HTMLButtonElement>('[data-slot="sheet-close"]')!.click());
+    await act(async () => findButtonByText(guide, "查看现有订阅").click());
+    await flush();
+    expect(document.activeElement).toBe(subscription.querySelector("h3"));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(linkReads).toBe(0);
 

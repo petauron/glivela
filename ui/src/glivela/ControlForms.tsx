@@ -206,7 +206,7 @@ export function CreateAccount({ inventory, names, regions, now = Date.now(), dis
   }}><FieldGroup>
     <Field>
       <FieldLabel>名称<Input type={privacy.masked ? "password" : "text"} required value={name} disabled={disabled} placeholder="例如：家庭主账户" onChange={event => setName(event.target.value)} /></FieldLabel>
-      <FieldDescription>账户名称创建后当前不支持在线修改，请直接填写便于辨识的正式名称。</FieldDescription>
+      <FieldDescription>新账户有独立的订阅链接和用量记录。请填写便于辨识的正式名称，创建后当前不支持在线修改。</FieldDescription>
     </Field>
     {activeEndpoints.length === 0 ? (
       <div className="gl-rc-alerts" role="alert">

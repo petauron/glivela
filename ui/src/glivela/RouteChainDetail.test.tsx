@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { Inventory } from "./control-types";
 import { latencyKey, type RouteLatency } from "./RouteLatency";
+import { landingGroupTopology } from "./LandingGroups";
 import { RouteOverview } from "./RouteOverview";
 import {
   formatBytesCompact,
@@ -248,6 +249,7 @@ describe("RouteOverview inline hop-chain detail cards", () => {
 
       // Expand pooled route card and verify inline 3-hop chain + per-leg TCP + cumulative & live traffic
       const poolCard = div.querySelector('.gl-overview-card[data-group-kind="pooled"]') as HTMLElement;
+      expect(poolCard.textContent).toContain("各线路最快路径 18ms");
       await act(async () => (poolCard.querySelector("button.gl-overview-card-trigger") as HTMLButtonElement).click());
       const pooledRow = poolCard.querySelector('[data-route-id="rt-pooled"]') as HTMLElement;
       expect(pooledRow).not.toBeNull();
@@ -258,8 +260,8 @@ describe("RouteOverview inline hop-chain detail cards", () => {
       expect(pooledRow.textContent).toContain("4ms");
       expect(pooledRow.textContent).toContain("2ms");
       expect(pooledRow.textContent).toContain("★");
-      expect(pooledRow.textContent).toContain("端到端 18ms");
-      expect(pooledRow.textContent).toContain("端到端 26ms");
+      expect(pooledRow.textContent).toContain("候选路径端到端 18ms");
+      expect(pooledRow.textContent).toContain("候选路径端到端 26ms");
       expect(pooledRow.textContent).toContain("周期累计");
       expect(pooledRow.textContent).toContain("↑ 114.0 MB");
       expect(pooledRow.textContent).toContain("↓ 1.30 GB");
@@ -308,6 +310,38 @@ describe("RouteOverview inline hop-chain detail cards", () => {
       expect(maskedDirect.textContent).not.toContain("Synthetic Primary");
       expect(maskedDirect.textContent).toContain("内网 SS2022");
       expect(maskedDirect.textContent).toContain("↑ 42.60 MB");
+    } finally {
+      await act(async () => root.unmount());
+      div.remove();
+    }
+  });
+
+  it("labels verified landing-group cards by the data they show and opens each route", async () => {
+    const base = buildFixtureInventory();
+    const route = base.routes.find((item) => item.id === "rt-direct")!;
+    const inventory: Inventory = {
+      ...base,
+      landingGroups: [{ id: "lg-test", name: "Example Group", revision: "1", members: [], availableMemberIds: ["exit-sg"] }],
+      routes: [{ ...route, landingGroup: { active: true, applied: true, revision: "1",
+        primaryGroupId: "lg-test", primaryReadyIds: ["exit-sg"], ipv4ReadyIds: [] } }],
+    };
+    const names = new Map(inventory.nodes.map((node) => [node.id, node.name]));
+    const topology = landingGroupTopology(inventory, names);
+    const open = vi.fn();
+    const div = document.createElement("div");
+    document.body.append(div);
+    const root = createRoot(div);
+    try {
+      await act(async () => root.render(<RouteOverview {...topology} latencies={new Map()} now={now}
+        latencyFailed={false} onOpenTopology={vi.fn()} onOpenManage={vi.fn()} onOpenRouteDetail={open}/>));
+      const card = div.querySelector('[data-group-kind="direct"]')!;
+      const trigger = card.querySelector<HTMLButtonElement>(".gl-overview-card-trigger")!;
+      expect(trigger.textContent).toContain("查看来源与核验状态");
+      await act(async () => trigger.click());
+      const detail = card.querySelector<HTMLButtonElement>('button[aria-label$="线路详情"]')!;
+      expect(detail).toBeTruthy();
+      await act(async () => detail.click());
+      expect(open).toHaveBeenCalledWith(expect.objectContaining({ id: "rt-direct" }), "lg-test");
     } finally {
       await act(async () => root.unmount());
       div.remove();

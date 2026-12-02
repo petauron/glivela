@@ -34,9 +34,17 @@ func TestResolvedSubscriptionMatchesBothFormatsAndHiddenNative(t *testing.T) {
 			}
 			names = append(names, parsed.Fragment)
 		}
-		mihomo, _, err := RenderMihomo(entries, "account-a", FixedMode, routes, nil)
+		mihomo, items, err := RenderMihomo(entries, "account-a", FixedMode, routes, nil)
 		if err != nil {
 			t.Fatal(err)
+		}
+		for _, item := range items {
+			if item.Kind == "native" && (item.ID != "native/vless-reality/base-a" || item.EntryID != "entry-a") {
+				t.Fatalf("native inventory must retain its sort ID and identify the authorized entry: %+v", item)
+			}
+			if item.Kind == "route" && (item.ID != "route/grant-a" || item.EntryID != "") {
+				t.Fatalf("forwarding inventory changed: %+v", item)
+			}
 		}
 		var config struct {
 			Proxies []struct {
