@@ -359,9 +359,7 @@ func (policy ServerFirewall) renderObjectsWithPolicy(table, marker string, manag
 			// association. Replies retain the dedicated UID, exact interface,
 			// landing/source addresses and conntrack reply-direction checks;
 			// they cannot be constrained to the TCP control listener's port.
-			if protocol == "udp" && legacy {
-				expr = append(expr, match(payload("udp", "sport"), nftObject{"range": []int{1081, 1208}}))
-			} else if protocol == "tcp" {
+			if protocol == "tcp" {
 				expr = append(expr, match(payload("tcp", "sport"), policy.listenerPort()))
 			} else if policy.Public {
 				expr = append(expr, match(payload("udp", "sport"), policy.listenerPort()))
@@ -461,10 +459,6 @@ func (policy ServerFirewall) renderObjectsWithPolicy(table, marker string, manag
 				// EgressIP is mandatory. Its IP payload match enforces IPv4;
 				// nft strips a redundant nfproto condition on kernel read-back.
 				expr := []any{match(meta("l4proto"), protocol), match(payload("ip", "saddr"), ip)}
-				if legacy && policy.EgressIP == "" {
-					// Exact historical read/remove shape; never installed by Xray.
-					expr = []any{match(meta("nfproto"), "ipv4"), match(meta("l4proto"), protocol)}
-				}
 				rule("destinations", append(expr, nftObject{"return": nil})...)
 			}
 		}
