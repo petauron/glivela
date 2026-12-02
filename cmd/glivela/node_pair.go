@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 
 	"github.com/petauron/glivela/control"
 )
@@ -100,4 +101,28 @@ func runNodePair(ctx context.Context, cfg configuration) error {
 	first := <-done
 	cancel()
 	return errors.Join(first, <-done)
+}
+
+func rootPairDirectory(directory string) error {
+	info, err := os.Lstat(directory)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return errors.New("pair requires existing private installed state directories")
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || owner.Uid != 0 {
+		return errors.New("pair state must be root owned")
+	}
+	return nil
+}
+
+func privatePairFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 8<<20 {
+		return nil, errors.New("private bounded pairing file required")
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || owner.Uid != 0 {
+		return nil, errors.New("pairing file must be root owned")
+	}
+	return os.ReadFile(path)
 }

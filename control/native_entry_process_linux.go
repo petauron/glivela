@@ -3,6 +3,7 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,15 @@ import (
 	"syscall"
 	"time"
 )
+
+type entryCommandOutput struct{ bytes.Buffer }
+
+func (o *entryCommandOutput) Write(p []byte) (int, error) {
+	if len(p) > (1<<20)-o.Len() {
+		return 0, errors.New("control: local command output exceeds limit")
+	}
+	return o.Buffer.Write(p)
+}
 
 func nativeEntryCommand(ctx context.Context, binary string, arguments ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)

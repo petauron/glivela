@@ -529,3 +529,15 @@ func nativeWarmupPlan(desired Desired) (glivela.XrayPlan, error) {
 	}
 	return plan, nil
 }
+
+func verifyEntryConfigFile(path string, want []byte) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > maxMessage {
+		return errors.New("control: unsafe entry configuration")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(raw, want) {
+		return errors.New("control: entry configuration differs")
+	}
+	return nil
+}

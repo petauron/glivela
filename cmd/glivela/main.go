@@ -25,28 +25,24 @@ import (
 )
 
 type configuration struct {
-	EntryNode                *configuration          `json:"entryNode,omitempty"`
-	LandingNode              *configuration          `json:"landingNode,omitempty"`
-	Mode                     string                  `json:"mode"`
-	Installation             string                  `json:"installation,omitempty"`
-	Service                  string                  `json:"service,omitempty"`
-	Directory                string                  `json:"directory"`
-	Certificate              string                  `json:"certificate"`
-	Key                      string                  `json:"key"`
-	CA                       string                  `json:"ca"`
-	Listen                   string                  `json:"listen,omitempty"`
-	SubscriptionsListen      string                  `json:"subscriptionsListen,omitempty"`
-	PublicSubscriptionOrigin string                  `json:"publicSubscriptionOrigin,omitempty"`
-	Controller               string                  `json:"controller,omitempty"`
-	Administrators           []string                `json:"administrators,omitempty"`
-	BusinessKey              string                  `json:"businessKey,omitempty"`
-	ManagementUI             bool                    `json:"managementUI,omitempty"`
-	PanelAccess              string                  `json:"panelAccess,omitempty"`
-	Xray                     control.SystemdDriver   `json:"xray,omitempty"`
-	Entry                    *control.EntryContainer `json:"-"`
-	EntryScope               string                  `json:"entryScope,omitempty"`
-	EntryProvision           bool                    `json:"entryProvision,omitempty"`
-	LegacyEntryCheckpoint    string                  `json:"legacyEntryCheckpoint,omitempty"`
+	EntryNode                *configuration        `json:"entryNode,omitempty"`
+	LandingNode              *configuration        `json:"landingNode,omitempty"`
+	Mode                     string                `json:"mode"`
+	Installation             string                `json:"installation,omitempty"`
+	Service                  string                `json:"service,omitempty"`
+	Directory                string                `json:"directory"`
+	Certificate              string                `json:"certificate"`
+	Key                      string                `json:"key"`
+	CA                       string                `json:"ca"`
+	Listen                   string                `json:"listen,omitempty"`
+	SubscriptionsListen      string                `json:"subscriptionsListen,omitempty"`
+	PublicSubscriptionOrigin string                `json:"publicSubscriptionOrigin,omitempty"`
+	Controller               string                `json:"controller,omitempty"`
+	Administrators           []string              `json:"administrators,omitempty"`
+	BusinessKey              string                `json:"businessKey,omitempty"`
+	ManagementUI             bool                  `json:"managementUI,omitempty"`
+	PanelAccess              string                `json:"panelAccess,omitempty"`
+	Xray                     control.SystemdDriver `json:"xray,omitempty"`
 }
 
 func main() {
@@ -55,13 +51,6 @@ func main() {
 		defer cancel()
 		if err := activateNodeRoleCommand(ctx, os.Args[2:], os.Stdout); err != nil {
 			log.Printf("Glivela node role activation failed: %v", err)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "stage-node-pair" {
-		if err := stageNodePairCommand(context.Background(), os.Args[2:], os.Stdout); err != nil {
-			log.Print("Glivela node pairing not confirmed; retain the existing installation and recovery bootstrap")
 			os.Exit(1)
 		}
 		return
@@ -95,15 +84,6 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == "complete-legacy-landing" {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := completeLandingCommand(ctx, os.Args[2:], os.Stdout); err != nil {
-			log.Print("Glivela landing acceptance not completed; retain the old writer fence and recovery data")
-			os.Exit(1)
-		}
-		return
-	}
 	if len(os.Args) > 1 && os.Args[1] == "migrate-business-sqlite" {
 		if err := migrateBusinessCommand(os.Args[2:], os.Stdout); err != nil {
 			log.Printf("Glivela SQLite migration refused: %v", err)
@@ -114,13 +94,6 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "restore-controller-backup" {
 		if err := restoreControllerCommand(os.Args[2:], os.Stdout); err != nil {
 			log.Printf("Glivela controller restore refused: %v", err)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "stage-native-entry" {
-		if err := stageNativeEntryCommand(context.Background(), os.Args[2:], os.Stdout); err != nil {
-			log.Print("Glivela native entry staging not confirmed; keep source and recovery state unchanged")
 			os.Exit(1)
 		}
 		return
@@ -146,45 +119,8 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == "retire-entry" {
-		if err := retireEntryCommand(context.Background(), os.Args[2:], os.Stdout); err != nil {
-			log.Print("Glivela entry retirement not confirmed; do not uninstall")
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "backup-legacy-entry" {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := backupEntryCommand(ctx, os.Args[2:], os.Stdout); err != nil {
-			log.Print("Glivela entry backup failed; source state unchanged")
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "switch-legacy-landing" {
-		if err := switchLandingCommand(context.Background(), os.Args[2:], os.Stdout); err != nil {
-			log.Print("Glivela first cutover did not complete; inspect retained local recovery state")
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "backup-legacy-landing" {
-		if err := backupLandingCommand(os.Args[2:], os.Stdout, backupLegacyLanding); err != nil {
-			log.Print("Glivela legacy backup failed; no authority or service changes performed")
-			os.Exit(1)
-		}
-		return
-	}
 	path := flag.String("config", "", "private bootstrap configuration")
-	probePath := flag.String("verify-route", "", "entry-side route acceptance request file")
 	flag.Parse()
-	if *probePath != "" {
-		if *path != "" || verifyRoute(context.Background(), *probePath, os.Stdout) != nil {
-			os.Exit(1)
-		}
-		return
-	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := run(ctx, *path); err != nil && !errors.Is(err, context.Canceled) {
@@ -220,7 +156,7 @@ func readConfigurationMode(path string, maintenance bool) (configuration, error)
 		return cfg, errors.New("invalid bootstrap configuration")
 	}
 	var extra any
-	if decoder.Decode(&extra) != io.EOF || cfg.Mode != "controller" && cfg.Mode != "node" && cfg.Mode != "verifier" && cfg.Mode != "node-pair" && cfg.Mode != "node-host" {
+	if decoder.Decode(&extra) != io.EOF || cfg.Mode != "controller" && cfg.Mode != "node" && cfg.Mode != "node-pair" && cfg.Mode != "node-host" {
 		return cfg, errors.New("invalid bootstrap mode")
 	}
 	if cfg.Mode == "node-pair" {
@@ -233,7 +169,7 @@ func readConfigurationMode(path string, maintenance bool) (configuration, error)
 	if cfg.EntryNode != nil || cfg.LandingNode != nil {
 		return cfg, errors.New("paired roles require the node-pair bootstrap")
 	}
-	if (cfg.Installation == "") != (cfg.Service == "") || cfg.Mode == "verifier" && cfg.Installation != "" {
+	if (cfg.Installation == "") != (cfg.Service == "") {
 		return cfg, errors.New("complete local installation identity required")
 	}
 	if cfg.Mode == "controller" && cfg.Installation != "" {
@@ -244,7 +180,7 @@ func readConfigurationMode(path string, maintenance bool) (configuration, error)
 		if err != nil || source != path {
 			return cfg, errors.New("persistent bootstrap ownership not confirmed")
 		}
-		for _, value := range []*string{&cfg.Certificate, &cfg.Key, &cfg.CA, &cfg.EntryScope} {
+		for _, value := range []*string{&cfg.Certificate, &cfg.Key, &cfg.CA} {
 			if !strings.HasPrefix(*value, prefix) {
 				continue
 			}
@@ -256,44 +192,11 @@ func readConfigurationMode(path string, maintenance bool) (configuration, error)
 			*value = path
 		}
 	}
-	if cfg.EntryScope != "" {
-		if cfg.Mode != "node" || !filepath.IsAbs(cfg.EntryScope) || filepath.Clean(cfg.EntryScope) != cfg.EntryScope {
-			return cfg, errors.New("entry scope requires a private local node credential")
-		}
-		info, err := os.Lstat(cfg.EntryScope)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 128<<10 {
-			return cfg, errors.New("invalid private entry scope")
-		}
-		raw, err := os.ReadFile(cfg.EntryScope)
-		if err != nil {
-			return cfg, err
-		}
-		entry := &control.EntryContainer{}
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(entry) != nil || decoder.Decode(&extra) != io.EOF {
-			return cfg, errors.New("invalid entry scope contents")
-		}
-		if entry.ContainerID != "" || entry.ImageID != "" || entry.ConfigurationDirectory != "" {
-			return cfg, errors.New("entry scope cannot select container IDs or host mounts")
-		}
-		entry.ConfigurationDirectory = filepath.Join(filepath.Dir(cfg.Directory), "entry-config")
-		cfg.Entry = entry
-	}
 	if cfg.Mode != "controller" && cfg.BusinessKey != "" {
 		return cfg, errors.New("only controller may load business data")
 	}
 	if cfg.Mode != "controller" && cfg.ManagementUI {
 		return cfg, errors.New("only the controller may serve the management UI")
-	}
-	if cfg.Entry != nil && (cfg.Mode != "node" || cfg.Xray != (control.SystemdDriver{})) {
-		return cfg, errors.New("entry bootstrap requires one local entry driver only")
-	}
-	if (cfg.EntryProvision || cfg.LegacyEntryCheckpoint != "") && (cfg.Mode != "node" || cfg.Entry == nil) {
-		return cfg, errors.New("entry provisioning requires explicit node role")
-	}
-	if cfg.LegacyEntryCheckpoint != "" && (!filepath.IsAbs(cfg.LegacyEntryCheckpoint) || filepath.Clean(cfg.LegacyEntryCheckpoint) != cfg.LegacyEntryCheckpoint || filepath.Base(cfg.LegacyEntryCheckpoint) != "snapshot.json") {
-		return cfg, errors.New("invalid legacy entry checkpoint path")
 	}
 	if cfg.SubscriptionsListen != "" && (cfg.Mode != "controller" || cfg.BusinessKey == "" || cfg.SubscriptionsListen == cfg.Listen) {
 		return cfg, errors.New("only a controller with business storage may publish a separate private subscription origin")
@@ -303,9 +206,6 @@ func readConfigurationMode(path string, maintenance bool) (configuration, error)
 	}
 	if cfg.Xray.Role != "" && cfg.Xray.Role != "entry" && cfg.Xray.Role != "landing" {
 		return cfg, errors.New("unknown native Xray role")
-	}
-	if !maintenance && cfg.Mode == "node" && (cfg.Entry != nil || cfg.EntryProvision || cfg.LegacyEntryCheckpoint != "") {
-		return cfg, errors.New("Docker entry bootstrap requires explicit offline native handover; no runtime fallback is available")
 	}
 	return cfg, nil
 }
@@ -345,24 +245,6 @@ func runConfiguration(ctx context.Context, cfg configuration) error {
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(pem) {
 		return errors.New("invalid CA")
-	}
-	if cfg.Mode == "verifier" {
-		if len(cfg.Administrators) != 0 || cfg.Listen != "" || cfg.Xray != (control.SystemdDriver{}) {
-			return errors.New("verifier cannot enroll peers or listen")
-		}
-		client, err := control.NewClient(cfg.Controller, identity, roots)
-		if err != nil {
-			return err
-		}
-		defer client.Close()
-		watchCtx, stopWatch := context.WithCancel(ctx)
-		defer stopWatch()
-		go client.RunNodeUpdates(watchCtx)
-		return (control.RouteRunner{Client: client}).Run(ctx, 10*time.Second, func(err error) {
-			if err != nil {
-				log.Print("Glivela route verification did not complete")
-			}
-		})
 	}
 	if cfg.Mode == "node" {
 		if len(cfg.Administrators) != 0 || cfg.Listen != "" {

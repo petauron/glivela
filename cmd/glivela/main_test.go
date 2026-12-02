@@ -28,7 +28,7 @@ func TestBootstrapCannotOverwriteManagedBusinessState(t *testing.T) {
 }
 
 func TestBusinessKeyIsControllerStorageSettingOnly(t *testing.T) {
-	for _, mode := range []string{"controller", "node", "verifier"} {
+	for _, mode := range []string{"controller", "node"} {
 		path := filepath.Join(t.TempDir(), "bootstrap.json")
 		raw, err := json.Marshal(configuration{Mode: mode, BusinessKey: "/private/example/business.key"})
 		if err != nil {
@@ -43,13 +43,13 @@ func TestBusinessKeyIsControllerStorageSettingOnly(t *testing.T) {
 				t.Fatal("controller storage key reference lost", err)
 			}
 		} else if err == nil {
-			t.Fatal("node/verifier accepted controller business key")
+			t.Fatal("node accepted controller business key")
 		}
 	}
 }
 
 func TestBootstrapFailsClosed(t *testing.T) {
-	for _, body := range []string{`{}`, `{"mode":"arbitrary"}`, `{"mode":"node","unknown":true}`, `{"mode":"node"} {}`} {
+	for _, body := range []string{`{}`, `{"mode":"arbitrary"}`, `{"mode":"verifier"}`, `{"mode":"node","unknown":true}`, `{"mode":"node"} {}`} {
 		path := filepath.Join(t.TempDir(), "bootstrap.json")
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 			t.Fatal(err)
@@ -70,7 +70,6 @@ func TestBootstrapFailsClosed(t *testing.T) {
 func TestSubscriptionOriginRequiresSeparateControllerStorage(t *testing.T) {
 	for _, cfg := range []configuration{
 		{Mode: "node", SubscriptionsListen: "127.0.0.1:8080"},
-		{Mode: "verifier", SubscriptionsListen: "127.0.0.1:8080"},
 		{Mode: "controller", SubscriptionsListen: "127.0.0.1:8080"},
 		{Mode: "controller", BusinessKey: "/private/example/key", Listen: "127.0.0.1:8080", SubscriptionsListen: "127.0.0.1:8080"},
 	} {

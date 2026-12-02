@@ -11,9 +11,9 @@ import (
 )
 
 func TestEntryProcessStatusRequiresActualDedicatedIdentityAndCapabilities(t *testing.T) {
-	c := EntryContainer{UID: 0, GID: 12346}
+	uid, gid := uint32(0), uint32(12346)
 	status := "Uid:\t0\t0\t0\t0\nGid:\t12346\t12346\t12346\t12346\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\nCapPrm:\t0000000000000000\nCapBnd:\t0000000000000000\n"
-	if err := verifyEntryProcessStatus(strings.NewReader(status), c, false); err != nil {
+	if err := verifyEntryIdentity(strings.NewReader(status), uid, gid, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, data := range []string{
@@ -24,20 +24,20 @@ func TestEntryProcessStatusRequiresActualDedicatedIdentityAndCapabilities(t *tes
 		strings.Replace(status, "CapBnd:\t0000000000000000", "CapBnd:\t0000000000000400", 1),
 		strings.Replace(status, "NoNewPrivs:\t1\n", "", 1), status + "Uid:\t0\t0\t0\t0\n",
 	} {
-		if verifyEntryProcessStatus(strings.NewReader(data), c, false) == nil {
+		if verifyEntryIdentity(strings.NewReader(data), uid, gid, false) == nil {
 			t.Fatal("unowned or privileged actual process accepted")
 		}
 	}
 	bind := strings.ReplaceAll(status, "0000000000000000", "0000000000000400")
-	if err := verifyEntryProcessStatus(strings.NewReader(bind), c, true); err != nil {
+	if err := verifyEntryIdentity(strings.NewReader(bind), uid, gid, true); err != nil {
 		t.Fatal("authorized host HY2 bind capability rejected", err)
 	}
-	c.UID, c.GID = 65532, 0
+	uid, gid = 65532, 0
 	bridge := strings.Replace(status, "Uid:\t0\t0\t0\t0", "Uid:\t65532\t65532\t65532\t65532", 1)
-	if err := verifyEntryProcessStatus(strings.NewReader(bridge), c, true); err != nil {
+	if err := verifyEntryIdentity(strings.NewReader(bridge), uid, gid, true); err != nil {
 		t.Fatal("non-root bridge process rejected", err)
 	}
-	if verifyEntryProcessStatus(strings.NewReader(strings.ReplaceAll(bridge, "0000000000000000", "0000000000000400")), c, true) == nil {
+	if verifyEntryIdentity(strings.NewReader(strings.ReplaceAll(bridge, "0000000000000000", "0000000000000400")), uid, gid, true) == nil {
 		t.Fatal("bridge gained a host binding capability")
 	}
 }

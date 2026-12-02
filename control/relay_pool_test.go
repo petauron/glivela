@@ -1338,42 +1338,6 @@ func TestRelayPoolAdminEndpointsAndDockerDriverRejection(t *testing.T) {
 	if err := json.Unmarshal(inspectRaw, &cutPlan); err != nil || !cutPlan.Occupied || !glivela.ValidIdentity(cutPlan.ScopeDigest) {
 		t.Fatalf("unexpected socket-cutover inspect response: %s %v", string(inspectRaw), err)
 	}
-
-	// Legacy Docker EntryDriver must refuse entry plans with RelayPools.
-	dockerDir := t.TempDir()
-	cfgDir := t.TempDir()
-	dockerDriver := &EntryDriver{
-		Directory: dockerDir,
-		Container: EntryContainer{
-			ApplicationID:          "entry-example",
-			ContainerID:            strings.Repeat("a", 64),
-			ImageID:                "sha256:" + strings.Repeat("b", 64),
-			ConfigurationDirectory: cfgDir,
-			NetworkID:              strings.Repeat("c", 64),
-			NetworkName:            "bridge-example",
-			Bridge:                 "br-example",
-			NetworkAddress:         "172.20.0.2",
-			UID:                    1000,
-			GID:                    0,
-		},
-	}
-	entryPlan := *s.nodes[entryCert].Desired.clone().Entry
-	entryPlan.Peers = nil
-	entryPlan.RelayEdges = []glivela.EntryRelayEdge{{ID: "re-1", RelayNodeID: "relay-admin", Source: "2001:4860:4860::8888", Address: "2001:4860:4860::1111", Port: glivela.RelayPoolPort, Key: "MDEyMzQ1Njc4OWFiY2RlZg==:YWJjZGVmZ2hpamtsbW5vcA=="}}
-	entryNet := EntryNetwork{
-		RelayPeers: []EntryRelayNetworkPeer{{
-			NodeID:        "relay-admin",
-			CertificateID: relayCert,
-			Identity:      landing.PeerIdentity{ID: "relay-admin-mesh", PublicKey: "nodekey:relay-admin", Address: "100.64.0.21"},
-		}},
-	}
-	entryDesired, err := NewEntryDesired(entryPlan, entryNet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := dockerDriver.plan(entryDesired); err == nil || !strings.Contains(err.Error(), "relay pools require the native entry runtime") {
-		t.Fatalf("Docker EntryDriver did not refuse RelayEdges: %v", err)
-	}
 }
 
 func TestSocketCutoverTargetedRollbackPreservesConcurrentCutoverAndGrants(t *testing.T) {

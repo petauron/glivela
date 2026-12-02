@@ -61,20 +61,6 @@ func (m *entryMonitors) verify(d Desired) error {
 	}
 	return nil
 }
-func (d *EntryDriver) PeerStatus() map[string]landing.MonitorStatus {
-	d.monitors.mu.Lock()
-	defer d.monitors.mu.Unlock()
-	out := map[string]landing.MonitorStatus{}
-	if d.monitors.group != nil {
-		for k, v := range d.monitors.group.statuses {
-			out[k] = v
-		}
-	}
-	return out
-}
-func (d *EntryDriver) EntryHealth(desired Desired) *EntryHealthReport {
-	return d.monitors.health(desired)
-}
 func (m *entryMonitors) health(d Desired) *EntryHealthReport {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -91,23 +77,6 @@ func (m *entryMonitors) health(d Desired) *EntryHealthReport {
 		h.Peers[p.PeerKey()] = EntryPeerObservation{Identity: p.Identity, Status: g.statuses[p.PeerKey()]}
 	}
 	return h
-}
-func (d *EntryDriver) startMonitors(ctx context.Context, desired Desired, gates []*landing.TrafficGate) error {
-	before, err := d.inspect(ctx, desired)
-	if err != nil {
-		return err
-	}
-	ready := func(check context.Context, want Desired) error {
-		if err := d.readyProcess(check, want); err != nil {
-			return err
-		}
-		after, err := d.inspect(check, want)
-		if err != nil || after.State != before.State {
-			return errors.New("control: entry changed during startup recovery")
-		}
-		return nil
-	}
-	return d.monitors.start(ctx, desired, gates, d.Container.ApplicationID, ready, d.links)
 }
 func (m *entryMonitors) start(ctx context.Context, desired Desired, gates []*landing.TrafficGate, entryID string, ready func(context.Context, Desired) error, links func() *landing.LinkChecker, coreProbe ...func(context.Context, RouteProbe) (RouteProbeResult, error)) error {
 	if len(gates) != len(desired.EntryNetwork.Peers) {

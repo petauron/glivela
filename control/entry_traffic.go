@@ -1,7 +1,6 @@
 package control
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -20,29 +19,6 @@ type EntryTraffic struct {
 type TrafficCounter struct {
 	Upload   int64 `json:"upload,string"`
 	Download int64 `json:"download,string"`
-}
-
-func (d *EntryDriver) traffic(ctx context.Context, desired Desired) (*EntryTraffic, error) {
-	before, err := d.inspect(ctx, desired)
-	if err != nil || !before.State.Running || before.State.Restarting || before.State.Pid <= 0 {
-		return nil, errors.New("control: entry traffic source unavailable")
-	}
-	// Use the already installed official CLI rather than a new gRPC dependency.
-	// Never reset core counters: retrying a report cannot consume the sample.
-	raw, err := d.command(ctx, "container", "exec", d.Container.ContainerID,
-		"/usr/local/bin/xray", "api", "statsquery", "--server=127.0.0.1:10085")
-	if err != nil {
-		return nil, err
-	}
-	sample, err := parseEntryTraffic(raw, desired, before.State.StartedAt)
-	if err != nil {
-		return nil, err
-	}
-	after, err := d.inspect(ctx, desired)
-	if err != nil || !after.State.Running || after.State.Restarting || after.State.Pid != before.State.Pid || after.State.StartedAt != before.State.StartedAt {
-		return nil, errors.New("control: entry restarted during traffic sampling")
-	}
-	return sample, nil
 }
 
 func parseEntryTraffic(raw []byte, desired Desired, startedAt string) (*EntryTraffic, error) {

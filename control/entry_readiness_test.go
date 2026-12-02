@@ -3,11 +3,49 @@ package control
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
 	"github.com/petauron/glivela"
 )
+
+type entryReadinessDriver struct {
+	*driverFixture
+	readiness      entryReadiness
+	generation     int
+	readinessProbe func(context.Context, Desired) error
+}
+
+func (d *entryReadinessDriver) warmup(ctx context.Context, desired Desired) error {
+	return d.readiness.check(ctx, func() (string, error) {
+		if !d.running {
+			return "", errors.New("worker stopped")
+		}
+		return fmt.Sprintf("%d:%s:%d", d.generation, desired.ConfigSHA256, desired.Revision), nil
+	}, func(ctx context.Context) error {
+		if d.readinessProbe != nil {
+			return d.readinessProbe(ctx, desired)
+		}
+		return nil
+	})
+}
+
+func (d *entryReadinessDriver) Activate(ctx context.Context, desired Desired, prior *Desired) error {
+	d.readiness.reset()
+	if err := d.driverFixture.Activate(ctx, desired, prior); err != nil {
+		return err
+	}
+	d.generation++
+	return d.warmup(ctx, desired)
+}
+
+func (d *entryReadinessDriver) Healthy(ctx context.Context, desired Desired) error {
+	if err := d.driverFixture.Healthy(ctx, desired); err != nil {
+		return err
+	}
+	return d.warmup(ctx, desired)
+}
 
 func TestEntryReadinessGenerationFence(t *testing.T) {
 	var gate entryReadiness
@@ -41,8 +79,13 @@ func TestEntryReadinessGenerationFence(t *testing.T) {
 }
 
 func TestEntryRuntimeReadinessProbeFailure(t *testing.T) {
-	runtime, driver, _, desired := entryDriverFixture(t)
-	driver.readinessProbe = func(context.Context, Desired) error { return errors.New("TLS not ready") }
+	runtime, worker := nativeFixture(t)
+	driver := &entryReadinessDriver{
+		driverFixture:  worker,
+		readinessProbe: func(context.Context, Desired) error { return errors.New("TLS not ready") },
+	}
+	runtime.Driver = driver
+	desired := entryArtifact(t, "entry-example", 1)
 	if err := runtime.Apply(context.Background(), desired); err == nil {
 		t.Fatal("apply succeeded without HTTPS readiness")
 	}
@@ -52,7 +95,10 @@ func TestEntryRuntimeReadinessProbeFailure(t *testing.T) {
 }
 
 func TestEntryReadinessRestartRevokesRuntimeReceipt(t *testing.T) {
-	runtime, driver, fixture, desired := entryDriverFixture(t)
+	runtime, worker := nativeFixture(t)
+	driver := &entryReadinessDriver{driverFixture: worker}
+	runtime.Driver = driver
+	desired := entryArtifact(t, "entry-example", 1)
 	if err := runtime.Apply(context.Background(), desired); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +112,7 @@ func TestEntryReadinessRestartRevokesRuntimeReceipt(t *testing.T) {
 			t.Fatal("running worker lost accepted readiness", err)
 		}
 	}
-	fixture.state.State.Pid++
+	driver.generation++
 	driver.readinessProbe = func(context.Context, Desired) error { return errors.New("initializing") }
 	observation, err := runtime.Inspect(context.Background())
 	if err != nil || observation.RuntimeReady {
