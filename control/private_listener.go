@@ -75,7 +75,7 @@ func (s *Store) ChangePrivateListener(ctx context.Context, input PrivateListener
 			certificate, node = key, candidate
 		}
 	}
-	if certificate == "" || node.Desired.Entry == nil || node.Desired.EntryNetwork == nil || node.EntryQuota != nil || node.TransportTail != nil || len(node.Desired.Entry.RealityEndpoints) != 1 {
+	if certificate == "" || node.Desired.Entry == nil || node.Desired.EntryNetwork == nil || len(node.Desired.Entry.RealityEndpoints) != 1 {
 		return PrivateListenerView{}, invalid
 	}
 	index := slices.IndexFunc(s.business.material.Endpoints, func(e glivela.ImportEndpoint) bool { return e.Reality.EntryID == input.EntryID })

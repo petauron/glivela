@@ -213,7 +213,7 @@ func (s *Store) subscriptionAccountLocked(ctx context.Context, accountID string,
 		}
 		entry, found := entryNodes[credential.EntryID]
 		if !found {
-			if rawEntry, exists := allEntries[credential.EntryID]; exists && !s.suspended(rawEntry.ID, now) && rawEntry.TransportTail == nil {
+			if rawEntry, exists := allEntries[credential.EntryID]; exists && !s.suspended(rawEntry.ID, now) {
 				configMismatch = true
 			}
 			continue
@@ -511,7 +511,7 @@ func udpConfigurationApplied(n Node) bool {
 // Publication is configured authorization, not a claim of current reachability.
 // Explicit suspension/maintenance and invalid configuration still withhold it.
 func (s *Store) subscriptionNodeEnabled(node Node, now time.Time) bool {
-	return !s.suspended(node.ID, now) && node.TransportTail == nil && node.Desired.Validate() == nil && validateNodeRole(node) == nil
+	return !s.suspended(node.ID, now) && node.Desired.Validate() == nil && validateNodeRole(node) == nil
 }
 
 // subscriptionPooledAuthorizedLocked authorizes a pooled three-hop route by

@@ -162,8 +162,6 @@ classify_files() {
         ;;
       ui/*)
         ui=true; native=true ;;
-      tools/legacy-export/*)
-        go=true; native=true ;;
       *.go|go.mod|go.sum|cmd/*|control/*|landing/*|deploy/*|scripts/*|licenses/*)
         go=true; native=true; selection=true ;;
       *)

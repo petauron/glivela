@@ -26,7 +26,7 @@ type driverFixture struct {
 }
 
 func TestRecoveryBackupPreservesEquivalentLegacyTransport(t *testing.T) {
-	_, entry, _ := quotaFixture(t)
+	entry := routedEntryArtifact(t)
 	for _, desired := range []Desired{artifact(1), entry} {
 		r := &NativeRuntime{Directory: t.TempDir()}
 		raw, err := json.Marshal(desired)

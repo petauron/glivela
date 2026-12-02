@@ -4,75 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
+	"reflect"
 	"testing"
 	"time"
 )
 
-func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
-	source, desired, certificate, _ := legacySubscriptionFixture(t)
-	reportRuntime(t, source, certificate, desired)
-	directory := filepath.Dir(source.path)
-	if err := source.commit(source.nodes); err != nil {
-		t.Fatal(err)
-	}
-	legacy := legacyBusinessBytes(t, source)
-	archivePath := businessArchivePathForTest(t, directory)
-	archive, err := os.ReadFile(archivePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPath := source.business.keyPath
-	candidateDirectory := filepath.Join(directory, "sqlite-candidate")
-	unlock, err := LockDirectory(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := MigrateBusinessSQLite(directory, keyPath, candidateDirectory); err == nil {
-		unlock()
-		t.Fatal("migration accepted an active directory lease")
-	}
-	unlock()
-	if err := MigrateBusinessSQLite(directory, keyPath, candidateDirectory); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(legacy, legacyBusinessBytes(t, source)) {
-		t.Fatal("migration changed the source")
-	}
-	archiveAfter, err := os.ReadFile(archivePath)
-	if err != nil || !bytes.Equal(archive, archiveAfter) {
-		t.Fatal("migration changed the recovery archive", err)
-	}
-	for _, name := range []string{"business.json", filepath.Base(archivePath), "business.pending.json"} {
-		if _, err := os.Lstat(filepath.Join(candidateDirectory, name)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("unexpected historical input in candidate: %s", name)
-		}
-	}
-
-	path := filepath.Join(candidateDirectory, "nodes.json")
-	candidate, err := OpenStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer candidate.Close()
-	if err := candidate.LoadBusiness(keyPath); err != nil {
-		t.Fatal(err)
-	}
-	// Readback retains original runtime identity. Compare against the source
-	// before introducing any new accounting samples or business revisions.
-	for _, query := range []string{"format=links", "format=mihomo", "format=shadowrocket", "profile=aethersailor", "profile=aethersailor&format=shadowrocket"} {
-		url := "/sub/example-token?" + query
-		before, after := getSubscription(t, source, url, ""), getSubscription(t, candidate, url, "")
-		if before.Code != 200 || after.Code != before.Code || !bytes.Equal(before.Body.Bytes(), after.Body.Bytes()) {
-			t.Fatalf("migration changed subscription output for %s: status %d → %d, body length %d → %d, node revision %d → %d, same node config %v",
-				query, before.Code, after.Code, before.Body.Len(), after.Body.Len(),
-				source.nodes[certificate].Desired.Revision, candidate.nodes[certificate].Desired.Revision,
-				source.nodes[certificate].Desired.ConfigSHA256 == candidate.nodes[certificate].Desired.ConfigSHA256)
-		}
-	}
+func TestSQLiteBusinessWriteBackupAndRestore(t *testing.T) {
+	candidate, desired, certificate, _ := subscriptionFixture(t, false)
+	reportRuntime(t, candidate, certificate, desired)
+	directory := filepath.Dir(candidate.path)
+	keyPath := candidate.business.keyPath
 
 	db := candidate.business.sqlite
 	now := time.Now().UTC()
@@ -98,44 +41,17 @@ func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The old slot must authenticate before it can be replaced, even though
-	// the current controller cannot restore a legacy backup directly.
-	legacyFiles := map[string]json.RawMessage{
-		"business.json": legacy, businessArchiveFile: archive,
-	}
-	for _, name := range []string{"nodes.json", "business.adoption.json"} {
-		raw, err := os.ReadFile(filepath.Join(directory, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		legacyFiles[name] = raw
-	}
-	legacyBackup, err := json.Marshal(controllerBackup{Version: 1, CreatedAt: now, Files: legacyFiles})
-	if err != nil {
+
+	if err := candidate.BackupController(later); err != nil {
 		t.Fatal(err)
+	}
+	matches, err := filepath.Glob(filepath.Join(directory, "controller-backup-*.gcm"))
+	if err != nil || len(matches) != 1 {
+		t.Fatal("missing SQLite backup", err)
 	}
 	key, err := readBusinessKey(keyPath)
 	if err != nil {
 		t.Fatal(err)
-	}
-	cipher, err := controllerBackupCipher(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sealed := cipher.Seal(nil, nil, legacyBackup, []byte(controllerBackupContext))
-	legacySlot := filepath.Join(candidateDirectory, "controller-backup-"+strconv.FormatInt(later.UTC().Unix()/3600%2, 10)+".gcm")
-	if err := os.WriteFile(legacySlot, sealed, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := RestoreControllerBackup(legacySlot, keyPath, filepath.Join(directory, "legacy-restore")); err == nil {
-		t.Fatal("runtime restored a legacy backup")
-	}
-	if err := candidate.BackupController(later); err != nil {
-		t.Fatal(err)
-	}
-	matches, err := filepath.Glob(filepath.Join(candidateDirectory, "controller-backup-*.gcm"))
-	if err != nil || len(matches) != 1 {
-		t.Fatal("missing SQLite backup", err)
 	}
 	raw, err := privateBackupBytes(matches[0])
 	if err != nil {
@@ -143,8 +59,8 @@ func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
 	}
 	value, err := openControllerBackup(raw, key)
 	clear(key)
-	if err != nil || value.Version != 2 || len(value.Files[businessArchiveFile]) != 0 {
-		t.Fatal("backup retained a legacy archive dependency", err)
+	if err != nil || value.Version != 2 {
+		t.Fatal("backup did not authenticate as SQLite v2", err)
 	}
 	if err := candidate.Close(); err != nil {
 		t.Fatal(err)
@@ -168,11 +84,10 @@ func TestSQLiteBusinessMigrationWriteAndRestoreWithoutArchive(t *testing.T) {
 }
 
 func TestSQLiteBusinessRejectsMissingAndModifiedRecords(t *testing.T) {
-	source, _, _, _ := legacySubscriptionFixture(t)
+	source, _, _, _ := subscriptionFixture(t, false)
 	directory := filepath.Dir(source.path)
-	target := filepath.Join(directory, "sqlite-tampered")
 	keyPath := source.business.keyPath
-	if err := MigrateBusinessSQLite(directory, keyPath, target); err != nil {
+	if err := source.Close(); err != nil {
 		t.Fatal(err)
 	}
 	key, err := readBusinessKey(keyPath)
@@ -180,7 +95,7 @@ func TestSQLiteBusinessRejectsMissingAndModifiedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clear(key)
-	database, _, err := openBusinessSQLite(target, key)
+	database, _, err := openBusinessSQLite(directory, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,18 +105,86 @@ func TestSQLiteBusinessRejectsMissingAndModifiedRecords(t *testing.T) {
 	if err := database.db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	store, err := OpenStore(filepath.Join(target, "nodes.json"))
+	reopened, err := OpenStore(filepath.Join(directory, "nodes.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.LoadBusiness(keyPath); err == nil {
-		store.Close()
+	if err := reopened.LoadBusiness(keyPath); err == nil {
+		reopened.Close()
 		t.Fatal("accepted the deletion of authenticated accounting records")
 	}
-	if err := os.Remove(filepath.Join(target, businessSQLiteFile)); err != nil {
+	if err := os.Remove(filepath.Join(directory, businessSQLiteFile)); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.LoadBusiness(keyPath); err == nil {
-		t.Fatal("missing database silently became a new or staged controller")
+	if err := reopened.LoadBusiness(keyPath); err == nil {
+		t.Fatal("missing database silently became a new controller")
+	}
+}
+
+// Anonymous, existing fixtures only; no service or production access.
+func TestControllerBackupRestoreRetainsDataAndRequiresFreshHealth(t *testing.T) {
+	s, d, entry, landing := subscriptionFixture(t, true)
+	good := healthyEntryObservation(d, time.Now())
+	if _, err := s.Exchange(context.Background(), entry, &good); err != nil {
+		t.Fatal(err)
+	}
+	reportRuntime(t, s, landing, artifact(1))
+	if s.nodes[entry].Receipt == nil || len(s.nodes[landing].Checks) == 0 {
+		t.Fatal("fixture did not establish cached runtime/challenge state")
+	}
+	before := businessBytes(t, s)
+	if err := s.BackupController(time.Now().UTC()); err != nil {
+		t.Fatal("snapshot failed", err)
+	}
+	paths, err := filepath.Glob(filepath.Join(filepath.Dir(s.path), "controller-backup-*.gcm"))
+	if err != nil || len(paths) != 1 {
+		t.Fatal("bounded snapshot missing", err)
+	}
+	raw, err := os.ReadFile(paths[0])
+	if err != nil || bytes.Contains(raw, []byte("example-token")) {
+		t.Fatal("snapshot read or confidentiality failed", err)
+	}
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(parent, "restored")
+	if err := RestoreControllerBackup(paths[0], s.business.keyPath, destination); err != nil {
+		t.Fatal("restore failed", err)
+	}
+	loaded, err := OpenStore(filepath.Join(destination, "nodes.json"))
+	if err != nil {
+		t.Fatal("restored nodes cannot reload", err)
+	}
+	defer loaded.Close()
+	if err := loaded.LoadBusiness(s.business.keyPath); err != nil || !reflect.DeepEqual(loaded.business.material, s.business.material) {
+		t.Fatal("restored identity/configuration/counters/history changed", err)
+	}
+	for certificate, node := range loaded.nodes {
+		original := s.nodes[certificate]
+		if node.ID != original.ID || !reflect.DeepEqual(node.Desired, original.Desired) || !reflect.DeepEqual(node.RouteEntries, original.RouteEntries) || node.Receipt != nil || !node.ReportedAt.IsZero() || len(node.Checks) != 0 {
+			t.Fatal("restore changed configuration or retained live proof")
+		}
+	}
+	if w := getSubscription(t, loaded, "/sub/example-token", ""); w.Code != 200 {
+		t.Fatal("restore lost an authorized subscription without health receipts", w.Code)
+	}
+	if !bytes.Equal(before, businessBytes(t, s)) {
+		t.Fatal("backup/restore modified active business state")
+	}
+	raw[len(raw)-1] ^= 1
+	corrupt := filepath.Join(parent, "corrupt.gcm")
+	if err := os.WriteFile(corrupt, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	refused := filepath.Join(parent, "refused")
+	if RestoreControllerBackup(corrupt, s.business.keyPath, refused) == nil {
+		t.Fatal("corrupt snapshot accepted")
+	}
+	if _, err := os.Lstat(refused); !os.IsNotExist(err) {
+		t.Fatal("corrupt snapshot created a destination")
 	}
 }

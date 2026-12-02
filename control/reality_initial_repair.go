@@ -20,7 +20,7 @@ func (s *Store) initialRealityTargetRepairable(node Node, e glivela.ImportEndpoi
 	if err != nil || e.TargetIP != "127.0.0.1" || port == "24483" || len(e.Reality.ServerNames) != 1 || host != e.Reality.ServerNames[0] || !glivela.ValidRealityTargetPin(net.JoinHostPort(host, "24483"), e.TargetIP) {
 		return false
 	}
-	if node.Desired.Revision != 1 || node.Desired.Entry == nil || node.Desired.EntryNetwork == nil || node.Receipt != nil || node.TransportPrevious != nil || node.TransportTail != nil || node.EntryQuota != nil || len(node.Checks) != 0 || len(node.RouteEntries) != 0 {
+	if node.Desired.Revision != 1 || node.Desired.Entry == nil || node.Desired.EntryNetwork == nil || node.Receipt != nil || len(node.Checks) != 0 || len(node.RouteEntries) != 0 {
 		return false
 	}
 	plan, network := node.Desired.Entry, node.Desired.EntryNetwork

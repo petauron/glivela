@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -290,8 +289,7 @@ func (s *Store) classifyExchangeBusinessSignalLocked(certificate string, old, cu
 		old.Desired.ConfigSHA256 != current.Desired.ConfigSHA256 ||
 		old.MaxLandingRenderVersion != current.MaxLandingRenderVersion ||
 		old.MaxEntryRenderVersion != current.MaxEntryRenderVersion ||
-		old.LandingGroupCapable != current.LandingGroupCapable ||
-		!reflect.DeepEqual(old.EntryQuota, current.EntryQuota) {
+		old.LandingGroupCapable != current.LandingGroupCapable {
 		return businessSignalState
 	}
 	if (old.Receipt == nil) != (current.Receipt == nil) {

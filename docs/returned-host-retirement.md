@@ -6,7 +6,7 @@ First stop publication of all dependent routes and client chains and set an inde
 
 The encrypted business transaction removes this entry's endpoints, credentials and transports, preserves shared account identity and cumulative usage, and persists its revocation fence before projecting withdrawal to remaining nodes. Verify those nodes' actual receipts separately. Then confirm that the old certificate is rejected and real subscriptions contain no retired entries.
 
-This is distinct from ordinary `retire-entry`, which preserves history. Note that `glivela-legacy-export purge-retired-history` operates only on legacy JSON business directories (it rejects SQLite controller directories); for historical JSON archives, use a matching historical release. Review explicit archive and backup targets; never delete shared backup files merely because a retired host occurs within them.
+This is distinct from ordinary `retire-entry`, which preserves history. Review explicit archive and backup targets; never delete shared backup files merely because a retired host occurs within them.
 
 Use the Center's `purge-removed-entry-history` only after its normal permanent removal is complete and independent Glivela revocation is confirmed. No step claims the unreachable host itself was stopped or wiped. Keep the tracking issue open until live state and scoped historical copies have actually been verified.
 

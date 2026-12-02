@@ -24,10 +24,11 @@ func TestManagementRouteVerificationOverMutualTLS(t *testing.T) {
 	landingIdentity, landingCert, _ := identity(t, ca, key, false)
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
-	s, businessKey, _ := stagedBusinessStore(t)
+	s, businessKey, _ := ownedBusinessStore(t)
 	if err := s.LoadBusiness(businessKey); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = s.Close() })
 	d := artifact(1)
 	landingCertificate := CertificateID(landingCert)
 	server, err := NewServer("127.0.0.1:0", s, serverIdentity, roots, []string{CertificateID(adminCert)})
@@ -64,8 +65,6 @@ func TestManagementRouteVerificationOverMutualTLS(t *testing.T) {
 	}
 	enrollment := map[string]any{"id": "landing-a", "certificateId": landingCertificate, "plan": d.Landing, "routeEntries": map[string]RouteEntry{"entry-a": {CertificateID: CertificateID(entryCert), Address: "100.64.0.3"}}}
 	post(entryHTTP, "/v1/admin/business", map[string]any{}, http.StatusForbidden)
-	post(entryHTTP, "/v1/admin/probe-targets", map[string]any{}, http.StatusForbidden)
-	post(admin, "/v1/admin/probe-targets", map[string]any{"unknown": true}, http.StatusBadRequest)
 	post(admin, "/v1/admin/business", map[string]any{"activate": true}, http.StatusBadRequest)
 	post(admin, "/v1/admin/adopt-final", map[string]any{"snapshotId": "snapshot-example"}, http.StatusNotFound)
 	businessResponse := post(admin, "/v1/admin/business", map[string]any{}, http.StatusOK)
@@ -81,7 +80,7 @@ func TestManagementRouteVerificationOverMutualTLS(t *testing.T) {
 			}
 		}
 	}
-	if err != nil || json.Unmarshal(businessRaw, &business) != nil || business.State != "awaiting-handover" || len(business.Accounts) != 1 || business.Accounts[0].Account.ID != "account-example" || len(business.Accounts[0].Usage) != 1 || business.Accounts[0].Usage[0].Observed != "5000" || businessResponse.Header.Get("Cache-Control") != "no-store" {
+	if err != nil || json.Unmarshal(businessRaw, &business) != nil || business.State != "owned" || len(business.Accounts) != 1 || business.Accounts[0].Account.ID != "account-example" || len(business.Accounts[0].Usage) != 1 || business.Accounts[0].Usage[0].Observed != "5000" || businessResponse.Header.Get("Cache-Control") != "no-store" {
 		t.Fatal("private business inventory unavailable through own management channel", err)
 	}
 	if bytes.Contains(businessRaw, []byte("example-token")) || bytes.Contains(businessRaw, []byte("synthetic-private-key")) {

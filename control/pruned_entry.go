@@ -40,7 +40,7 @@ func (s *Store) PruneRetiredEntry(ctx context.Context, change PruneRetiredEntryC
 		}
 		node, found := s.nodes[change.CertificateID]
 		now := time.Now().UTC()
-		if !found || node.ID != change.ID || node.Desired.Entry == nil || node.Desired.Revision != change.ExpectedRevision || node.TransportTail != nil || node.ReportedAt.After(now.Add(-5*time.Minute)) || s.speedHub != nil && s.speedHub.online(change.CertificateID) || s.speedFault {
+		if !found || node.ID != change.ID || node.Desired.Entry == nil || node.Desired.Revision != change.ExpectedRevision || node.ReportedAt.After(now.Add(-5*time.Minute)) || s.speedHub != nil && s.speedHub.online(change.CertificateID) || s.speedFault {
 			return bad
 		}
 		for _, job := range s.speedJobs {

@@ -39,9 +39,6 @@ func (e nodeEgressError) Error() string { return string(e) }
 
 func (s *Store) nodeEgressViewLocked(node Node) (NodeEgressView, error) {
 	v := NodeEgressView{ID: node.ID, Revision: node.Desired.Revision, RuntimeReady: s.availableRuntime(node, time.Now())}
-	if node.EntryQuota != nil || node.TransportTail != nil {
-		v.ReadOnlyReason = "egress_transition_pending"
-	}
 	if node.Desired.Entry != nil {
 		v.Role, v.NativeEgress = "entry", node.Desired.Entry.NativeEgress
 		if v.NativeEgress == "" {

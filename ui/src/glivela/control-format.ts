@@ -39,22 +39,10 @@ export function describeNonOwnedState(state: string): NonOwnedStateInfo {
   return {
    title: "控制端尚未初始化业务数据（状态：empty）",
    detail:
-    "应用已安装不等于业务已初始化；当前处于只读保护，面板不会自动初始化或覆盖已有数据。全新部署请停用控制端后离线执行 glivela initialize-business → activate-controller → enroll-nodes；若从旧环境迁移，请按迁移文档完成导出、adopt-final 与控制器启用；完成后点击「刷新状态」。",
-   shortReason: "控制端尚未初始化业务数据（状态：empty），完成初始化或迁移接管前仅可浏览，无法保存。",
+    "应用已安装不等于业务已初始化；当前处于只读保护，面板不会自动初始化或覆盖已有数据。全新部署请停用控制端后离线执行 glivela initialize-business → activate-controller → enroll-nodes；完成后点击「刷新状态」。",
+   shortReason: "控制端尚未初始化业务数据（状态：empty），完成初始化前仅可浏览，无法保存。",
    docs: [
     { label: "docs/fresh-install.md（全新初始化）", path: "docs/fresh-install.md" },
-    { label: "tools/legacy-export/README.md（迁移接管）", path: "tools/legacy-export/README.md" },
-   ],
-  };
- }
- if (state === "awaiting-handover") {
-  return {
-   title: "已加载迁移暂存快照，等待完成离线数据接管（状态：awaiting-handover）",
-   detail:
-    "当前已读取迁移暂存快照，管理操作暂不可用且不会覆盖原环境数据。请确认旧写入方已停止，按迁移文档完成终态快照、adopt-final 与必要的 activate-controller / enroll-nodes，重启控制端后点击「刷新状态」。",
-   shortReason: "控制端已加载迁移快照（状态：awaiting-handover），完成离线数据接管前仅可浏览，无法保存。",
-   docs: [
-    { label: "tools/legacy-export/README.md（迁移接管）", path: "tools/legacy-export/README.md" },
    ],
   };
  }
@@ -73,11 +61,11 @@ export function describeNonOwnedState(state: string): NonOwnedStateInfo {
  return {
   title: `当前状态：${state}（尚未确认业务数据归属）`,
   detail:
-   "管理操作暂不可用，面板不会自动初始化或覆盖已有数据。全新部署请按初始化文档完成离线初始化；迁移部署请按迁移文档完成离线接管；完成后点击「刷新状态」。",
+   "管理操作暂不可用，面板不会自动初始化或覆盖已有数据。全新部署请按初始化文档完成离线初始化，或按恢复文档从已验证备份恢复；完成后点击「刷新状态」。",
   shortReason: `当前控制端状态为「${state}」，未确认业务归属前仅可浏览，无法保存。`,
   docs: [
    { label: "docs/fresh-install.md（全新初始化）", path: "docs/fresh-install.md" },
-   { label: "tools/legacy-export/README.md（迁移接管）", path: "tools/legacy-export/README.md" },
+   { label: "docs/controller-ledger-storage.md（账本存储与恢复）", path: "docs/controller-ledger-storage.md" },
   ],
  };
 }

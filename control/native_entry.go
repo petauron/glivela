@@ -481,24 +481,7 @@ func (d *NativeEntryDriver) warmupFromProcess(ctx context.Context, desired Desir
 				return ProbeWithCore(ctx, p, d.Binary, d.BinarySHA256)
 			})
 		}
-		if _, err := os.Lstat(filepath.Join(d.Directory, "transport-prepared.json")); errors.Is(err, os.ErrNotExist) {
-			return probe(ctx)
-		} else if err != nil {
-			return err
-		}
-		runtime := NativeRuntime{Directory: d.Directory, Driver: d}
-		saved, _, err := runtime.transportPreparation()
-		if err != nil {
-			return err
-		}
-		fence, err := d.transportFence(saved.Desired)
-		if err != nil {
-			return err
-		}
-		if saved.Acknowledged && fence.VerifyAbsent(ctx) == nil {
-			return probe(ctx)
-		}
-		return fence.WithLocalProbe(ctx, probe)
+		return probe(ctx)
 	})
 }
 

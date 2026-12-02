@@ -41,7 +41,7 @@ func (s *Store) RebindEntry(ctx context.Context, change EntryRebind) error {
 			certificate, node = key, candidate
 		}
 	}
-	if certificate == "" || node.Desired.Entry == nil || node.Desired.Revision != change.ExpectedRevision || change.ExpectedRevision == math.MaxUint64 || runtimeFresh(node, time.Now()) || node.TransportTail != nil || node.EntryQuota != nil || node.Desired.EntryNetwork == nil || node.Desired.EntryNetwork.Source == nil || node.Desired.EntryNetwork.Source.Address != change.Address {
+	if certificate == "" || node.Desired.Entry == nil || node.Desired.Revision != change.ExpectedRevision || change.ExpectedRevision == math.MaxUint64 || runtimeFresh(node, time.Now()) || node.Desired.EntryNetwork == nil || node.Desired.EntryNetwork.Source == nil || node.Desired.EntryNetwork.Source.Address != change.Address {
 		return invalid
 	}
 	material := s.business.material

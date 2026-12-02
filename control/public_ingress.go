@@ -82,7 +82,7 @@ func (s *Store) ChangePublicIngress(ctx context.Context, in PublicIngressChange)
 		}
 	}
 	primary, err := netip.ParseAddr(endpoint.Reality.ListenAddress)
-	if err != nil || !found || endpoint.Retired || !endpoint.VLESSEnabled || endpoint.Hysteria != nil || realityChangePending(endpoint) || !primary.Is6() || !glivela.CompositePublicIP(primary) || node.Desired.Entry == nil || node.EntryQuota != nil || node.TransportTail != nil || node.PrivateListenerPort != 0 {
+	if err != nil || !found || endpoint.Retired || !endpoint.VLESSEnabled || endpoint.Hysteria != nil || realityChangePending(endpoint) || !primary.Is6() || !glivela.CompositePublicIP(primary) || node.Desired.Entry == nil || node.PrivateListenerPort != 0 {
 		return PublicIngressView{}, invalid
 	}
 	view := func(e glivela.ImportEndpoint) PublicIngressView {

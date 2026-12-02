@@ -220,17 +220,6 @@ func TestStartupRetryRequiresIdentityAndAuthenticatedAssignment(t *testing.T) {
 		t.Fatal("same revision with changed identity was accepted")
 	}
 	client.desired = desired
-	prepared := filepath.Join(r.Directory, "transport-prepared.json")
-	if err := os.WriteFile(prepared, []byte("{}"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	forceRetry()
-	if node.Step(ctx) == nil || worker.running || worker.starts != 1 {
-		t.Fatal("startup retry bypassed transport maintenance")
-	}
-	if err := os.Remove(prepared); err != nil {
-		t.Fatal(err)
-	}
 	worker.validErr = errors.New("temporary validation failure")
 	forceRetry()
 	if node.Step(ctx) == nil || worker.running || worker.starts != 1 {

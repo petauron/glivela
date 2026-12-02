@@ -10,20 +10,18 @@ import (
 	"testing"
 )
 
-func TestPublicEgressUpgradePreservesUDPPolicyQuotaAndHistoricalArtifacts(t *testing.T) {
+func TestPublicEgressUpgradePreservesUDPPolicyAndHistoricalArtifacts(t *testing.T) {
 	for _, version := range []uint8{0, 1} {
 		t.Run(string(rune('0'+version)), func(t *testing.T) {
-			q, current, _ := quotaFixture(t)
+			current := routedEntryArtifact(t)
 			old, err := newEntryDesiredVersion(*current.Entry, *current.EntryNetwork, version)
 			if err != nil {
 				t.Fatal(err)
 			}
-			q.Base = old.clone()
-			before := q.clone()
 			original, _ := json.Marshal(old)
 			s := store(t)
 			certificate := strings.Repeat("a", 64)
-			if err := s.Put(Node{ID: "entry-example", CertificateID: certificate, Desired: old, EntryQuota: q}); err != nil {
+			if err := s.Put(Node{ID: "entry-example", CertificateID: certificate, Desired: old}); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.UpgradePublicEgress(); err != nil {
@@ -35,11 +33,6 @@ func TestPublicEgressUpgradePreservesUDPPolicyQuotaAndHistoricalArtifacts(t *tes
 			}
 			if !reflect.DeepEqual(got.Desired.Entry.Credentials, old.Entry.Credentials) || !reflect.DeepEqual(got.Desired.EntryNetwork, old.EntryNetwork) {
 				t.Fatal("identity or source policy changed")
-			}
-			compare := got.EntryQuota.clone()
-			compare.Base = before.Base
-			if !reflect.DeepEqual(compare, before) {
-				t.Fatal("quota, counter or reset schedule changed")
 			}
 			unchanged, _ := json.Marshal(old)
 			if !bytes.Equal(original, unchanged) || old.Validate() != nil {

@@ -105,7 +105,7 @@ func (s *Store) ChangeAdvertiseHost(ctx context.Context, input AdvertiseHostChan
 		if node.ID != input.EntryID {
 			continue
 		}
-		if node.Desired.Entry == nil || node.EntryQuota != nil || node.TransportTail != nil {
+		if node.Desired.Entry == nil {
 			return AdvertiseHostView{}, invalid
 		}
 		matched = true

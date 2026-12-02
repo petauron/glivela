@@ -158,12 +158,6 @@ func (s *Store) effectiveAvailability(id string) (Availability, bool) {
 	if hasManual && (manual.ResumeAt.IsZero() || time.Now().Before(manual.ResumeAt)) {
 		return manual, true
 	}
-	for _, n := range s.nodes {
-		q := n.EntryQuota
-		if n.ID == id && q != nil && q.TotalBytes > 0 && q.UsedBytes >= q.TotalBytes {
-			return Availability{Reason: "traffic-exhausted", ChangedAt: q.CutoverAt, ResumeAt: q.NextResetAt}, true
-		}
-	}
 	if s.business != nil {
 		for _, endpoint := range s.business.material.Endpoints {
 			if endpoint.Reality.EntryID == id && endpoint.TotalBytes > 0 && endpoint.UsedBytes >= endpoint.TotalBytes {
@@ -211,9 +205,6 @@ func (s *Store) needsAvailabilityCommitLocked(nodes map[string]Node, now time.Ti
 				return true
 			}
 		}
-		if q := n.EntryQuota; q != nil && wouldSuspend(n.ID, q.TotalBytes, q.UsedBytes, q.NextResetAt) {
-			return true
-		}
 	}
 	if s.business != nil {
 		for _, e := range s.business.material.Endpoints {
@@ -242,11 +233,6 @@ func (s *Store) retainQuotaSuspensions(nodes map[string]Node) error {
 			return
 		}
 		next.Nodes[id] = Availability{Revision: next.Revision + 1, Reason: "traffic-exhausted", ChangedAt: now, ResumeAt: resume}
-	}
-	for _, n := range nodes {
-		if q := n.EntryQuota; q != nil {
-			add(n.ID, q.TotalBytes, q.UsedBytes, q.NextResetAt)
-		}
 	}
 	if s.business != nil {
 		for _, e := range s.business.material.Endpoints {

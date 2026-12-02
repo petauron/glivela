@@ -307,9 +307,6 @@ func retireFixedLandingSources(plan *landing.Plan, target Node, nodes map[string
 			}) {
 			continue
 		}
-		if target.TransportTail != nil || target.TransportPrevious != nil {
-			return nil, errors.New("control: finish the landing source transition before retirement")
-		}
 		if removed == nil {
 			entries = maps.Clone(entries)
 			removed = map[string]bool{}

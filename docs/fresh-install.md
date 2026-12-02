@@ -1,6 +1,6 @@
 # 从全新安装到第一条单跳订阅
 
-首次只需要控制端和一台启用入口角色的统一节点。客户端直接连接该入口并从同一台节点出网。需要固定出口时，再添加落地角色和双跳线路。迁移现有账本请走[离线接管](../tools/legacy-export/README.md)。
+首次只需要控制端和一台启用入口角色的统一节点。客户端直接连接该入口并从同一台节点出网。需要固定出口时，再添加落地角色和双跳线路。
 
 ## 准备入口和控制端
 
@@ -95,10 +95,9 @@ maintenance creates files. The controller container runs as UID/GID 65532; priva
 files must remain readable only by their intended service/operator. Bootstrap
 activation also requires write access to its containing directory.
 
-Initialization refuses existing nodes, pending business, owned business, adoption
-intent or handover acknowledgement. It creates an encrypted native-origin ledger
-and a durable creation intent; it does not invent a stopped writer or legacy
-schema. A failed/incomplete transaction is retained for explicit recovery. Never
+Initialization refuses existing nodes, owned business, or adoption
+intent. It creates an encrypted native-origin ledger
+and a durable creation intent. A failed/incomplete transaction is retained for explicit recovery. Never
 remove an intent to force initialization or regenerate a storage key after state
 has been created. Repeating initialization must not reset accounts or counters.
 

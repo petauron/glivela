@@ -65,7 +65,7 @@ func (s *Store) RetireEntry(ctx context.Context, change RetireEntryChange) error
 			continue
 		}
 		if found || node.Desired.Entry == nil || node.Desired.Revision != change.ExpectedRevision ||
-			node.TransportTail != nil || node.ReportedAt.IsZero() || node.ReportedAt.After(now) ||
+			node.ReportedAt.IsZero() || node.ReportedAt.After(now) ||
 			now.Sub(node.ReportedAt) < 5*time.Minute || s.speedHub != nil && s.speedHub.online(certificate) {
 			return refused
 		}

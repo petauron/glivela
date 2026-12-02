@@ -305,7 +305,7 @@ func (s *Store) inspectSocketCutoverLocked(targetNodeID, address string, now tim
 			plan.BlockingConsumers = append(plan.BlockingConsumers, id)
 		}
 	}
-	if !landingSupportsEIH(target, now) || s.suspended(target.ID, now) || target.TransportTail != nil {
+	if !landingSupportsEIH(target, now) || s.suspended(target.ID, now) {
 		block(target.ID)
 	}
 	m := s.business.material
@@ -367,7 +367,7 @@ func (s *Store) inspectSocketCutoverLocked(targetNodeID, address string, now tim
 					continue
 				}
 			}
-			if !entrySupportsRelayPool(entry, now) || s.suspended(entry.ID, now) || entry.TransportTail != nil {
+			if !entrySupportsRelayPool(entry, now) || s.suspended(entry.ID, now) {
 				block(entry.ID)
 			}
 			plan.Consumers = append(plan.Consumers, consumer)
@@ -396,7 +396,7 @@ func (s *Store) inspectSocketCutoverLocked(targetNodeID, address string, now tim
 			continue
 		}
 		if pr.EgressID == targetNodeID && pr.LandingAddress == address {
-			if binding.Active || !hasEntry || !entrySupportsRelayPool(entry, now) || s.suspended(entry.ID, now) || entry.TransportTail != nil {
+			if binding.Active || !hasEntry || !entrySupportsRelayPool(entry, now) || s.suspended(entry.ID, now) {
 				block(pr.EntryID)
 			}
 			plan.Consumers = append(plan.Consumers, SocketCutoverConsumer{
@@ -419,11 +419,11 @@ func (s *Store) inspectSocketCutoverLocked(targetNodeID, address string, now tim
 			if !compat || relayIngress != address {
 				continue
 			}
-			if binding.Active || !entrySupportsRelayPool(entry, now) || s.suspended(entry.ID, now) || entry.TransportTail != nil {
+			if binding.Active || !entrySupportsRelayPool(entry, now) || s.suspended(entry.ID, now) {
 				block(pr.EntryID)
 			}
 			downstream, hasDownstream := byID[pr.EgressID]
-			if !hasDownstream || !landingSupportsEIH(downstream, now) || s.suspended(downstream.ID, now) || downstream.TransportTail != nil {
+			if !hasDownstream || !landingSupportsEIH(downstream, now) || s.suspended(downstream.ID, now) {
 				block(pr.EgressID)
 			}
 			plan.Consumers = append(plan.Consumers, SocketCutoverConsumer{

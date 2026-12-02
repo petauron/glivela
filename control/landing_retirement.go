@@ -67,7 +67,7 @@ func (s *Store) retireReturnedNodeLocked(ctx context.Context, change RetireLandi
 			return refused
 		}
 		node, ok := s.nodes[change.CertificateID]
-		if !ok || node.ID != change.ID || (node.Desired.Entry != nil) != entry || node.Desired.Revision != change.ExpectedRevision || node.TransportTail != nil {
+		if !ok || node.ID != change.ID || (node.Desired.Entry != nil) != entry || node.Desired.Revision != change.ExpectedRevision {
 			return refused
 		}
 		if entry && (time.Since(pause.ChangedAt) < 5*time.Minute || !node.ReportedAt.IsZero() && time.Since(node.ReportedAt) < 5*time.Minute || s.speedHub != nil && s.speedHub.online(change.CertificateID)) {
@@ -452,7 +452,7 @@ func projectRetiredLandings(nodes map[string]Node, m glivela.ImportMaterial) (ma
 				}
 			}
 			if len(addresses) > 0 {
-				if node.TransportTail != nil || node.TransportPrevious != nil || node.Desired.Revision == math.MaxUint64 {
+				if node.Desired.Revision == math.MaxUint64 {
 					return nil, false, errors.New("control: landing source transition pending")
 				}
 				plan := *node.Desired.Landing
@@ -498,7 +498,7 @@ func projectRetiredLandings(nodes map[string]Node, m glivela.ImportMaterial) (ma
 		if reflect.DeepEqual(desired.Entry, node.Desired.Entry) && reflect.DeepEqual(desired.EntryNetwork, node.Desired.EntryNetwork) {
 			continue
 		}
-		if node.TransportTail != nil || desired.Entry.Revision == math.MaxUint64 {
+		if desired.Entry.Revision == math.MaxUint64 {
 			return nil, false, errors.New("control: entry transport change is pending")
 		}
 		desired.Entry.Revision++
@@ -507,7 +507,6 @@ func projectRetiredLandings(nodes map[string]Node, m glivela.ImportMaterial) (ma
 			return nil, false, err
 		}
 		node.Desired, node.Receipt, node.ReportedAt, node.EntryHealthBarrierAt = updated, nil, time.Time{}, time.Time{}
-		node.TransportPrevious = nil
 		next[cert] = node
 		changed = true
 		invalidateEntryChecks(next, node.ID)

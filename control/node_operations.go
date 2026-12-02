@@ -289,49 +289,6 @@ func (s *nodeOperationsServer) LandingAcceptance(ctx context.Context, in *pb.Nod
 	}
 	return nodeReply(proof)
 }
-func (s *nodeOperationsServer) RecordTransportTail(ctx context.Context, in *pb.NodeDocument) (*pb.NodeDocument, error) {
-	cert, _, err := s.peer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var tail TransportTail
-	if err = nodeDocument(in, &tail, maxMessage); err != nil {
-		return nil, err
-	}
-	if err = s.store.RecordTransportTail(ctx, cert, tail); err != nil {
-		return nil, nodeRefused(err)
-	}
-	return nodeReply(struct{}{})
-}
-func (s *nodeOperationsServer) CancelTransport(ctx context.Context, in *pb.NodeDocument) (*pb.NodeDocument, error) {
-	cert, _, err := s.peer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var tail TransportTail
-	if err = nodeDocument(in, &tail, maxMessage); err != nil {
-		return nil, err
-	}
-	desired, err := s.store.TransportCancelIntent(ctx, cert, tail)
-	if err != nil {
-		return nil, nodeRefused(err)
-	}
-	return nodeReply(desired)
-}
-func (s *nodeOperationsServer) ResumeTransport(ctx context.Context, in *pb.NodeDocument) (*pb.NodeDocument, error) {
-	cert, _, err := s.peer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var actual Observation
-	if err = nodeDocument(in, &actual, maxMessage); err != nil {
-		return nil, err
-	}
-	if err = s.store.ResumeTransportPreparation(ctx, cert, actual); err != nil {
-		return nil, nodeRefused(err)
-	}
-	return nodeReply(struct{}{})
-}
 func (s *nodeOperationsServer) Watch(in *pb.NodeWatchRequest, stream grpc.ServerStreamingServer[pb.NodeSignal]) error {
 	if in == nil || in.Version != controlVersion {
 		return status.Error(codes.Unimplemented, "unsupported node events")

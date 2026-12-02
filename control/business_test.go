@@ -13,7 +13,43 @@ import (
 	glivela "github.com/petauron/glivela"
 )
 
-func stagedBusinessStore(t *testing.T) (*Store, string, glivela.ImportMaterial) {
+func dataImportFixture(t *testing.T) glivela.ImportMaterial {
+	t.Helper()
+	secret := "11111111-1111-4111-8111-111111111111"
+	account := glivela.Account{ID: "account-example", DisplayName: "Example", Plan: glivela.AccountPlan{Enabled: true}, DesiredRevision: 7, AppliedRevision: 6}
+	credential := glivela.Credential{ID: "credential-example", AccountID: account.ID, Kind: glivela.NativeCredential, User: "example", Identity: glivela.Identity(secret), EntryID: "entry-example", Enabled: true}
+	plan, err := glivela.PlanImport([]glivela.ImportAccount{{Account: account, SubscriptionTokenFingerprint: glivela.SubscriptionTokenFingerprint("example-token"), Credentials: []glivela.Credential{credential}, Usage: []glivela.UsageMember{{CredentialID: credential.ID, Baseline: 1000, Observed: 5000, Active: true}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := glivela.ImportMaterial{Plan: plan, SubscriptionTokens: map[string]string{account.ID: "example-token"}, ProtocolSecrets: map[string]string{credential.ID: secret},
+		ResetSchedules:  map[string]glivela.ImportResetSchedule{account.ID: {NextResetAt: "2026-11-03T00:00:00Z"}},
+		TrafficCounters: map[string]glivela.ImportTrafficCounters{credential.ID: {UploadBytes: 2000, DownloadBytes: 3000, RawUploadBytes: 4000, RawDownloadBytes: 6000}},
+	}
+	m.Endpoints = []glivela.ImportEndpoint{{Reality: glivela.RealityEndpoint{ID: "endpoint-example", EntryID: "entry-example", InboundTag: "inbound-example", ListenAddress: "100.64.0.2", ListenPort: 10443, AdvertiseHost: "entry.example.test", AdvertisePort: 443, Target: "www.example.com:443", ServerNames: []string{"www.example.com"}, PrivateKey: "synthetic-private-key", PublicKey: "synthetic-public-key", ShortIDs: []string{"abcd"}, Fingerprint: "chrome"}, ServiceID: "service-example", TargetIP: "203.0.113.20", VLESSEnabled: true, DesiredRevision: 3, AppliedRevision: 2, PreviousStatus: "failed", CreatedAt: "2026-10-19T00:00:00Z", UpdatedAt: "2026-10-19T02:03:04Z", SourcePeerJSON: json.RawMessage(`{}`)}}
+	m.References = glivela.ImportReferences{Nodes: map[string]glivela.ImportNode{"node-entry-example": {Name: "Example", PreviousStatus: "active"}}, Applications: map[string]glivela.ImportApplication{"entry-example": {Name: "Example proxy", NodeID: "node-entry-example", Runtime: "docker", PreviousStatus: "running"}}, Services: map[string]glivela.ImportService{"service-example": {ApplicationID: "entry-example", Name: "entry", Protocol: "tcp", ContainerPort: 10443, HostPort: 443}}, Publications: map[string]glivela.ImportPublication{}}
+	m.SourceSHA256 = glivela.Identity("synthetic-source")
+	m.RetainedSource, err = json.Marshal(map[string]any{"version": 1, "sourceSchema": 113, "snapshotId": "snapshot-example", "sourceSha256": m.SourceSHA256, "history": []string{"synthetic-event"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func ownershipFixture(m glivela.ImportMaterial) glivela.BusinessOwnership {
+	return glivela.BusinessOwnership{SourceSHA256: m.SourceSHA256, CaptureSHA256: glivela.Identity("capture-example"), PreviousWriterID: strings.Repeat("a", 64), StoppedAt: "2026-10-19T02:00:00Z", CapturedAt: "2026-10-19T02:01:00Z"}
+}
+
+func quotaReceipt(d Desired, started, sampled time.Time, bytes int64) *Observation {
+	counters := map[string]TrafficCounter{}
+	for _, c := range d.Entry.Credentials {
+		counters[c.Credential.ID] = TrafficCounter{}
+	}
+	counters[d.Entry.Credentials[0].Credential.ID] = TrafficCounter{Upload: bytes}
+	return &Observation{AppliedReceipt: glivela.AppliedReceipt{Revision: d.Revision, ConfigSHA256: d.ConfigSHA256, RuntimeReady: true}, Traffic: &EntryTraffic{StartedAt: started.Format(time.RFC3339Nano), SampledAt: sampled, Counters: counters}}
+}
+
+func ownedBusinessStore(t *testing.T) (*Store, string, glivela.ImportMaterial) {
 	t.Helper()
 	s := store(t)
 	dir := filepath.Dir(s.path)
@@ -21,12 +57,23 @@ func stagedBusinessStore(t *testing.T) (*Store, string, glivela.ImportMaterial) 
 		t.Fatal(err)
 	}
 	m := dataImportFixture(t)
-	transfer, storage := bytes.Repeat([]byte{21}, 32), bytes.Repeat([]byte{22}, 32)
-	sealed, err := glivela.SealImportMaterial(m, transfer, "snapshot-example")
+	m.ServerTransportVersion = glivela.CurrentServerTransportVersion
+	ownership := ownershipFixture(m)
+	m.Ownership = &ownership
+	storage := bytes.Repeat([]byte{22}, 32)
+	intentRaw, err := json.Marshal(businessAdoptionIntent{
+		Version:       1,
+		SnapshotID:    "snapshot-example",
+		SourceSHA256:  ownership.SourceSHA256,
+		CaptureSHA256: ownership.CaptureSHA256,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := StageImport(dir, "snapshot-example", sealed, transfer, storage); err != nil {
+	if err := writeNewBusinessFile(dir, "business.adoption.json", intentRaw); err != nil {
+		t.Fatal(err)
+	}
+	if err := createBusinessSQLite(dir, storage, "snapshot-example", m); err != nil {
 		t.Fatal(err)
 	}
 	keyPath := filepath.Join(dir, "business.key")
@@ -36,14 +83,9 @@ func stagedBusinessStore(t *testing.T) (*Store, string, glivela.ImportMaterial) 
 	return s, keyPath, m
 }
 
-func TestControllerLoadsOriginalBusinessWithoutActivating(t *testing.T) {
-	s, key, m := stagedBusinessStore(t)
+func TestControllerLoadsOwnedBusinessWithoutLeakingSecrets(t *testing.T) {
+	s, key, m := ownedBusinessStore(t)
 	dir := filepath.Dir(s.path)
-	checkpoint := filepath.Join(dir, "business.pending.json")
-	before, err := os.ReadFile(checkpoint)
-	if err != nil {
-		t.Fatal(err)
-	}
 	unlock, err := LockDirectory(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -52,8 +94,8 @@ func TestControllerLoadsOriginalBusinessWithoutActivating(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := s.Business()
-	if view.State != "awaiting-handover" || view.SnapshotID != "snapshot-example" || len(view.Accounts) != 1 || len(view.Endpoints) != 1 || len(view.Nodes) != 1 {
-		t.Fatalf("incorrect imported inventory: %+v", view)
+	if view.State != "owned" || view.SnapshotID != "snapshot-example" || len(view.Accounts) != 1 || len(view.Endpoints) != 1 || len(view.Nodes) != 1 {
+		t.Fatalf("incorrect owned inventory: %+v", view)
 	}
 	account := view.Accounts[0]
 	if account.Account != m.Plan.Accounts[0].Account || account.Schedule != m.ResetSchedules[account.Account.ID] || !reflect.DeepEqual(account.Usage, m.Plan.Accounts[0].Usage) || !reflect.DeepEqual(account.Traffic, m.TrafficCounters) {
@@ -69,7 +111,7 @@ func TestControllerLoadsOriginalBusinessWithoutActivating(t *testing.T) {
 	}
 	for _, secret := range []string{"example-token", m.ProtocolSecrets["credential-example"], "synthetic-private-key", "synthetic-event", "subscriptionTokens", "retainedSource", "privateKey"} {
 		if bytes.Contains(raw, []byte(secret)) {
-			t.Fatal("private migration material in management response")
+			t.Fatal("private business material in management response")
 		}
 	}
 	view.Accounts[0].Account.DisplayName = "changed"
@@ -94,27 +136,28 @@ func TestControllerLoadsOriginalBusinessWithoutActivating(t *testing.T) {
 	if s.LoadBusiness(key) == nil {
 		t.Fatal("business state reloaded over live controller")
 	}
-	after, err := os.ReadFile(checkpoint)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatal("loading rewrote checkpoint", err)
+	beforeRestart := s.Business()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
 	}
 	unlock()
 	reopened, err := OpenStore(s.path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer reopened.Close()
 	if err := reopened.LoadBusiness(key); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(reopened.Business(), s.Business()) {
+	if !reflect.DeepEqual(reopened.Business(), beforeRestart) {
 		t.Fatal("business identity changed across restart")
 	}
 }
 
 func TestControllerBusinessLoadingFailsClosed(t *testing.T) {
-	for _, fault := range []string{"missing-key", "wrong-key", "short-key", "public-key", "symlink-key", "relative-key", "corrupt-checkpoint", "missing-checkpoint"} {
+	for _, fault := range []string{"missing-key", "wrong-key", "short-key", "public-key", "symlink-key", "relative-key", "corrupt-database", "missing-database"} {
 		t.Run(fault, func(t *testing.T) {
-			s, key, _ := stagedBusinessStore(t)
+			s, key, _ := ownedBusinessStore(t)
 			switch fault {
 			case "missing-key":
 				key = ""
@@ -138,12 +181,12 @@ func TestControllerBusinessLoadingFailsClosed(t *testing.T) {
 				key = link
 			case "relative-key":
 				key = "business.key"
-			case "corrupt-checkpoint":
-				if err := os.WriteFile(filepath.Join(filepath.Dir(s.path), "business.pending.json"), []byte("{}"), 0600); err != nil {
+			case "corrupt-database":
+				if err := os.WriteFile(filepath.Join(filepath.Dir(s.path), businessSQLiteFile), []byte("{}"), 0600); err != nil {
 					t.Fatal(err)
 				}
-			case "missing-checkpoint":
-				if err := os.Remove(filepath.Join(filepath.Dir(s.path), "business.pending.json")); err != nil {
+			case "missing-database":
+				if err := os.Remove(filepath.Join(filepath.Dir(s.path), businessSQLiteFile)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -154,7 +197,7 @@ func TestControllerBusinessLoadingFailsClosed(t *testing.T) {
 	}
 	s := store(t)
 	if err := s.LoadBusiness(""); err != nil || s.Business().State != "empty" {
-		t.Fatal("new controller without import refused", err)
+		t.Fatal("new controller without business database refused", err)
 	}
 }
 
