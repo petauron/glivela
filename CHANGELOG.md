@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.12.0](https://github.com/petauron/glivela/compare/v0.11.0...v0.12.0) (2026-12-01)
+
+
+### Features
+
+* **release:** publish native Glivela and dependencies separately ([532e925](https://github.com/petauron/glivela/commit/532e925c28537d807db3dff94f16908b9ff1fcb6))
+* **ui:** display inline hop-chain details, per-leg latency, and route traffic ([15ca4fe](https://github.com/petauron/glivela/commit/15ca4feb3abf92e66a04767c034775a6eec9fc3d))
+
+
+### Bug Fixes
+
+* validate ingress and same-host SNI DNS ([35ed57d](https://github.com/petauron/glivela/commit/35ed57d6cd49c52f6b8ad1658c776b974ea9549f)), closes [#320](https://github.com/petauron/glivela/issues/320)
+
+
+### Performance Improvements
+
+* **control,ui:** decouple heartbeats from business SSE and stop idle panel polling ([#331](https://github.com/petauron/glivela/issues/331)) ([7b1a757](https://github.com/petauron/glivela/commit/7b1a7572e058c86a1b024abb84a00ee149b65b83))
+
 ## [0.11.0](https://github.com/petauron/glivela/compare/v0.10.2...v0.11.0) (2026-12-01)
 
 
