@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"maps"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +63,7 @@ func TestManagedRouteUDPLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = reloaded.LoadBusiness(filepath.Join(filepath.Dir(s.path), "business.key")); err != nil {
+	if err = reloaded.LoadBusiness(""); err != nil {
 		t.Fatal(err)
 	}
 	if !reloaded.nodes[landingCert].Desired.Landing.Sources[0].UDPOverTCP {

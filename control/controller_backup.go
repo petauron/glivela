@@ -3,9 +3,6 @@ package control
 import (
 	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"os"
@@ -18,11 +15,11 @@ import (
 )
 
 const controllerBackupLimit = 192 << 20
-const controllerBackupContext = "glivela-controller-backup-v1"
+const controllerBackupVersion = 3
 
-// Only controller data is included. The independently held business key and
-// installation TLS credentials must remain in their private managed storage.
-// The two owned slots bound disk growth; migration/upgrade backups are untouched.
+// controllerBackup holds a consistent plaintext controller snapshot.
+// Two rotating slots (controller-backup-0.json / controller-backup-1.json)
+// bound disk growth while keeping private 0600 permissions.
 type controllerBackup struct {
 	Version   int                        `json:"version"`
 	CreatedAt time.Time                  `json:"createdAt"`
@@ -37,35 +34,16 @@ func privateBackupBytes(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-func controllerBackupCipher(key []byte) (cipher.AEAD, error) {
-	if len(key) != 32 {
-		return nil, errors.New("control: controller backup key required")
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCMWithRandomNonce(block)
-}
-
-func openControllerBackup(raw, key []byte) (controllerBackup, error) {
+func openControllerBackup(raw []byte) (controllerBackup, error) {
 	var value controllerBackup
-	aead, err := controllerBackupCipher(key)
-	if err != nil || len(raw) > controllerBackupLimit {
+	if len(raw) > controllerBackupLimit {
 		return value, errors.New("control: invalid controller backup")
 	}
-	plain, err := aead.Open(nil, nil, raw, []byte(controllerBackupContext))
-	if err != nil {
-		return value, errors.New("control: controller backup authentication failed")
-	}
-	defer clear(plain)
-	if decode(bytes.NewReader(plain), &value) != nil || value.Version != 2 || value.CreatedAt.IsZero() || value.CreatedAt.After(time.Now().Add(5*time.Minute)) || len(value.Files) < 3 || len(value.Files) > 9 {
+	if decode(bytes.NewReader(raw), &value) != nil || value.Version != controllerBackupVersion || value.CreatedAt.IsZero() || value.CreatedAt.After(time.Now().Add(5*time.Minute)) || len(value.Files) < 2 || len(value.Files) > 8 {
 		return controllerBackup{}, errors.New("control: invalid controller backup contents")
 	}
-	for _, name := range []string{"nodes.json", "business.adoption.json"} {
-		if !json.Valid(value.Files[name]) {
-			return controllerBackup{}, errors.New("control: incomplete controller backup")
-		}
+	if !json.Valid(value.Files["nodes.json"]) {
+		return controllerBackup{}, errors.New("control: incomplete controller backup")
 	}
 	if _, ok := value.Files["availability.json"]; ok {
 		var availability availabilityState
@@ -79,7 +57,7 @@ func openControllerBackup(raw, key []byte) (controllerBackup, error) {
 	}
 	for name := range value.Files {
 		switch name {
-		case "nodes.json", "business.adoption.json", "availability.json", "quality.json", subscriptionNamesFile, hostBindingsFile, businessSQLiteFile, socketCutoversFile:
+		case "nodes.json", "availability.json", "quality.json", subscriptionNamesFile, hostBindingsFile, businessSQLiteFile, socketCutoversFile:
 		default:
 			return controllerBackup{}, errors.New("control: unknown backup file")
 		}
@@ -109,31 +87,25 @@ func (s *Store) BackupController(now time.Time) error {
 	defer s.mu.Unlock()
 	if s.business == nil {
 		return nil
-	} // Transport-only installations have no owned business data.
+	}
 	if s.business.faulted || s.business.sqlite == nil || s.business.material.Ownership == nil {
 		return errors.New("control: business state requires recovery before backup")
 	}
-	key, err := readBusinessKey(s.business.keyPath)
-	if err != nil {
-		return err
-	}
-	defer clear(key)
 	directory := filepath.Dir(s.path)
 	material := s.business.material
-	database := s.business.sqlite
-	intent, err := readBusinessAdoptionIntent(directory)
-	if err != nil || !database.matchesIntent(intent, material) || sha256.Sum256(key) != s.business.keySHA256 {
-		return errors.New("control: SQLite backup source changed")
-	}
-	databaseBytes, err := database.backup(key)
+	databaseBytes, err := s.business.sqlite.backup()
 	if err != nil {
 		return err
 	}
-	sealedDatabase, err := json.Marshal(databaseBytes)
+	encodedDatabase, err := json.Marshal(databaseBytes)
 	if err != nil {
 		return err
 	}
-	value := controllerBackup{Version: 2, CreatedAt: now.UTC(), Files: map[string]json.RawMessage{businessSQLiteFile: sealedDatabase}}
+	value := controllerBackup{
+		Version:   controllerBackupVersion,
+		CreatedAt: now.UTC(),
+		Files:     map[string]json.RawMessage{businessSQLiteFile: encodedDatabase},
+	}
 	socketPath := filepath.Join(directory, socketCutoversFile)
 	if _, err := os.Lstat(socketPath); err == nil {
 		raw, err := privateBackupBytes(socketPath)
@@ -190,22 +162,22 @@ func (s *Store) BackupController(now time.Time) error {
 		return err
 	}
 	value.Files["quality.json"] = qualityRaw
-	for _, name := range []string{"nodes.json", "business.adoption.json"} {
-		path := filepath.Join(directory, name)
-		if name == "nodes.json" {
-			path = s.path
-		}
-		if name == "nodes.json" && len(s.nodes) == 0 {
-			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-				value.Files[name] = json.RawMessage("[]")
-				continue
+	if len(s.nodes) == 0 {
+		if _, err := os.Lstat(s.path); errors.Is(err, os.ErrNotExist) {
+			value.Files["nodes.json"] = json.RawMessage("[]")
+		} else {
+			raw, err := privateBackupBytes(s.path)
+			if err != nil {
+				return err
 			}
+			value.Files["nodes.json"] = raw
 		}
-		raw, err := privateBackupBytes(path)
+	} else {
+		raw, err := privateBackupBytes(s.path)
 		if err != nil {
 			return err
 		}
-		value.Files[name] = raw
+		value.Files["nodes.json"] = raw
 	}
 	var nodes []Node
 	if json.Unmarshal(value.Files["nodes.json"], &nodes) != nil {
@@ -228,9 +200,6 @@ func (s *Store) BackupController(now time.Time) error {
 		if bytes.Equal(expectedRaw, observedRaw) {
 			continue
 		}
-		// Startup discards invalidated probe caches without changing the saved
-		// authoritative node. Accept only that same validated transformation;
-		// the backup retains the original bytes as historical evidence.
 		normalized, normalizeErr := normalizeStoredRouteChecks(node)
 		normalizedRaw, marshalErr := json.Marshal(normalized)
 		if normalizeErr != nil || marshalErr != nil || !bytes.Equal(expectedRaw, normalizedRaw) {
@@ -238,36 +207,30 @@ func (s *Store) BackupController(now time.Time) error {
 		}
 	}
 	plain, err := json.Marshal(value)
-	if err != nil || len(plain) > controllerBackupLimit-64 {
+	if err != nil || len(plain) > controllerBackupLimit {
 		return errors.New("control: controller backup size limit")
 	}
-	defer clear(plain)
-	aead, err := controllerBackupCipher(key)
-	if err != nil {
-		return err
-	}
-	sealed := aead.Seal(nil, nil, plain, []byte(controllerBackupContext))
-	name := "controller-backup-" + strconv.FormatInt(now.UTC().Unix()/3600%2, 10) + ".gcm"
+	name := "controller-backup-" + strconv.FormatInt(now.UTC().Unix()/3600%2, 10) + ".json"
 	path := filepath.Join(directory, name)
 	if _, err := os.Lstat(path); err == nil {
 		previous, err := privateBackupBytes(path)
 		if err != nil {
 			return err
 		}
-		if _, err := openControllerBackup(previous, key); err != nil {
+		if _, err := openControllerBackup(previous); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := replacePrivate(directory, name, sealed); err != nil {
+	if err := replacePrivate(directory, name, plain); err != nil {
 		return err
 	}
 	readback, err := privateBackupBytes(path)
-	if err != nil || !bytes.Equal(readback, sealed) {
+	if err != nil || !bytes.Equal(readback, plain) {
 		return errors.New("control: controller backup readback differs")
 	}
-	if _, err := openControllerBackup(readback, key); err != nil {
+	if _, err := openControllerBackup(readback); err != nil {
 		return err
 	}
 	return nil
@@ -311,37 +274,29 @@ func validateControllerDestination(destination string) error {
 // RestoreControllerBackup never overwrites a running controller or changes
 // its configured directory. Partial destinations remain private evidence for
 // operator review. Activation is a separate, stopped-controller operation.
-func RestoreControllerBackup(source, keyPath, destination string) error {
+func RestoreControllerBackup(source, destination string) error {
 	if err := validateControllerDestination(destination); err != nil {
 		return err
 	}
-	key, err := readBusinessKey(keyPath)
-	if err != nil {
-		return err
-	}
-	defer clear(key)
 	raw, err := privateBackupBytes(source)
 	if err != nil {
 		return err
 	}
-	value, err := openControllerBackup(raw, key)
+	value, err := openControllerBackup(raw)
 	if err != nil {
 		return err
-	}
-	if value.Version != 2 {
-		return errors.New("control: restore the legacy backup using its matching release before migrating to SQLite")
 	}
 	var database []byte
 	if err := json.Unmarshal(value.Files[businessSQLiteFile], &database); err != nil {
 		return err
 	}
-	material, err := inspectSQLiteBackup(filepath.Dir(destination), value.Files["business.adoption.json"], database, key)
+	material, err := inspectSQLiteBackup(filepath.Dir(destination), database)
 	if err != nil {
 		return err
 	}
 	// Runtime observations are caches, not restored proof of a live process.
-	// Retain original evidence in the encrypted snapshot, but require fresh
-	// authenticated node/route observations before publishing restored routes.
+	// Require fresh authenticated node/route observations before publishing
+	// restored routes.
 	var nodes []Node
 	if json.Unmarshal(value.Files["nodes.json"], &nodes) != nil {
 		return errors.New("control: invalid restored node inventory")
@@ -361,9 +316,6 @@ func RestoreControllerBackup(source, keyPath, destination string) error {
 		nodes[i].Receipt = nil
 		nodes[i].ReportedAt = time.Time{}
 		advanceEntryHealthBarrier(&nodes[i].EntryHealthBarrierAt, now)
-		// Checks are issued runtime challenges, not configuration or history.
-		// An unissued zero timestamp is invalid persisted state; discard the
-		// cached challenges so reconciliation issues fresh ones after recovery.
 		nodes[i].Checks = nil
 	}
 	value.Files["nodes.json"], err = json.Marshal(nodes)
@@ -401,24 +353,14 @@ func RestoreControllerBackup(source, keyPath, destination string) error {
 		}
 		value.Files["quality.json"] = raw
 	}
-	names := []string{"business.adoption.json", "nodes.json"}
 	if err := writeNewBusinessFile(destination, businessSQLiteFile, database); err != nil {
 		return err
 	}
-	if _, ok := value.Files[socketCutoversFile]; ok {
-		names = append(names, socketCutoversFile)
-	}
-	if _, ok := value.Files["availability.json"]; ok {
-		names = append(names, "availability.json")
-	}
-	if _, ok := value.Files["quality.json"]; ok {
-		names = append(names, "quality.json")
-	}
-	if _, ok := value.Files[subscriptionNamesFile]; ok {
-		names = append(names, subscriptionNamesFile)
-	}
-	if _, ok := value.Files[hostBindingsFile]; ok {
-		names = append(names, hostBindingsFile)
+	names := []string{"nodes.json"}
+	for _, optional := range []string{socketCutoversFile, "availability.json", "quality.json", subscriptionNamesFile, hostBindingsFile} {
+		if _, ok := value.Files[optional]; ok {
+			names = append(names, optional)
+		}
 	}
 	for _, name := range names {
 		if err := writeNewBusinessFile(destination, name, value.Files[name]); err != nil {
@@ -430,24 +372,21 @@ func RestoreControllerBackup(source, keyPath, destination string) error {
 		return err
 	}
 	defer store.Close()
-	return store.LoadBusiness(keyPath)
+	return store.LoadBusiness("")
 }
 
 // Inspect a known-consistent copy without opening a second live DB connection.
-func inspectSQLiteBackup(parent string, intent, database, key []byte) (glivela.ImportMaterial, error) {
+func inspectSQLiteBackup(parent string, database []byte) (glivela.ImportMaterial, error) {
 	var empty glivela.ImportMaterial
 	directory, err := os.MkdirTemp(parent, ".business-sqlite-validate-")
 	if err != nil {
 		return empty, err
 	}
 	defer os.RemoveAll(directory)
-	if err := writeNewBusinessFile(directory, "business.adoption.json", intent); err != nil {
-		return empty, err
-	}
 	if err := writeNewBusinessFile(directory, businessSQLiteFile, database); err != nil {
 		return empty, err
 	}
-	db, material, err := openBusinessSQLite(directory, key)
+	db, material, err := openBusinessSQLite(directory, "")
 	if err != nil {
 		return empty, err
 	}

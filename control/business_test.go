@@ -60,27 +60,10 @@ func ownedBusinessStore(t *testing.T) (*Store, string, glivela.ImportMaterial) {
 	m.ServerTransportVersion = glivela.CurrentServerTransportVersion
 	ownership := ownershipFixture(m)
 	m.Ownership = &ownership
-	storage := bytes.Repeat([]byte{22}, 32)
-	intentRaw, err := json.Marshal(businessAdoptionIntent{
-		Version:       1,
-		SnapshotID:    "snapshot-example",
-		SourceSHA256:  ownership.SourceSHA256,
-		CaptureSHA256: ownership.CaptureSHA256,
-	})
-	if err != nil {
+	if err := createBusinessSQLite(dir, "snapshot-example", m); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeNewBusinessFile(dir, "business.adoption.json", intentRaw); err != nil {
-		t.Fatal(err)
-	}
-	if err := createBusinessSQLite(dir, storage, "snapshot-example", m); err != nil {
-		t.Fatal(err)
-	}
-	keyPath := filepath.Join(dir, "business.key")
-	if err := os.WriteFile(keyPath, storage, 0600); err != nil {
-		t.Fatal(err)
-	}
-	return s, keyPath, m
+	return s, "", m
 }
 
 func TestControllerLoadsOwnedBusinessWithoutLeakingSecrets(t *testing.T) {
@@ -155,42 +138,37 @@ func TestControllerLoadsOwnedBusinessWithoutLeakingSecrets(t *testing.T) {
 }
 
 func TestControllerBusinessLoadingFailsClosed(t *testing.T) {
-	for _, fault := range []string{"missing-key", "wrong-key", "short-key", "public-key", "symlink-key", "relative-key", "corrupt-database", "missing-database"} {
+	for _, fault := range []string{"corrupt-database", "public-database", "missing-adopted-database"} {
 		t.Run(fault, func(t *testing.T) {
-			s, key, _ := ownedBusinessStore(t)
+			s, _, m := ownedBusinessStore(t)
+			dir := filepath.Dir(s.path)
 			switch fault {
-			case "missing-key":
-				key = ""
-			case "wrong-key":
-				if err := os.WriteFile(key, bytes.Repeat([]byte{23}, 32), 0600); err != nil {
-					t.Fatal(err)
-				}
-			case "short-key":
-				if err := os.WriteFile(key, []byte("short"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			case "public-key":
-				if err := os.Chmod(key, 0644); err != nil {
-					t.Fatal(err)
-				}
-			case "symlink-key":
-				link := key + ".link"
-				if err := os.Symlink(key, link); err != nil {
-					t.Fatal(err)
-				}
-				key = link
-			case "relative-key":
-				key = "business.key"
 			case "corrupt-database":
-				if err := os.WriteFile(filepath.Join(filepath.Dir(s.path), businessSQLiteFile), []byte("{}"), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, businessSQLiteFile), []byte("{}"), 0600); err != nil {
 					t.Fatal(err)
 				}
-			case "missing-database":
-				if err := os.Remove(filepath.Join(filepath.Dir(s.path), businessSQLiteFile)); err != nil {
+			case "public-database":
+				if err := os.Chmod(filepath.Join(dir, businessSQLiteFile), 0644); err != nil {
+					t.Fatal(err)
+				}
+			case "missing-adopted-database":
+				intentRaw, err := json.Marshal(businessAdoptionIntent{
+					Version:       1,
+					SnapshotID:    "snapshot-example",
+					SourceSHA256:  m.Ownership.SourceSHA256,
+					CaptureSHA256: m.Ownership.CaptureSHA256,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := writeNewBusinessFile(dir, "business.adoption.json", intentRaw); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(dir, businessSQLiteFile)); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if s.LoadBusiness(key) == nil || s.business != nil || s.Business().State != "empty" {
+			if s.LoadBusiness("") == nil || s.business != nil || s.Business().State != "empty" {
 				t.Fatal("failed load exposed partial business state")
 			}
 		})

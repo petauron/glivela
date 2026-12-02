@@ -20,11 +20,10 @@ func activateControllerCommand(args []string, output io.Writer) error {
 	flags := flag.NewFlagSet("activate-controller", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "private installed controller bootstrap")
-	key := flags.String("storage-key", "", "independent private adopted storage key file")
 	subscriptions := flags.String("subscriptions-listen", "", "private subscription origin address")
 	publicOrigin := flags.String("public-subscription-origin", "", "existing published HTTPS subscription origin")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *path == "" || *key == "" || *subscriptions == "" || *publicOrigin == "" {
-		return errors.New("controller configuration, storage key file and private subscription origin required")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *path == "" || *subscriptions == "" || *publicOrigin == "" {
+		return errors.New("controller configuration and private subscription origin required")
 	}
 	cfg, err := readMaintenanceConfiguration(*path)
 	if err != nil || cfg.Mode != "controller" || cfg.Listen == *subscriptions {
@@ -44,11 +43,11 @@ func activateControllerCommand(args []string, output io.Writer) error {
 		return err
 	}
 	defer store.Close()
-	if err := store.LoadBusiness(*key); err != nil {
+	if err := store.LoadBusiness(cfg.BusinessKey); err != nil {
 		return err
 	}
 	if store.Business().State != "owned" {
-		return errors.New("control: complete offline business adoption before activation")
+		return errors.New("control: initialize business database before activation")
 	}
 	if err := store.ConfigureSubscriptionOrigin(*publicOrigin); err != nil {
 		return err
@@ -60,7 +59,8 @@ func activateControllerCommand(args []string, output io.Writer) error {
 	if _, err := control.NewSubscriptionServer(address, store); err != nil {
 		return err
 	}
-	cfg.BusinessKey, cfg.SubscriptionsListen = *key, *subscriptions
+	cfg.BusinessKey = ""
+	cfg.SubscriptionsListen = *subscriptions
 	cfg.ManagementUI = true
 	cfg.PublicSubscriptionOrigin = *publicOrigin
 	if err := savePrivateConfiguration(*path, original, cfg); err != nil {

@@ -48,12 +48,12 @@ export function describeNonOwnedState(state: string): NonOwnedStateInfo {
  }
  if (state === "storage-unverified") {
   return {
-   title: "控制端业务账本校验未通过（状态：storage-unverified）",
+   title: "控制端业务数据校验未通过（状态：storage-unverified）",
    detail:
-    "为保护已有账户、凭据和账本不被损坏，当前禁止写入操作。请检查控制端存储密钥文件、状态目录与运行日志，按文档核对或从已验证加密备份恢复后再刷新状态。",
-   shortReason: "控制端业务账本校验未通过（状态：storage-unverified），核对或恢复前禁止写入。",
+    "为保护已有账户、凭据和数据不被损坏，当前禁止写入操作。请检查控制端状态目录、文件权限与运行日志，按文档核对或从已验证备份恢复后再刷新状态。",
+   shortReason: "控制端业务数据校验未通过（状态：storage-unverified），核对或恢复前禁止写入。",
    docs: [
-    { label: "docs/controller-ledger-storage.md（账本存储与恢复）", path: "docs/controller-ledger-storage.md" },
+    { label: "docs/controller-ledger-storage.md（数据存储与恢复）", path: "docs/controller-ledger-storage.md" },
     { label: "docs/controller-safety.md（控制端保护说明）", path: "docs/controller-safety.md" },
    ],
   };

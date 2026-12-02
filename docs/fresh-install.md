@@ -33,21 +33,20 @@
 
 ## 离线初始化和登记
 
-停止已安装的控制端。准备一个独立的原始 32 字节业务密钥文件，权限为 `0600`。可对一个尚不存在的路径运行 `(umask 077; set -C; openssl rand 32 > "$storage_key")`，其中 `storage_key` 为该文件的绝对路径。密钥和拓扑需要让控制端服务 UID/GID（默认 `65532:65532`）读取。用实际的持久路径设置下列变量，并在控制端业务命令可访问这些文件的环境中逐条执行。
+停止已安装的控制端。拓扑需要让控制端服务 UID/GID（默认 `65532:65532`）读取。用实际的持久路径设置下列变量，并在控制端业务命令可访问这些文件的环境中逐条执行。
 
 ```sh
 controller_config=/etc/glivela/controller.json
 topology=/etc/glivela/fresh-topology.json
-storage_key=/etc/glivela/business.key
 entry_cert=/etc/glivela/entry.crt
 subscription_listen=127.0.0.1:7444
 subscription_origin=https://subscribe.example.test
 
 glivela initialize-business -config "$controller_config" \
-  -topology "$topology" -storage-key "$storage_key"
+  -topology "$topology"
 
 glivela activate-controller -config "$controller_config" \
-  -storage-key "$storage_key" -subscriptions-listen "$subscription_listen" \
+  -subscriptions-listen "$subscription_listen" \
   -public-subscription-origin "$subscription_origin"
 
 glivela enroll-nodes -config "$controller_config" \
@@ -81,12 +80,11 @@ sudo glivela activate-node-role -config "$node_config" \
 
 ## 初始化约束和已有环境
 
-The storage key is an independently generated, private 32-byte file. Never reuse
-production credentials. The private topology JSON contains `endpoints` and
+The private topology JSON contains `endpoints` and
 `references` using the existing typed endpoint/reference models. Initial endpoints
 must be pending at revision 1 with no applied observation, usage, retirement or
 migration runtime binding. Fresh VLESS endpoints require matching REALITY keys
-and a valid target before the ledger is created. No accounts, protocol credentials or traffic history
+and a valid target before the database is created. No accounts, protocol credentials or traffic history
 are imported. Create accounts through the existing management API/UI afterward.
 
 Stop the controller first so its directory lease can be acquired. Run maintenance
@@ -95,13 +93,11 @@ maintenance creates files. The controller container runs as UID/GID 65532; priva
 files must remain readable only by their intended service/operator. Bootstrap
 activation also requires write access to its containing directory.
 
-Initialization refuses existing nodes, owned business, or adoption
-intent. It creates an encrypted native-origin ledger
-and a durable creation intent. A failed/incomplete transaction is retained for explicit recovery. Never
-remove an intent to force initialization or regenerate a storage key after state
-has been created. Repeating initialization must not reset accounts or counters.
+Initialization refuses existing nodes or an existing `business.sqlite`. It creates
+a plaintext native-origin SQLite database (`0600`). Repeating initialization must
+not reset accounts or counters.
 
-Continue with `activate-controller` (the storage key, private subscription listen
+Continue with `activate-controller` (the private subscription listen
 address and an actually published HTTPS origin), then `enroll-nodes` with separately
 issued node certificates and reviewed plans. Enrollment authorizes exact peer
 identities before the first account route; it does not grant a client access.

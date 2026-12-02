@@ -26,7 +26,7 @@ private authenticated control channel; proxy traffic stays on its configured pat
 ### 面板管理者最小前置清单
 
 1. **Vastora 管理环境**：用于安装、升级受签名的 Glivela 应用并提供同源面板入口（详见 [Panel access](docs/panel-access.md)）。
-2. **控制端宿主与独立业务密钥**：已通过 Vastora 安装 Glivela 控制端（非 root Docker 应用，UID/GID `65532`），并准备独立的 32 字节私有业务密钥文件（`0600`，置于源码仓与仓库备份之外）。
+2. **控制端宿主**：已通过 Vastora 安装 Glivela 控制端（非 root Docker 应用，UID/GID `65532`），并保持持久状态目录权限为私有（`0700`）。
 3. **节点主机与受信任身份**：目标 Linux 节点（systemd 或 OpenRC）已由 Vastora 安装统一的 `Glivela Node` 节点端，且具备私网控制通道、受信任 CA 与各角色独立证书。**Glivela 面板不会自动向空白主机远程安装节点程序**。入口与落地角色**可按隔离要求共主机部署**（独立证书、独立 worker UID/GID 与独立状态目录，详见 [Entry and landing on one host](docs/node-pair.md) 与 [Installing a unified node](docs/operator-configuration.md#installing-a-unified-node)），也可分机部署，不强行预设最低机器数。
 4. **公网发布前提**：已备妥实际发布的 HTTPS 订阅源地址，以及经核验的 REALITY 目标与入口域名/端口配置。
 
@@ -39,8 +39,8 @@ private authenticated control channel; proxy traffic stays on its configured pat
 1. **安装控制端与统一节点端**：通过 Vastora 安装 Glivela 控制端和统一 `Glivela Node` 节点端。统一节点端安装后仅等待登记，**不会自动启动任何代理 worker**，后续按需启用入口或落地角色（见 [Installing a unified node](docs/operator-configuration.md#installing-a-unified-node)）。
 2. **让控制端业务进入 `owned` 状态**：
    - **全新部署**：停用控制端后离线依次执行：
-     1. `glivela initialize-business`：使用私有拓扑 JSON 创建原生业务账本；**创建首个账户前，初始化拓扑中须已包含至少 1 个非退役入口 endpoint**（仅登记节点 runtime 或依赖既有账户的管理接口无法从零补出首个入口 endpoint）。
-     2. `glivela activate-controller`：绑定业务密钥、私网订阅监听与实际发布的 HTTPS 订阅源。
+     1. `glivela initialize-business`：使用私有拓扑 JSON 创建 `business.sqlite` 业务数据库；**创建首个账户前，初始化拓扑中须已包含至少 1 个非退役入口 endpoint**（仅登记节点 runtime 或依赖既有账户的管理接口无法从零补出首个入口 endpoint）。
+     2. `glivela activate-controller`：绑定私网订阅监听与实际发布的 HTTPS 订阅源。
      3. `glivela enroll-nodes`：首个单跳入口传入 `-entry-id` 和公开节点证书 `-certificate`，从拓扑生成运行配置。登记其他首批角色可使用 `-inventory`。
      完成后启动控制端，详见 [Fresh controller initialization](docs/fresh-install.md)。
    - 若控制端尚未初始化，面板会显示 `empty`；若账本校验未通过，面板会显示 `storage-unverified`。两者均为只读保护，面板不会自动初始化或覆盖已有数据。

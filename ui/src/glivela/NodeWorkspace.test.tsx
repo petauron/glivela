@@ -168,9 +168,9 @@ it("distinguishes zero reported nodes from empty search/filter results in NodeWo
 it("renders distinct state-specific guidance for empty, pending, and storage-unverified non-owned states", async () => {
  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
  const cases = [
-  { state: "empty", mustContain: ["尚未初始化业务数据", "docs/fresh-install.md"], mustNotContain: ["业务账本校验未通过"] },
-  { state: "pending", mustContain: ["尚未确认业务数据归属", "docs/fresh-install.md", "docs/controller-ledger-storage.md"], mustNotContain: ["业务账本校验未通过"] },
-  { state: "storage-unverified", mustContain: ["业务账本校验未通过", "docs/controller-ledger-storage.md"], mustNotContain: ["尚未初始化业务数据"] },
+  { state: "empty", mustContain: ["尚未初始化业务数据", "docs/fresh-install.md"], mustNotContain: ["业务数据校验未通过"] },
+  { state: "pending", mustContain: ["尚未确认业务数据归属", "docs/fresh-install.md", "docs/controller-ledger-storage.md"], mustNotContain: ["业务数据校验未通过"] },
+  { state: "storage-unverified", mustContain: ["业务数据校验未通过", "docs/controller-ledger-storage.md"], mustNotContain: ["尚未初始化业务数据"] },
  ] as const;
  const div = document.createElement("div"); document.body.append(div); const root = createRoot(div);
  try {

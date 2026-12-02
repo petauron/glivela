@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -220,7 +219,7 @@ func TestRelayPoolPerLegLatencyTargetsExchangeAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reloaded.LoadBusiness(filepath.Join(filepath.Dir(s.path), "business.key")); err != nil {
+	if err := reloaded.LoadBusiness(""); err != nil {
 		t.Fatal(err)
 	}
 	reloadedViews, err := reloaded.RouteLatencies(false, false)

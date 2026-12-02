@@ -50,16 +50,11 @@ func TestFreshSingleHopTopologyEnrollsInitialEntry(t *testing.T) {
 	if err = os.Chmod(directory, 0700); err != nil {
 		t.Fatal(err)
 	}
-	key := bytes.Repeat([]byte{41}, 32)
-	keyPath := filepath.Join(directory, "business.key")
-	if err = os.WriteFile(keyPath, key, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if InitializeBusiness(directory, topology, key) == nil {
+	if InitializeBusiness(directory, topology) == nil {
 		t.Fatal("initialized an owned ledger with invalid REALITY keys")
 	}
 	endpoint.PrivateKey, endpoint.PublicKey = fixture.PrivateKey, fixture.PublicKey
-	if err = InitializeBusiness(directory, topology, key); err != nil {
+	if err = InitializeBusiness(directory, topology); err != nil {
 		t.Fatal("initialize example topology", err)
 	}
 	unlock, err := LockDirectory(directory)
@@ -71,7 +66,7 @@ func TestFreshSingleHopTopologyEnrollsInitialEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.LoadBusiness(keyPath); err != nil {
+	if err = s.LoadBusiness(""); err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()

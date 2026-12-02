@@ -23,11 +23,28 @@ import (
 
 func businessBytes(t *testing.T, s *Store) []byte {
 	t.Helper()
-	var raw []byte
-	if err := s.business.sqlite.db.QueryRow("SELECT payload FROM business_manifest WHERE id=1").Scan(&raw); err != nil {
+	rows, err := s.business.sqlite.db.Query("SELECT section, record_id, payload FROM business_records ORDER BY section, record_id")
+	if err != nil {
 		t.Fatal(err)
 	}
-	return raw
+	defer rows.Close()
+	var buf bytes.Buffer
+	for rows.Next() {
+		var section, id, payload string
+		if err := rows.Scan(&section, &id, &payload); err != nil {
+			t.Fatal(err)
+		}
+		buf.WriteString(section)
+		buf.WriteByte(0)
+		buf.WriteString(id)
+		buf.WriteByte(0)
+		buf.WriteString(payload)
+		buf.WriteByte('\n')
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }
 
 func TestOwnedResetCatchupRetainsSiteTimezoneAndDoesNotReplayCounters(t *testing.T) {
@@ -126,7 +143,7 @@ func TestOwnedAccountPlanUpdatePreservesDataAndReconcilesOnlyAffectedEntry(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := loaded.LoadBusiness(s.business.keyPath); err != nil {
+	if err := loaded.LoadBusiness(""); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(loaded.business.material, s.business.material) || loaded.nodes[cert].Desired.Revision != reenabled.Revision {
@@ -170,7 +187,7 @@ func TestAccountSaveSurvivesNodeProjectionWriteFailureWithoutSnapshotReplay(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := loaded.LoadBusiness(s.business.keyPath); err != nil {
+	if err := loaded.LoadBusiness(""); err != nil {
 		t.Fatal(err)
 	}
 	if loaded.nodes[cert].Desired.Revision != d.Revision+1 || loaded.nodes[cert].Desired.Entry.Credentials[0].Credential.Enabled {
@@ -480,7 +497,7 @@ func TestOwnedRouteToClientManagedLanding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reloaded.LoadBusiness(filepath.Join(filepath.Dir(s.path), "business.key")); err != nil {
+	if err := reloaded.LoadBusiness(""); err != nil {
 		t.Fatal("new grant did not survive controller reload:", err)
 	}
 }

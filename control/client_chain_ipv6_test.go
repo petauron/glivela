@@ -132,7 +132,7 @@ func TestClientChainsRetiredAndLegacyTombstonesPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = reloaded.LoadBusiness(s.business.keyPath); err != nil {
+	if err = reloaded.LoadBusiness(""); err != nil {
 		t.Fatal("reload failed with historical client-chain tombstones:", err)
 	}
 	if reloaded.nodes[entryCert].Desired.Revision != beforeEntryRev+1 || len(reloaded.nodes[entryCert].Desired.EntryNetwork.SpeedPeers) != 0 {
