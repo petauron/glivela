@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { describe, expect, it, vi } from "vitest";
 import type { Inventory, Route } from "./control-types";
 import { GlivelaControl } from "./Control";
 import { RouteCanvas } from "./RouteCanvas";
@@ -21,97 +20,33 @@ import {
   type SubscriptionOrderStatus,
   type SubscriptionOrderView,
 } from "./route-delivery";
+import {
+  createTestMount,
+  findButtonByText,
+  flushMicrotasks,
+  jsonRes,
+  makeAccount,
+  makeCert,
+  makeInventory,
+  makePoolMember,
+  makeRoute,
+  makeRuntime,
+  setSelectValue as changeSelect,
+  waitForAbort,
+} from "./test-helpers";
 
-vi.mock("@/components/SelectControl", () => ({
-  SelectControl: ({
-    id,
-    value,
-    onValueChange,
-    options,
-    disabled,
-    placeholder,
-    "aria-label": ariaLabel,
-  }: {
-    id?: string;
-    value: string;
-    onValueChange: (value: string) => void;
-    options: readonly { value: string; label: ReactNode; disabled?: boolean }[];
-    disabled?: boolean;
-    placeholder?: ReactNode;
-    "aria-label"?: string;
-  }) => (
-    <select
-      id={id}
-      aria-label={ariaLabel}
-      disabled={disabled}
-      value={value}
-      onChange={(e) => onValueChange(e.target.value)}
-    >
-      {placeholder ? <option value="">{placeholder}</option> : null}
-      {options.map((opt) => (
-        <option key={opt.value} value={opt.value} disabled={opt.disabled}>
-          {opt.label}
-        </option>
-      ))}
-    </select>
-  ),
-}));
-
-(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let activeRoot: Root | null = null;
-afterEach(() => {
-  if (activeRoot) {
-    act(() => activeRoot?.unmount());
-    activeRoot = null;
-  }
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  document.body.replaceChildren();
+vi.mock("@/components/SelectControl", async () => {
+  const { MockSelectControl } = await import("./test-helpers");
+  return { SelectControl: MockSelectControl };
 });
 
-function mount(node: ReactNode): HTMLDivElement {
-  const container = document.createElement("div");
-  document.body.append(container);
-  activeRoot = createRoot(container);
-  act(() => {
-    activeRoot?.render(node);
-  });
-  return container;
-}
-
-function makeCert(char: string): string {
-  return char.repeat(64);
-}
+const mount = createTestMount();
 
 function buildDeliveryInventory(overrides?: Partial<Inventory>): Inventory {
-  const base: Inventory = {
-    state: "owned",
+  return makeInventory({
     accounts: [
-      {
-        account: {
-          id: "acct-1",
-          displayName: "研发账户",
-          desiredRevision: "10",
-          plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
-        },
-        entryIds: ["entry-a", "entry-b"],
-        usage: [],
-        schedule: { nextResetAt: "" },
-        traffic: {},
-      },
-      {
-        account: {
-          id: "acct-2",
-          displayName: "研发账户",
-          desiredRevision: "5",
-          plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
-        },
-        entryIds: ["entry-a"],
-        usage: [],
-        schedule: { nextResetAt: "" },
-        traffic: {},
-      },
+      makeAccount("acct-1", "研发账户", { desiredRevision: "10", entryIds: ["entry-a", "entry-b"] }),
+      makeAccount("acct-2", "研发账户", { desiredRevision: "5", entryIds: ["entry-a"] }),
     ],
     endpoints: [
       { id: "ep-a", entryId: "entry-a", nodeId: "entry-a", name: "入口 A", retired: false },
@@ -125,67 +60,11 @@ function buildDeliveryInventory(overrides?: Partial<Inventory>): Inventory {
       { id: "relay-1", name: "香港中转 1" },
     ],
     runtimes: [
-      {
-        id: "entry-a",
-        role: "entry",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.1",
-        reportedAt: "",
-        peers: ["landing-a", "landing-b"],
-      },
-      {
-        id: "entry-b",
-        role: "entry",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.2",
-        reportedAt: "",
-        peers: ["landing-a", "landing-b"],
-      },
-      {
-        id: "landing-a",
-        certificateId: makeCert("1"),
-        role: "landing",
-        revision: "4",
-        appliedRevision: "4",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "203.0.113.10",
-        egressIp: "203.0.113.10",
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "landing-b",
-        certificateId: makeCert("2"),
-        role: "landing",
-        revision: "4",
-        appliedRevision: "4",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "203.0.113.11",
-        egressIp: "203.0.113.11",
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "relay-1",
-        certificateId: makeCert("3"),
-        role: "landing",
-        revision: "4",
-        appliedRevision: "4",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.41",
-        egressIp: "198.51.100.41",
-        reportedAt: "",
-        peers: [],
-      },
+      makeRuntime("entry-a", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.1", peers: ["landing-a", "landing-b"] }),
+      makeRuntime("entry-b", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.2", peers: ["landing-a", "landing-b"] }),
+      makeRuntime("landing-a", "landing", { certificateId: makeCert("1"), revision: "4", appliedRevision: "4", relayPoolCapable: true, publicIpv4: "203.0.113.10", egressIp: "203.0.113.10" }),
+      makeRuntime("landing-b", "landing", { certificateId: makeCert("2"), revision: "4", appliedRevision: "4", relayPoolCapable: true, publicIpv4: "203.0.113.11", egressIp: "203.0.113.11" }),
+      makeRuntime("relay-1", "landing", { certificateId: makeCert("3"), revision: "4", appliedRevision: "4", relayPoolCapable: true, publicIpv4: "198.51.100.41", egressIp: "198.51.100.41" }),
     ],
     relayPools: [
       {
@@ -193,81 +72,16 @@ function buildDeliveryInventory(overrides?: Partial<Inventory>): Inventory {
         name: "香港池",
         revision: "2",
         strategy: { expected: 1, maxRttMs: 500, tolerance: 0.1 },
-        members: [
-          {
-            nodeId: "relay-1",
-            certificateId: makeCert("3"),
-            ingressIpv4: "198.51.100.41",
-            egressIpv4: "198.51.100.41",
-            drained: false,
-            nodeSuspended: false,
-            runtimeReady: true,
-          },
-        ],
+        members: [makePoolMember("relay-1", "3", { ingressIpv4: "198.51.100.41", egressIpv4: "198.51.100.41" })],
         routeIds: [],
       },
     ],
     routes: [
-      {
-        id: "route-existing-1",
-        accountId: "acct-1",
-        entryId: "entry-a",
-        egressId: "landing-a",
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
-      {
-        id: "route-existing-2",
-        accountId: "acct-2",
-        entryId: "entry-a",
-        egressId: "landing-a",
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
+      makeRoute("route-existing-1", "entry-a", "landing-a", { accountId: "acct-1" }),
+      makeRoute("route-existing-2", "entry-a", "landing-a", { accountId: "acct-2" }),
     ],
-  };
-  return { ...base, ...overrides };
-}
-
-function jsonRes(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
+    ...overrides,
   });
-}
-
-function findButtonByText(root: ParentNode, text: string): HTMLButtonElement {
-  const button = [...root.querySelectorAll("button")].find((btn) => btn.textContent?.includes(text));
-  if (!button) throw new Error(`Button not found: ${text}`);
-  return button;
-}
-
-function changeSelect(select: HTMLSelectElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
-  setter?.call(select, value);
-  select.dispatchEvent(new Event("change", { bubbles: true }));
-}
-
-function waitForAbort(signal?: AbortSignal | null): Promise<never> {
-  return new Promise<never>((_resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException("Aborted", "AbortError"));
-      return;
-    }
-    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
-  });
-}
-
-async function flushMicrotasks(rounds = 4) {
-  for (let i = 0; i < rounds; i += 1) {
-    await act(async () => {
-      await Promise.resolve();
-    });
-  }
 }
 
 describe("route-delivery contract helpers", () => {

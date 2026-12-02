@@ -15,6 +15,14 @@ import { RelayTopology } from "./RelayTopology";
 import { RouteCanvas } from "./RouteCanvas";
 import { RouteOverview } from "./RouteOverview";
 import { RouteWorkspace } from "./RouteWorkspace";
+import {
+  makeAccount,
+  makeAssessment as makeBaseAssessment,
+  makeInventory,
+  makePoolMember,
+  makeRoute,
+  makeRuntime,
+} from "./test-helpers";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -25,26 +33,8 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function makeAssessment(status: IPQualityAssessment["status"] = "complete"): IPQualityAssessment {
-  return {
-    version: "1",
-    status,
-    score: 90,
-    min: 0,
-    max: 100,
-    grade: "excellent",
-    ipType: "hosting",
-    typeCandidates: ["hosting"],
-    typeEvidence: [],
-    contributions: [],
-    missing: [],
-    advice: "direct",
-    reasons: [],
-    requiredFailed: [],
-    requiredUnknown: [],
-    preferences: { requiredServices: [], targetRegion: "" },
-  };
-}
+const makeAssessment = (status: IPQualityAssessment["status"] = "complete") =>
+  makeBaseAssessment({ status, score: 90, min: 0, max: 100 });
 
 function makeQualityRecord(params: {
   nodeId: string;
@@ -80,37 +70,16 @@ function makeQualityRecord(params: {
       checkedAt,
       historical,
       assessment: makeAssessment(assessmentStatus),
-      report: {
-        address,
-        version: "1",
-        regionCode,
-        scores: [],
-        services: [],
-      },
+      report: { address, version: "1", regionCode, scores: [], services: [] },
     },
   };
 }
 
 function buildSyntheticInventory(): Inventory {
-  return {
-    state: "owned",
-    accounts: [
-      {
-        account: {
-          id: "acct-syn",
-          displayName: "Synthetic Account",
-          desiredRevision: "1",
-          plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
-        },
-        entryIds: ["entry-jp"],
-        usage: [],
-        schedule: { nextResetAt: "" },
-        traffic: {},
-      },
-    ],
-    endpoints: [
-      { id: "ep-jp", entryId: "entry-jp", nodeId: "host-jp", name: "Glivela", retired: false },
-    ],
+  const reportedAt = "2026-11-29T08:00:00Z";
+  return makeInventory({
+    accounts: [makeAccount("acct-syn", "Synthetic Account", { entryIds: ["entry-jp"] })],
+    endpoints: [{ id: "ep-jp", entryId: "entry-jp", nodeId: "host-jp", name: "Glivela", retired: false }],
     nodes: [
       { id: "host-jp", name: "Synthetic Tokyo", centerAgentId: "agent-jp" },
       { id: "land-sg", name: "Synthetic Singapore" },
@@ -118,56 +87,10 @@ function buildSyntheticInventory(): Inventory {
       { id: "land-unk", name: "Synthetic Unmapped" },
     ],
     runtimes: [
-      {
-        id: "entry-jp",
-        hostId: "host-jp",
-        role: "entry",
-        revision: "3",
-        appliedRevision: "3",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        reportedAt: "2026-11-29T08:00:00Z",
-        peers: ["land-sg", "land-tw"],
-      },
-      {
-        id: "land-sg",
-        hostId: "land-sg",
-        role: "landing",
-        certificateId: "cert-sg",
-        revision: "2",
-        appliedRevision: "2",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.10",
-        egressIp: "198.51.100.10",
-        reportedAt: "2026-11-29T08:00:00Z",
-        peers: [],
-      },
-      {
-        id: "land-tw",
-        hostId: "land-tw",
-        role: "landing",
-        certificateId: "cert-tw",
-        revision: "2",
-        appliedRevision: "2",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.20",
-        egressIp: "198.51.100.20",
-        reportedAt: "2026-11-29T08:00:00Z",
-        peers: [],
-      },
-      {
-        id: "land-unk",
-        hostId: "land-unk",
-        role: "landing",
-        certificateId: "cert-unk",
-        revision: "1",
-        appliedRevision: "1",
-        runtimeReady: true,
-        reportedAt: "2026-11-29T08:00:00Z",
-        peers: [],
-      },
+      makeRuntime("entry-jp", "entry", { hostId: "host-jp", revision: "3", appliedRevision: "3", relayPoolCapable: true, reportedAt, peers: ["land-sg", "land-tw"] }),
+      makeRuntime("land-sg", "landing", { hostId: "land-sg", certificateId: "cert-sg", revision: "2", appliedRevision: "2", relayPoolCapable: true, publicIpv4: "198.51.100.10", egressIp: "198.51.100.10", reportedAt }),
+      makeRuntime("land-tw", "landing", { hostId: "land-tw", certificateId: "cert-tw", revision: "2", appliedRevision: "2", relayPoolCapable: true, publicIpv4: "198.51.100.20", egressIp: "198.51.100.20", reportedAt }),
+      makeRuntime("land-unk", "landing", { hostId: "land-unk", certificateId: "cert-unk", appliedRevision: "1", reportedAt }),
     ],
     relayPools: [
       {
@@ -175,46 +98,15 @@ function buildSyntheticInventory(): Inventory {
         name: "Synthetic Pool",
         revision: "1",
         strategy: { expected: 1, maxRttMs: 200, tolerance: 0.05 },
-        members: [
-          {
-            nodeId: "land-sg",
-            certificateId: "cert-sg",
-            ingressIpv4: "198.51.100.10",
-            egressIpv4: "198.51.100.10",
-            drained: false,
-            nodeSuspended: false,
-            runtimeReady: true,
-          },
-        ],
+        members: [makePoolMember("land-sg", "cert-sg", { ingressIpv4: "198.51.100.10", egressIpv4: "198.51.100.10" })],
         routeIds: ["rt-pooled"],
       },
     ],
     routes: [
-      {
-        id: "rt-direct",
-        accountId: "acct-syn",
-        entryId: "entry-jp",
-        egressId: "land-sg",
-        port: 1080,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
-      {
-        id: "rt-pooled",
-        accountId: "acct-syn",
-        entryId: "entry-jp",
-        relayPoolId: "pool-apac",
-        activeRelays: 1,
-        activeRelayIds: ["land-sg"],
-        egressId: "land-tw",
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
+      makeRoute("rt-direct", "entry-jp", "land-sg", { accountId: "acct-syn", port: 1080 }),
+      makeRoute("rt-pooled", "entry-jp", "land-tw", { accountId: "acct-syn", relayPoolId: "pool-apac", activeRelays: 1, activeRelayIds: ["land-sg"] }),
     ],
-  };
+  });
 }
 
 describe("region helpers and hostRegions resolution", () => {

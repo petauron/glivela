@@ -6,8 +6,8 @@ import { GlivelaControl } from "./Control";
 import { NodeWorkspace } from "./NodeWorkspace";
 import { hostNames } from "./control-format";
 import type { Inventory } from "./control-types";
-import type { IPQualityAssessment } from "../ip-quality-types";
 import { qualityRecords, type QualityBatchRequest, type QualityResults } from "./quality-model";
+import { makeAssessment } from "./test-helpers";
 
 it("groups roles into one physical-host row and preserves per-runtime maintenance actions", async () => {
  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -204,12 +204,7 @@ it("targets only due outlets by default and supports explicit retests and select
  };
  const v4 = { nodeId: "host-dual", runtimeId: "host-dual", address: "192.0.2.2", available: true };
  const v6 = { ...v4, address: "2001:db8::2" };
- const assessment: IPQualityAssessment = {
-  version: "1", status: "complete", score: 92, min: 92, max: 92, grade: "excellent",
-  ipType: "hosting", typeCandidates: ["hosting"], typeEvidence: [], contributions: [], missing: [],
-  advice: "direct", reasons: [], requiredFailed: [], requiredUnknown: [],
-  preferences: { requiredServices: [], targetRegion: "" },
- };
+ const assessment = makeAssessment();
  const results: QualityResults = {
   batchLimit: 256, targets: [v4, v6],
   checks: [{ nodeId: v4.nodeId, address: v4.address, id: "fresh", state: "succeeded", historical: false, assessment,

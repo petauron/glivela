@@ -3,11 +3,20 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { latencyKey, type RouteLatency } from "./RouteLatency";
-import type { BusinessTelemetryEvent, Inventory, SocketCutoverPlan } from "./control-types";
+import type { Inventory, SocketCutoverPlan } from "./control-types";
 import { GlivelaControl } from "./Control";
 import { ControlAccessProvider } from "./ControlAccess";
 import { RelayPoolWorkspace } from "./RelayPoolWorkspace";
 import { RouteWorkspace } from "./RouteWorkspace";
+import {
+  makeAccount,
+  makeCert,
+  makeInventory,
+  makePoolMember,
+  makeRoute,
+  makeRuntime,
+  stubBusinessEvents,
+} from "./test-helpers";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => {
@@ -16,20 +25,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
-
-function stubBusinessEvents() {
-  const sources: TestEventSource[] = [];
-  class TestEventSource {
-    onmessage?: (event: { data: string }) => void;
-    onerror?: () => void;
-    closed = false;
-    constructor(readonly url: string) { sources.push(this); }
-    emit(inventory: Inventory | BusinessTelemetryEvent) { this.onmessage?.({ data: JSON.stringify(inventory) }); }
-    close() { this.closed = true; }
-  }
-  vi.stubGlobal("EventSource", TestEventSource);
-  return sources;
-}
 
 async function openWorkspaceView(container: HTMLElement, label: "线路概览" | "线路列表" | "拓扑图" | "高级管理") {
   const btn = [...container.querySelectorAll('[aria-label="线路视图"] button')].find((b) =>
@@ -42,16 +37,9 @@ async function openWorkspaceView(container: HTMLElement, label: "线路概览" |
 }
 
 function fixtureInventory(now: number): Inventory {
-  return {
-    state: "owned",
-    accounts: [
-      {
-        account: { id: "acct-1", displayName: "Primary", desiredRevision: "9", plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true } },
-        usage: [],
-        schedule: { nextResetAt: "" },
-        traffic: {},
-      },
-    ],
+  const recent = new Date(now - 5_000).toISOString();
+  return makeInventory({
+    accounts: [makeAccount("acct-1", "Primary", { desiredRevision: "9" })],
     endpoints: [{ id: "ep-1", entryId: "entry-a", nodeId: "entry-a", name: "Entry A", retired: false }],
     nodes: [
       { id: "entry-a", name: "Entry Alpha" },
@@ -62,12 +50,12 @@ function fixtureInventory(now: number): Inventory {
       { id: "landing-pooled", name: "Fixed Exit" },
     ],
     runtimes: [
-      { id: "entry-a", role: "entry", revision: "5", appliedRevision: "5", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.2", reportedAt: new Date(now - 5_000).toISOString(), peers: ["landing-twohop"] },
-      { id: "entry-old", role: "entry", revision: "2", appliedRevision: "2", runtimeReady: true, relayPoolCapable: false, publicIpv4: "198.51.100.3", reportedAt: new Date(now - 5_000).toISOString(), peers: ["landing-twohop"] },
-      { id: "relay-1", certificateId: "a".repeat(64), role: "landing", revision: "4", appliedRevision: "4", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.11", egressIp: "198.51.100.11", reportedAt: new Date(now - 5_000).toISOString(), peers: [] },
-      { id: "relay-2", certificateId: "b".repeat(64), role: "landing", revision: "4", appliedRevision: "2", runtimeReady: false, relayPoolCapable: true, publicIpv4: "198.51.100.12", egressIp: "198.51.100.12", reportedAt: new Date(now - 300_000).toISOString(), peers: [] },
-      { id: "landing-twohop", certificateId: "c".repeat(64), role: "landing", revision: "3", appliedRevision: "3", runtimeReady: true, publicIpv4: "198.51.100.20", egressIp: "203.0.113.20", occupiedPort24000: ["198.51.100.20"], reportedAt: new Date(now - 5_000).toISOString(), peers: [] },
-      { id: "landing-pooled", certificateId: "d".repeat(64), role: "landing", revision: "6", appliedRevision: "6", runtimeReady: true, relayPoolCapable: true, publicIpv4: "198.51.100.30", publicIpv6: "2001:db8::30", egressIp: "203.0.113.30", reportedAt: new Date(now - 5_000).toISOString(), peers: [] },
+      makeRuntime("entry-a", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.2", reportedAt: recent, peers: ["landing-twohop"] }),
+      makeRuntime("entry-old", "entry", { revision: "2", appliedRevision: "2", relayPoolCapable: false, publicIpv4: "198.51.100.3", reportedAt: recent, peers: ["landing-twohop"] }),
+      makeRuntime("relay-1", "landing", { certificateId: makeCert("a"), revision: "4", appliedRevision: "4", relayPoolCapable: true, publicIpv4: "198.51.100.11", egressIp: "198.51.100.11", reportedAt: recent }),
+      makeRuntime("relay-2", "landing", { certificateId: makeCert("b"), revision: "4", appliedRevision: "2", runtimeReady: false, relayPoolCapable: true, publicIpv4: "198.51.100.12", egressIp: "198.51.100.12", reportedAt: new Date(now - 300_000).toISOString() }),
+      makeRuntime("landing-twohop", "landing", { certificateId: makeCert("c"), revision: "3", appliedRevision: "3", publicIpv4: "198.51.100.20", egressIp: "203.0.113.20", occupiedPort24000: ["198.51.100.20"], reportedAt: recent }),
+      makeRuntime("landing-pooled", "landing", { certificateId: makeCert("d"), revision: "6", appliedRevision: "6", relayPoolCapable: true, publicIpv4: "198.51.100.30", publicIpv6: "2001:db8::30", egressIp: "203.0.113.30", reportedAt: recent }),
     ],
     relayPools: [
       {
@@ -76,8 +64,8 @@ function fixtureInventory(now: number): Inventory {
         revision: "3",
         strategy: { expected: 2, maxRttMs: 450, tolerance: 0.05 },
         members: [
-          { nodeId: "relay-1", certificateId: "a".repeat(64), ingressIpv4: "198.51.100.11", egressIpv4: "198.51.100.11", drained: false, nodeSuspended: false, runtimeReady: true },
-          { nodeId: "relay-2", certificateId: "b".repeat(64), ingressIpv4: "198.51.100.12", egressIpv4: "198.51.100.12", drained: false, nodeSuspended: false, runtimeReady: false },
+          makePoolMember("relay-1", "a", { ingressIpv4: "198.51.100.11", egressIpv4: "198.51.100.11" }),
+          makePoolMember("relay-2", "b", { ingressIpv4: "198.51.100.12", egressIpv4: "198.51.100.12", runtimeReady: false }),
         ],
         routeIds: ["route-pooled"],
         revocation: { pendingEntries: ["entry-a"], pendingLandings: [], complete: false },
@@ -109,24 +97,16 @@ function fixtureInventory(now: number): Inventory {
       },
     ],
     routes: [
-      { id: "route-direct", accountId: "acct-1", entryId: "entry-a", egressId: "landing-twohop", port: 1080, enabled: true, hideNative: false, state: "verified" },
-      {
-        id: "route-pooled",
-        accountId: "acct-1",
-        entryId: "entry-a",
-        egressId: "landing-pooled",
+      makeRoute("route-direct", "entry-a", "landing-twohop", { port: 1080 }),
+      makeRoute("route-pooled", "entry-a", "landing-pooled", {
         relayPoolId: "pool-ap",
         activeRelays: 1,
         activeRelayIds: ["relay-1"],
         landingAddress: "198.51.100.30",
         egressIp: "203.0.113.30",
-        port: 24000,
-        enabled: true,
-        hideNative: false,
-        state: "verified",
-      },
+      }),
     ],
-  };
+  });
 }
 
 it("shows configured native entries independently of forwarded routes", async () => {

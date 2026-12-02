@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useState, type ComponentProps, type ReactNode } from "react";
+import { act, useState, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -20,35 +20,19 @@ import {
   type RouteCanvasDraft,
   type RouteCanvasPreset,
 } from "./route-canvas-model";
+import {
+  makeAccount,
+  makeCert,
+  makeInventory,
+  makePoolMember,
+  makeRuntime,
+  namesOf,
+} from "./test-helpers";
 
-vi.mock("@/components/SelectControl", () => ({
-  SelectControl: ({
-    id,
-    value,
-    onValueChange,
-    options,
-    disabled,
-    placeholder,
-    "aria-label": ariaLabel,
-  }: {
-    id?: string;
-    value: string;
-    onValueChange: (value: string) => void;
-    options: readonly { value: string; label: ReactNode; disabled?: boolean }[];
-    disabled?: boolean;
-    placeholder?: ReactNode;
-    "aria-label"?: string;
-  }) => (
-    <select id={id} aria-label={ariaLabel} disabled={disabled} value={value} onChange={(e) => onValueChange(e.target.value)}>
-      {placeholder ? <option value="">{placeholder}</option> : null}
-      {options.map((opt) => (
-        <option key={opt.value} value={opt.value} disabled={opt.disabled}>
-          {opt.label}
-        </option>
-      ))}
-    </select>
-  ),
-}));
+vi.mock("@/components/SelectControl", async () => {
+  const { MockSelectControl } = await import("./test-helpers");
+  return { SelectControl: MockSelectControl };
+});
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => {
@@ -56,26 +40,13 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function makeCert(char: string): string {
-  return char.repeat(64);
-}
-
 function baseInventory(overrides?: Partial<Inventory>): Inventory {
-  const inv: Inventory = {
-    state: "owned",
+  return makeInventory({
     accounts: [
-      {
-        account: {
-          id: "acct-1",
-          displayName: "Primary",
-          desiredRevision: "10",
-          plan: { totalBytes: "0", expiryTime: "0", resetDays: 0, enabled: true },
-        },
+      makeAccount("acct-1", "Primary", {
+        desiredRevision: "10",
         entryIds: ["entry-a", "entry-b", "entry-legacy", "entry-offline"],
-        usage: [],
-        schedule: { nextResetAt: "" },
-        traffic: {},
-      },
+      }),
     ],
     endpoints: [
       { id: "ep-a", entryId: "entry-a", nodeId: "entry-a", name: "Entry A", retired: false },
@@ -97,129 +68,16 @@ function baseInventory(overrides?: Partial<Inventory>): Inventory {
       { id: "relay-v6", name: "Relay IPv6 Only" },
     ],
     runtimes: [
-      {
-        id: "entry-a",
-        role: "entry",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.1",
-        publicIpv6: "2001:db8::1",
-        reportedAt: "",
-        peers: ["landing-shared", "landing-only-a", "landing-v4"],
-      },
-      {
-        id: "entry-b",
-        role: "entry",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.2",
-        publicIpv6: "2001:db8::2",
-        reportedAt: "",
-        peers: ["landing-shared"],
-      },
-      {
-        id: "entry-legacy",
-        role: "entry",
-        revision: "3",
-        appliedRevision: "3",
-        runtimeReady: true,
-        relayPoolCapable: false,
-        publicIpv4: "198.51.100.3",
-        reportedAt: "",
-        peers: ["landing-shared"],
-      },
-      {
-        id: "entry-offline",
-        role: "entry",
-        revision: "4",
-        appliedRevision: "3",
-        runtimeReady: false,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.4",
-        reportedAt: "",
-        peers: ["landing-shared"],
-      },
-      {
-        id: "entry-unauth",
-        role: "entry",
-        revision: "5",
-        appliedRevision: "5",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.5",
-        reportedAt: "",
-        peers: ["landing-shared"],
-      },
-      {
-        id: "landing-shared",
-        certificateId: makeCert("a"),
-        role: "landing",
-        revision: "6",
-        appliedRevision: "6",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "203.0.113.10",
-        publicIpv6: "2001:db8::10",
-        egressIp: "203.0.113.10",
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "landing-only-a",
-        certificateId: makeCert("b"),
-        role: "landing",
-        revision: "6",
-        appliedRevision: "6",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "203.0.113.11",
-        egressIp: "203.0.113.11",
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "landing-v4",
-        certificateId: makeCert("c"),
-        role: "landing",
-        revision: "6",
-        appliedRevision: "6",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "203.0.113.12",
-        egressIp: "203.0.113.12",
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "relay-1",
-        certificateId: makeCert("d"),
-        role: "landing",
-        revision: "6",
-        appliedRevision: "6",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv4: "198.51.100.41",
-        publicIpv6: "2001:db8::41",
-        egressIp: "198.51.100.41",
-        reportedAt: "",
-        peers: [],
-      },
-      {
-        id: "relay-v6",
-        certificateId: makeCert("e"),
-        role: "landing",
-        revision: "6",
-        appliedRevision: "6",
-        runtimeReady: true,
-        relayPoolCapable: true,
-        publicIpv6: "2001:db8::61",
-        reportedAt: "",
-        peers: [],
-      },
+      makeRuntime("entry-a", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.1", publicIpv6: "2001:db8::1", peers: ["landing-shared", "landing-only-a", "landing-v4"] }),
+      makeRuntime("entry-b", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.2", publicIpv6: "2001:db8::2", peers: ["landing-shared"] }),
+      makeRuntime("entry-legacy", "entry", { revision: "3", appliedRevision: "3", relayPoolCapable: false, publicIpv4: "198.51.100.3", peers: ["landing-shared"] }),
+      makeRuntime("entry-offline", "entry", { revision: "4", appliedRevision: "3", runtimeReady: false, relayPoolCapable: true, publicIpv4: "198.51.100.4", peers: ["landing-shared"] }),
+      makeRuntime("entry-unauth", "entry", { revision: "5", appliedRevision: "5", relayPoolCapable: true, publicIpv4: "198.51.100.5", peers: ["landing-shared"] }),
+      makeRuntime("landing-shared", "landing", { certificateId: makeCert("a"), revision: "6", appliedRevision: "6", relayPoolCapable: true, publicIpv4: "203.0.113.10", publicIpv6: "2001:db8::10", egressIp: "203.0.113.10" }),
+      makeRuntime("landing-only-a", "landing", { certificateId: makeCert("b"), revision: "6", appliedRevision: "6", relayPoolCapable: true, publicIpv4: "203.0.113.11", egressIp: "203.0.113.11" }),
+      makeRuntime("landing-v4", "landing", { certificateId: makeCert("c"), revision: "6", appliedRevision: "6", relayPoolCapable: true, publicIpv4: "203.0.113.12", egressIp: "203.0.113.12" }),
+      makeRuntime("relay-1", "landing", { certificateId: makeCert("d"), revision: "6", appliedRevision: "6", relayPoolCapable: true, publicIpv4: "198.51.100.41", publicIpv6: "2001:db8::41", egressIp: "198.51.100.41" }),
+      makeRuntime("relay-v6", "landing", { certificateId: makeCert("e"), revision: "6", appliedRevision: "6", relayPoolCapable: true, publicIpv6: "2001:db8::61" }),
     ],
     relayPools: [
       {
@@ -227,19 +85,7 @@ function baseInventory(overrides?: Partial<Inventory>): Inventory {
         name: "Shared HK Pool",
         revision: "2",
         strategy: { expected: 1, maxRttMs: 500, tolerance: 0 },
-        members: [
-          {
-            nodeId: "relay-1",
-            certificateId: makeCert("d"),
-            ingressIpv4: "198.51.100.41",
-            ingressIpv6: "2001:db8::41",
-            egressIpv4: "198.51.100.41",
-            egressIpv6: "2001:db8::41",
-            drained: false,
-            nodeSuspended: false,
-            runtimeReady: true,
-          },
-        ],
+        members: [makePoolMember("relay-1", "d", { ingressIpv4: "198.51.100.41", ingressIpv6: "2001:db8::41", egressIpv4: "198.51.100.41", egressIpv6: "2001:db8::41" })],
         routeIds: [],
       },
       {
@@ -247,27 +93,12 @@ function baseInventory(overrides?: Partial<Inventory>): Inventory {
         name: "IPv6 Only Pool",
         revision: "1",
         strategy: { expected: 1, maxRttMs: 500, tolerance: 0 },
-        members: [
-          {
-            nodeId: "relay-v6",
-            certificateId: makeCert("e"),
-            ingressIpv6: "2001:db8::61",
-            egressIpv6: "2001:db8::61",
-            drained: false,
-            nodeSuspended: false,
-            runtimeReady: true,
-          },
-        ],
+        members: [makePoolMember("relay-v6", "e", { ingressIpv6: "2001:db8::61", egressIpv6: "2001:db8::61" })],
         routeIds: [],
       },
     ],
-    routes: [],
-  };
-  return { ...inv, ...overrides };
-}
-
-function namesOf(inv: Inventory): Map<string, string> {
-  return new Map(inv.nodes.map((n) => [n.id, n.name]));
+    ...overrides,
+  });
 }
 
 describe("route-canvas-model validation and save reconciliation", () => {
