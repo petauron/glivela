@@ -333,13 +333,6 @@ func (s *Store) putLocked(node Node) error {
 		}
 		next = projected
 	}
-	if previousVerifierCertificate != "" {
-		for certificate, before := range s.nodes {
-			if after, ok := next[certificate]; !ok || !reflect.DeepEqual(before.Desired, after.Desired) {
-				return errors.New("control: verifier handover would change another runtime")
-			}
-		}
-	}
 	return s.commit(next)
 }
 
