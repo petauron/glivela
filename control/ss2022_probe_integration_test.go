@@ -66,18 +66,6 @@ func testSS2022ProbeWithOfficialCore(t *testing.T, public bool) {
 	}
 	key := "AAECAwQFBgcICQoLDA0ODw=="
 	config := map[string]any{"log": map[string]any{"loglevel": "none"}, "inbounds": []any{map[string]any{"listen": listenAddress, "port": port, "protocol": "shadowsocks", "settings": map[string]any{"method": glivela.SS2022Method, "password": key, "network": "tcp"}}}, "outbounds": []any{map[string]any{"protocol": "freedom"}}}
-	apiListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	apiAddress := apiListener.Addr().String()
-	apiPort := apiListener.Addr().(*net.TCPAddr).Port
-	_ = apiListener.Close()
-	proxyInbound := config["inbounds"].([]any)[0].(map[string]any)
-	proxyInbound["tag"] = "probe-server"
-	config["inbounds"] = []any{proxyInbound, map[string]any{"listen": "127.0.0.1", "port": apiPort, "protocol": "dokodemo-door", "settings": map[string]any{"address": "127.0.0.1"}, "tag": "api"}}
-	config["api"] = map[string]any{"tag": "api", "services": []string{"HandlerService"}}
-	config["routing"] = map[string]any{"rules": []any{map[string]any{"type": "field", "inboundTag": []string{"api"}, "outboundTag": "api"}}}
 	// The synthetic TLS target is loopback. Permit only its exact port in this
 	// test fixture; production landing isolation is deliberately unchanged.
 	config["outbounds"] = []any{map[string]any{"protocol": "freedom", "settings": map[string]any{"finalRules": []any{map[string]any{"action": "allow", "network": "tcp", "ip": []string{"127.0.0.1/32"}, "port": target.Listener.Addr().(*net.TCPAddr).Port}}}}}
