@@ -29,6 +29,7 @@ type Save = (operation: string, body: unknown) => Promise<boolean>;
 export function AccountWorkspace({
   inventory,
   singleHopGuide = false,
+  onDismissSingleHopGuide,
   active,
   disabled,
   save,
@@ -51,6 +52,7 @@ export function AccountWorkspace({
 }: {
   inventory: Inventory;
   singleHopGuide?: boolean;
+  onDismissSingleHopGuide?: () => void;
   active: boolean;
   disabled: boolean;
   save: Save;
@@ -126,7 +128,12 @@ export function AccountWorkspace({
 
   const select = useCallback(
     (id: string) => {
+      if (singleHopGuide) onDismissSingleHopGuide?.();
       if (hasUnsaved && id !== current?.account.id) {
+        if (singleHopGuide && current) {
+          setSelected(current.account.id);
+          setClosed(false);
+        }
         setPendingSelection(id);
         setPendingFocusRouteIds(undefined);
         return false;
@@ -142,7 +149,7 @@ export function AccountWorkspace({
       setClosed(false);
       return true;
     },
-    [current?.account.id, hasUnsaved],
+    [current?.account.id, hasUnsaved, onDismissSingleHopGuide, singleHopGuide],
   );
 
   // Exact accountId (+ optional routeIds & section focus) request from RouteCanvas / RouteWorkspace / persistent delivery banner.
@@ -374,9 +381,11 @@ export function AccountWorkspace({
             <div className="gl-overview-actions">
               <Button type="button" disabled={!guideAccount}
                 onClick={() => guideAccount && onOpenSubscriptionStatus(guideAccount.account.id)}>查看现有订阅</Button>
-              <Button type="button" variant="outline" disabled={disabled} onClick={onCreate}>新增独立账户</Button>
+              <Button type="button" variant="outline" disabled={disabled || hasUnsaved} onClick={onCreate}>新增独立账户</Button>
             </div>
-            <p>新账户有独立的订阅链接和用量记录。原账户继续使用原链接。</p>
+            <p>{hasUnsaved
+              ? "请先在现有账户保存或放弃更改，再新增独立账户。"
+              : "新账户有独立的订阅链接和用量记录。原账户继续使用原链接。"}</p>
           </section>
         ) : null}
         {missingFocusAccountId ? (

@@ -653,6 +653,7 @@ export function GlivelaControl({
   const [pauseNode, setPauseNode] = useState("");
   const [createdAccountId, setCreatedAccountId] = useState("");
   const [singleHopGuide, setSingleHopGuide] = useState(false);
+  const dismissSingleHopGuide = useCallback(() => setSingleHopGuide(false), []);
   const nodeRouteTrigger = useRef<HTMLButtonElement>(null);
   const restoreNodeRouteFocus = useRef(false);
   const [routeListRequest, setRouteListRequest] = useState<RouteListRequest>();
@@ -1253,6 +1254,7 @@ export function GlivelaControl({
             <AccountWorkspace
               inventory={inventory}
               singleHopGuide={singleHopGuide}
+              onDismissSingleHopGuide={dismissSingleHopGuide}
               active={page === "accounts" && panelVisible}
               disabled={disabled}
               save={change}
