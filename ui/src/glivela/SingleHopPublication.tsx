@@ -1,5 +1,5 @@
 import type { Account, Inventory } from "./control-types";
-import { isSuspensionActive } from "./control-format";
+import { isSuspensionActive, used } from "./control-format";
 import type { SubscriptionOrderItem } from "./route-delivery";
 
 export function singleHopPublication(items: readonly SubscriptionOrderItem[] | undefined) {
@@ -34,19 +34,24 @@ export function SingleHopPublishStatus({ inventory, account, entryId, publicatio
   if (!publication.complete) {
     return <span className="gl-status" data-tone="muted">发布状态待确认</span>;
   }
-  const runtime = inventory.runtimes.find((node) => node.id === entryId && node.role === "entry");
-  const reason = !account.account.plan.enabled
-    ? "账户已停用"
-    : isSuspensionActive(inventory.availability?.nodes[entryId], now)
-      ? "入口临时停用"
-      : !runtime?.runtimeReady
-        ? "入口待核验"
-        : inventory.routes.some((route) =>
-            route.accountId === account.account.id && route.entryId === entryId &&
-            route.enabled && route.hideNative && route.state !== "policy-disabled" && route.state !== "disabled",
-          )
-          ? "有关联转发设置了隐藏单跳 VLESS"
-          : "";
+  const { plan } = account.account;
+  const expiry = Number(plan.expiryTime);
+  const limit = BigInt(plan.totalBytes || "0");
+  let reason = "";
+  if (!plan.enabled) {
+    reason = "账户已停用";
+  } else if (expiry > 0 && expiry <= now) {
+    reason = "账户已到期";
+  } else if (limit > 0n && used(account) >= limit) {
+    reason = "账户用量已达上限";
+  } else if (isSuspensionActive(inventory.availability?.nodes[entryId], now)) {
+    reason = "入口临时停用";
+  } else if (inventory.routes.some((route) =>
+    route.accountId === account.account.id && route.entryId === entryId &&
+    route.enabled && route.hideNative && route.state !== "policy-disabled" && route.state !== "disabled",
+  )) {
+    reason = "有关联转发设置了隐藏单跳 VLESS";
+  }
   return (
     <span>
       <span className="gl-status" data-tone="warning">未列入订阅</span>

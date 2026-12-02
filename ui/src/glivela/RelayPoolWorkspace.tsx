@@ -150,12 +150,12 @@ export function RelayPoolWorkspace({
     : nativeAccounts.find(({ account }) => account.id === nativeAccountId);
   const selectedNativeId = nativeAccount?.account.id;
   const nativeReadKey = nativeAccount
-    ? `${nativeAccount.account.id}/${nativeAccount.account.desiredRevision}/${nativeReadSeq}`
+    ? `${nativeAccount.account.id}/${nativeAccount.account.desiredRevision}/${inventory.availability?.revision ?? ""}/${inventorySnapshotSeq ?? 0}/${nativeReadSeq}`
     : undefined;
   const currentNativeRead = nativeRead?.key === nativeReadKey ? nativeRead : undefined;
   const nativeItems = currentNativeRead?.phase === "loaded" ? currentNativeRead.view?.items : undefined;
   const nativePublication = useMemo(() => singleHopPublication(nativeItems), [nativeItems]);
-  const canReadNative = active && nativeExpanded && view !== "manage";
+  const canReadNative = effectiveNetworkActive && inventory.state === "owned" && nativeExpanded && view !== "manage";
   useEffect(() => {
     if (!canReadNative || !selectedNativeId || !nativeReadKey) {
       setNativeRead(undefined);
@@ -575,7 +575,7 @@ export function RelayPoolWorkspace({
                 placeholder="选择账户" options={nativeAccounts.map(({ account }) => ({ value: account.id, label: accountLabelFor(account.id) }))}/>
             ) : null}
             {nativeAccount ? (
-              <Button type="button" size="sm" variant="outline" disabled={currentNativeRead?.phase === "loading"}
+              <Button type="button" size="sm" variant="outline" disabled={!canReadNative || currentNativeRead?.phase === "loading"}
                 onClick={() => setNativeReadSeq((seq) => seq + 1)}>重新读取发布状态</Button>
             ) : null}
           </div>

@@ -150,10 +150,10 @@ it("shows configured native entries independently of forwarded routes", async ()
   const div = document.createElement("div");
   document.body.append(div);
   const root = createRoot(div);
-  const render = async (view: Inventory) => {
+  const render = async (view: Inventory, inventorySnapshotSeq?: number) => {
     await act(async () => {
       root.render(<RelayPoolWorkspace inventory={view} names={names} disabled={false} latency={latency} save={save}
-        onOpenAccountSubscription={openSubscription} />);
+        inventorySnapshotSeq={inventorySnapshotSeq} onOpenAccountSubscription={openSubscription} />);
     });
   };
   try {
@@ -176,10 +176,13 @@ it("shows configured native entries independently of forwarded routes", async ()
     expect(paused.textContent).toContain("未列入订阅 · 入口临时停用");
     expect(fetch.mock.calls).toHaveLength(1);
     withEntryId = false;
-    const reload = [...nativeDetails.querySelectorAll("button")].find((button) => button.textContent === "重新读取发布状态")!;
-    await act(async () => reload.click());
+    await render(nativeOnly, 1);
     expect(published.textContent).toContain("发布状态待确认");
     expect(paused.textContent).toContain("发布状态待确认");
+    withEntryId = true;
+    const reload = [...nativeDetails.querySelectorAll("button")].find((button) => button.textContent === "重新读取发布状态")!;
+    await act(async () => reload.click());
+    expect(published.textContent).toContain("可发布 · VLESS");
     await act(async () => { nativeDetails.querySelector<HTMLButtonElement>('button[aria-label="查看 Primary 的订阅"]')!.click(); });
     expect(openSubscription).toHaveBeenCalledWith("acct-1");
     expect(save).not.toHaveBeenCalled();
