@@ -203,7 +203,3 @@ func readinessHTTPS(parent context.Context, address, username, password, target 
 	}
 	return errors.New("control: readiness response has no public exit")
 }
-
-func readinessGeneration(pid int, started, sha string) string {
-	return strconv.Itoa(pid) + ":" + started + ":" + sha
-}

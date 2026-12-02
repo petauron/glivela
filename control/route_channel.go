@@ -6,9 +6,6 @@ import (
 	pb "github.com/petauron/glivela/internal/controlpb"
 )
 
-type routeRepository interface {
-	RouteExchange(context.Context, string, *RouteProbeResult) ([]RouteProbe, error)
-}
 type routeExchange struct {
 	Report *RouteProbeResult `json:"report,omitempty"`
 }

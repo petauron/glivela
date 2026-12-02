@@ -51,12 +51,6 @@ func CertificateID(cert *x509.Certificate) string {
 	return hex.EncodeToString(digest[:])
 }
 
-// Repository is owned by Glivela. Exchange must atomically compare a report
-// with the current desired revision before recording it.
-type Repository interface {
-	Exchange(context.Context, string, *Observation) (Desired, error)
-}
-
 const compactExchangeMetadataKey = "glivela-exchange-compact"
 
 type exchange struct {
@@ -69,16 +63,7 @@ type compactExchangeReply struct {
 	ConfigSHA256 string `json:"configSha256"`
 }
 
-// Handler has no admin endpoints. Enrollment and desired state updates are
-// separate local administrative operations, never permissions held by nodes.
-func Handler(repository Repository) http.Handler {
-	// Node operations are served only by the authenticated gRPC service.
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "node operation requires gRPC", http.StatusNotFound)
-	})
-}
-
-// ServerTLS requires both CA validation and explicit enrollment in Repository.
+// ServerTLS requires both CA validation and explicit enrollment in Store.
 func ServerTLS(certificate tls.Certificate, clients *x509.CertPool) (*tls.Config, error) {
 	if clients == nil || len(certificate.Certificate) == 0 {
 		return nil, errors.New("control: server identity and client CA required")

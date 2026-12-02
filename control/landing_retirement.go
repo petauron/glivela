@@ -161,10 +161,6 @@ func (s *Store) retireReturnedNodeLocked(ctx context.Context, change RetireLandi
 	return nil
 }
 
-func retiredLandingMaterial(m glivela.ImportMaterial, change RetireLandingChange) (glivela.ImportMaterial, map[string]bool, error) {
-	return retiredNodeMaterial(m, change, false)
-}
-
 func retiredNodeMaterial(m glivela.ImportMaterial, change RetireLandingChange, entry bool) (glivela.ImportMaterial, map[string]bool, error) {
 	refused := errors.New("control: disable dependent server routes first")
 	for _, endpoint := range m.Endpoints {

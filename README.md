@@ -7,7 +7,7 @@ updates and access to the panel.
 ## What it provides
 
 - Account credentials, quotas and subscription generation.
-- VLESS/REALITY entries, SS2022 forwarding, dynamic relay pools (port 24000 EIH) and three-column topology.
+- VLESS/REALITY entries, SS2022 forwarding, dynamic relay pools (port 24000 EIH) and corridor route topology.
 - Entry and landing inventory, route configuration and availability controls.
 - IP quality and unlock results, route latency and node-to-node speed tests.
 - Network-optimization status and explicitly requested configuration changes.

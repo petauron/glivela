@@ -53,7 +53,7 @@ for every relay or rotating client subscription identities.
 
 Glivela intentionally separates three independent concerns:
 
-1. **Desired configuration (`business.json`)**: Pool membership, member order,
+1. **Desired configuration (`business.sqlite`)**: Pool membership, member order,
    `leastLoad` parameters (`expected >= 1`, `maxRttMs`, `tolerance`), member
    drain metadata, entry `burstObservatory` parameters, and pooled route grants.
 2. **Control-plane admission and applied receipts (`nodes.json`)**: A new or
@@ -140,7 +140,7 @@ are denied):
   including `relayPools` (with per-pool `revocation` receipt status),
   `entryRelayConfigs`, `observatoryPaths` (per-grant full-path telemetry),
   `socketCutovers`, pooled route metadata (`activeRelayIds`, `landingAddress`,
-  `egressIp`, `pendingLegacyCutover`), and runtime metadata (`appliedRevision`,
+  `egressIp`), and runtime metadata (`appliedRevision`,
   `relayPoolCapable`, non-secret public address hints, `occupiedPort24000`).
 - `POST /v1/admin/relay-pools`: Create, update, reorder members, tune
   `leastLoad` (`expected: 1..64`, `maxRttMs: 50..30000`, `tolerance: 0..1`),
@@ -180,26 +180,24 @@ downstream `uPSK`s. Revocation completion (`revocation.complete`) tracks only
 affected entries and downstream landings; the offline removed relay never blocks
 revocation completion.
 
-### Management panel and three-column interactive topology
+### Management panel and corridor route topology
 
 Open **线路 → 拓扑图** to inspect paths. Use **线路 → 高级管理 → 中转池管理** to change pool members and routing settings.
 
-- **Three columns**: Entries (left) → Relay Pools rendered as dashed container
-  cards with ordered member pills (center) → Fixed Landings (right).
-- **Two-hop vs. three-hop paths**: Two-hop direct routes arch across the middle
-  column directly from Entry to Fixed Landing using TCP latency diagnostics.
-  Three-hop pooled routes traverse their Relay Pool card and fan out per member
-  to each bound Fixed Landing.
-- **Three-layer status separation**: Every node, card, curve, and detail table
+- **Corridor flow**: Groups active forwarding into horizontal corridors — pooled
+  corridors (Entries → Relay Pool hub with ordered members → Fixed Landings /
+  Landing Groups) and direct two-hop corridors (Entries → Fixed Landings /
+  Landing Groups).
+- **Three-layer status separation**: Every node, card, curve, and detail panel
   explicitly separates **期望配置** (desired config & drain flags),
   **节点回执** (`appliedRevision / desiredRevision` and control-plane admission),
   and **低频探测采样** (`burstObservatory` full-path health, RTT, sample counts,
   `尚无样本`, and `样本过期`).
 - **Stale sample threshold**: Samples older than `max(60s, max(15s, intervalSec) * 3)`
   are explicitly labeled `样本过期` rather than healthy or failed.
-- **Interactive inspection**: Select any entry, pool, ordered member, fixed
-  landing, or path curve (click or keyboard Enter/Space) to spotlight connected
-  paths and inspect full-path telemetry alongside quick edit actions.
+- **Interactive inspection**: Select any entry, pool hub, ordered member, landing,
+  or route (click or keyboard Enter/Space) to inspect per-leg latency, live
+  traffic, and full-path telemetry alongside quick edit actions.
 
 ### Verification and rollout boundaries
 

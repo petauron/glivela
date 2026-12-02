@@ -29,11 +29,7 @@ controller also requires projection of the migrated state to leave the complete
 node configuration unchanged. Migration does not delete client records or alter
 traffic history, accounts, credentials, ports or running services.
 
-After ownership is established, the existing client-chain deletion operation may
-remove a disabled publication while its independent server resource stays active.
-Applied, fresh entry/landing/relay receipts and an exact owned binding are required.
-If the server listener has already been withdrawn, the normal fresh withdrawal
-checks apply instead. No enabled client publication is implicitly removed.
+Client-side chains have been retired; server forwarding resources are managed directly through `/v1/admin/server-transports`, `/v1/admin/relay-pools`, and `/v1/admin/landing-groups`.
 
 ## Resource lifecycle
 
@@ -76,7 +72,6 @@ existing-route checks must complete before accepting a production cleanup.
 
 Transport schema version 2 extends `ImportMaterial` with named dynamic
 `RelayPools`, `PooledRoutes`, `EntryRelayConfigs`, `EIHNodeKeys`,
-`RelayPoolCredentials`, and `TwoHopEIHBindings`. Existing v1 single-relay
-three-hop `ServerTransports` are staged non-destructively with
-`pendingLegacyCutover` until downstream EIH 24000 receipts confirm readiness
-and explicit cutover runs. See [dynamic relay pools and topology](relay-pools.md).
+`RelayPoolCredentials`, and `TwoHopEIHBindings`. Fixed single-relay three-hop
+chains are retired; three-hop forwarding uses dynamic relay pools. See
+[dynamic relay pools and topology](relay-pools.md).
