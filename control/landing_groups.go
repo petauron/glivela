@@ -157,7 +157,7 @@ func (s *Store) ChangeLandingGroupBinding(ctx context.Context, change LandingGro
 	}
 	byID := groupPathNodeMap(s.nodes)
 	entry := byID[grant.EntryID]
-	if entry.Desired.Entry == nil || !entry.LandingGroupCapable || entry.TransportTail != nil {
+	if entry.Desired.Entry == nil || !entry.LandingGroupCapable {
 		return errors.New("control: entry runtime does not support landing groups")
 	}
 	if change.UsePrimaryMemberExit && (change.Action != "prepare" || change.PrimaryGroupID == "") ||

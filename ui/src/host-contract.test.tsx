@@ -68,7 +68,7 @@ it("mounts the managed panel, accepts host updates and opens no host business st
     const setupDocs = [...element.querySelectorAll<HTMLAnchorElement>("[data-non-owned-state] a")];
     expect(setupDocs.map((link) => link.href)).toEqual([
       "https://github.com/petauron/glivela/blob/main/docs/fresh-install.md",
-      "https://github.com/petauron/glivela/blob/main/tools/legacy-export/README.md",
+      "https://github.com/petauron/glivela/blob/main/docs/controller-ledger-storage.md",
     ]);
     expect(setupDocs.every((link) => link.target === "_blank" && link.rel === "noreferrer")).toBe(true);
     expect(request).toHaveBeenCalledWith("/api/v1/applications/controller-example/panel/v1/admin/business", expect.objectContaining({ method: "POST", credentials: "same-origin" }));

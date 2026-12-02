@@ -89,7 +89,7 @@ func (s *Store) ChangeRealityTarget(ctx context.Context, input RealityChangeInpu
 			certificate, node = key, n
 		}
 	}
-	if certificate == "" || node.Desired.Entry == nil || node.Desired.EntryNetwork == nil || node.EntryQuota != nil || node.TransportTail != nil || input.Action != "inspect" && (node.Desired.Revision != input.ExpectedRevision || input.ExpectedRevision == math.MaxUint64) {
+	if certificate == "" || node.Desired.Entry == nil || node.Desired.EntryNetwork == nil || input.Action != "inspect" && (node.Desired.Revision != input.ExpectedRevision || input.ExpectedRevision == math.MaxUint64) {
 		return RealityChangeView{}, invalid
 	}
 	material := s.business.material

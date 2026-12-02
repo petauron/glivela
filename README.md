@@ -37,14 +37,13 @@ private authenticated control channel; proxy traffic stays on its configured pat
 **第一次使用**可以先跑通单跳代理，只启用入口角色。在「节点」创建首个账户，然后直接到「订阅访问」导入客户端。需要独立出口时，在「线路 → 新增线路」选择「单条转发 · 指定出口」。[从全新安装到第一条单跳订阅](docs/fresh-install.md)
 
 1. **安装控制端与统一节点端**：通过 Vastora 安装 Glivela 控制端和统一 `Glivela Node` 节点端。统一节点端安装后仅等待登记，**不会自动启动任何代理 worker**，后续按需启用入口或落地角色（见 [Installing a unified node](docs/operator-configuration.md#installing-a-unified-node)）。
-2. **让控制端业务进入 `owned` 状态（二选一）**：
+2. **让控制端业务进入 `owned` 状态**：
    - **全新部署**：停用控制端后离线依次执行：
      1. `glivela initialize-business`：使用私有拓扑 JSON 创建原生业务账本；**创建首个账户前，初始化拓扑中须已包含至少 1 个非退役入口 endpoint**（仅登记节点 runtime 或依赖既有账户的管理接口无法从零补出首个入口 endpoint）。
      2. `glivela activate-controller`：绑定业务密钥、私网订阅监听与实际发布的 HTTPS 订阅源。
      3. `glivela enroll-nodes`：首个单跳入口传入 `-entry-id` 和公开节点证书 `-certificate`，从拓扑生成运行配置。登记其他首批角色可使用 `-inventory`。
      完成后启动控制端，详见 [Fresh controller initialization](docs/fresh-install.md)。
-   - **既有环境迁移**：停止旧写入方，按 [One-time offline legacy export](tools/legacy-export/README.md) 抓取终态快照、离线导出并执行 `adopt-final` 完成数据接管，再执行 `migrate-business-sqlite`；若是 `transport-only` 控制端，接管后仍须按该文档离线执行 `glivela activate-controller`（并视节点是否已在控制端完成登记决定是否执行 `glivela enroll-nodes`），再启动控制端。
-   - 若控制端尚未初始化也未加载暂存快照，面板会显示 `empty`；若已加载暂存快照尚未完成接管，面板会显示 `awaiting-handover`。两者均为只读保护，面板不会自动初始化或覆盖已有数据。
+   - 若控制端尚未初始化，面板会显示 `empty`；若账本校验未通过，面板会显示 `storage-unverified`。两者均为只读保护，面板不会自动初始化或覆盖已有数据。
 3. **按需启用节点角色并确认上报**：
    - 已离线登记的首批角色，在对应节点主机用 `glivela activate-node-role` 启用。首次单跳选 `-role entry`，并指定节点安装记录里的持久 bootstrap 和该角色的证书、私钥 PEM。
    - 仅当后续上线**新增/未登记**角色时，再先通过已有管理入口完成登记，随后在节点主机执行 `glivela activate-node-role`。
@@ -60,7 +59,6 @@ private authenticated control channel; proxy traffic stays on its configured pat
 
 - [从全新安装到第一条单跳订阅](docs/fresh-install.md)
 - [统一节点与运维配置（含升级时保留订阅显示名称）](docs/operator-configuration.md)
-- [One-time offline legacy export (migration)](tools/legacy-export/README.md)
 - [Native init adapters](docs/native-init.md)
 - [Panel access](docs/panel-access.md)
 - [Entry and landing on one host](docs/node-pair.md)
@@ -92,8 +90,7 @@ See [UI development](ui/README.md) and [release publication](RELEASING.md).
 Existing CI checks the backend, native distribution, UI and dependencies.
 
 `control/` owns orchestration and the management API, `landing/` owns the landing
-runtime, and `ui/` owns the panel. The offline tool in `tools/legacy-export/` is
-separate from installed runtimes; see its README before importing existing data.
+runtime, and `ui/` owns the panel.
 
 Public examples use synthetic node labels and documentation addresses. Operational
 records, deployments, credentials, subscription URLs and real fleet inventory do

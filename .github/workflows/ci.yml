@@ -91,9 +91,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-          cache-dependency-path: |
-            go.sum
-            tools/legacy-export/go.sum
+          cache-dependency-path: go.sum
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.19.0'
@@ -276,27 +274,19 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-          cache-dependency-path: |
-            go.sum
-            tools/legacy-export/go.sum
+          cache-dependency-path: go.sum
       - name: Check formatting
         run: test -z "$(gofmt -l .)"
       - name: Verify CI and release workflow policies
         run: sh scripts/test-ci-workflows.sh
       - name: Vet
         run: go vet ./...
-      - name: Verify isolated offline migration tool
-        working-directory: tools/legacy-export
-        run: |
-          go mod verify
-          go vet ./...
-          go test ./... -count=1
       - name: Verify the pure-Go runtime dependency graph
         run: |
           CGO_ENABLED=0 go list -mod=readonly -deps ./cmd/glivela > "$RUNNER_TEMP/glivela-runtime-deps"
           grep -qx 'modernc.org/sqlite' "$RUNNER_TEMP/glivela-runtime-deps"
-          if grep -Eq '(^github.com/petauron/glivela/tools/legacy-export|^github.com/mattn/go-sqlite3|^runtime/cgo)$' "$RUNNER_TEMP/glivela-runtime-deps"; then
-            echo 'Unexpected offline or CGO dependency in the runtime'
+          if grep -Eq '(^github.com/mattn/go-sqlite3|^runtime/cgo)$' "$RUNNER_TEMP/glivela-runtime-deps"; then
+            echo 'Unexpected CGO dependency in the runtime'
             exit 1
           fi
       - name: Verify native firewall in isolated network namespace

@@ -204,9 +204,6 @@ func replacePrivate(directory, name string, contents []byte) error {
 func (r *NativeRuntime) Apply(ctx context.Context, desired Desired) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.verifyTransportMaintenance(ctx); err != nil {
-		return err
-	}
 	if desired.Validate() != nil {
 		return errors.New("control: invalid runtime artifact")
 	}
@@ -258,9 +255,6 @@ func (r *NativeRuntime) Apply(ctx context.Context, desired Desired) error {
 func (r *NativeRuntime) ResumeAssigned(ctx context.Context, desired Desired) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.verifyTransportMaintenance(ctx); err != nil {
-		return err
-	}
 	state, err := r.journal()
 	if err != nil || state.Retired || state.Phase != "pending" || state.Current == nil || state.Candidate == nil || desired.Validate() != nil || desired.Revision <= state.Current.Revision || desired.Revision < state.Candidate.Revision || desired.Revision == state.Candidate.Revision && !reflect.DeepEqual(*state.Candidate, desired) {
 		return errors.New("control: pending transaction does not match assigned revision")
@@ -348,9 +342,6 @@ func (r *NativeRuntime) activatePending(ctx context.Context, state runtimeJourna
 }
 
 func (r *NativeRuntime) restore(ctx context.Context, state runtimeJournal) error {
-	if err := r.verifyTransportMaintenance(ctx); err != nil {
-		return err
-	}
 	if state.Candidate == nil {
 		return errors.New("control: missing recovery candidate")
 	}
@@ -428,11 +419,6 @@ func (r *NativeRuntime) backup(a Desired) error {
 // configuration after an interrupted switch; it never upgrades from a partial
 // journal or marks an unchecked candidate successful.
 func (r *NativeRuntime) Recover(ctx context.Context) error {
-	if _, err := os.Lstat(filepath.Join(r.Directory, "transport-prepared.json")); err == nil {
-		return errors.New("control: sealed transport preparation requires explicit completion or recovery")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	state, err := r.journal()
@@ -523,11 +509,6 @@ func (r *NativeRuntime) retryStartup(ctx context.Context, desired Desired) (bool
 		}
 	}()
 	if err := ctx.Err(); err != nil {
-		return true, false, err
-	}
-	if _, err := os.Lstat(filepath.Join(r.Directory, "transport-prepared.json")); err == nil {
-		return true, false, errors.New("control: sealed transport preparation blocks startup retry")
-	} else if !errors.Is(err, os.ErrNotExist) {
 		return true, false, err
 	}
 	state, err := r.journal()

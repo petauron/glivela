@@ -60,7 +60,7 @@ func (s *Store) CenterRetirement(ctx context.Context, request CenterRetirementRe
 		if s.hostBindings[host] != request.AgentID {
 			continue
 		}
-		if result.Target.ID != "" || node.TransportTail != nil {
+		if result.Target.ID != "" {
 			return CenterRetirementResult{}, refused
 		}
 		pause, paused := s.availability.Nodes[node.ID]

@@ -22,7 +22,7 @@ func (s *Store) UpgradeAccessLog() error {
 		if old.Entry != nil && old.EntryRenderVersion&64 != 0 || old.Landing != nil && old.LandingRenderVersion&16 != 0 {
 			continue
 		}
-		if old.Validate() != nil || old.Revision == math.MaxUint64 || node.TransportTail != nil {
+		if old.Validate() != nil || old.Revision == math.MaxUint64 {
 			return errors.New("control: resolve retained runtime transition before access-log upgrade")
 		}
 		desired := old.clone()
@@ -30,24 +30,13 @@ func (s *Store) UpgradeAccessLog() error {
 		if old.Entry != nil {
 			version := old.EntryRenderVersion | 64
 			desired.Entry.Revision++
-			if node.EntryQuota != nil {
-				quota := node.EntryQuota.clone()
-				base := quota.Base.clone()
-				base.Entry.Revision = desired.Entry.Revision
-				quota.Base, err = newEntryDesiredVersion(*base.Entry, *base.EntryNetwork, version)
-				if err != nil || quota.validate() != nil {
-					return errors.New("control: retained quota differs during access-log upgrade")
-				}
-				desired.Entry = quota.plan(desired.Entry.Revision)
-				node.EntryQuota = quota
-			}
 			desired, err = newEntryDesiredVersion(*desired.Entry, *desired.EntryNetwork, version)
 		} else {
 			version := old.LandingRenderVersion | 16
 			desired.Landing.Revision++
 			desired, err = newLandingDesiredVersion(*desired.Landing, version)
 		}
-		if err != nil || node.EntryQuota != nil && node.EntryQuota.validateDesired(desired) != nil {
+		if err != nil {
 			return errors.New("control: access-log upgrade projection rejected")
 		}
 		node.Desired = desired

@@ -223,12 +223,9 @@ func TestAccountPlanUpdateRejectsStaleConcurrentAndUnownedWrites(t *testing.T) {
 	if success != 1 {
 		t.Fatal("concurrent stale plans both committed", success)
 	}
-	staged, key, _ := stagedBusinessStore(t)
-	if err := staged.LoadBusiness(key); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := staged.UpdateAccountPlan(context.Background(), "account-example", 7, plan); err == nil {
-		t.Fatal("staging granted live mutation authority")
+	uninitialized := store(t)
+	if _, err := uninitialized.UpdateAccountPlan(context.Background(), "account-example", 7, plan); err == nil {
+		t.Fatal("uninitialized controller granted live mutation authority")
 	}
 }
 

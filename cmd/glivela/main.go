@@ -62,35 +62,6 @@ func main() {
 		}
 		return
 	}
-
-	if len(os.Args) > 1 && os.Args[1] == "cancel-private-transport" {
-		if err := transportCommand(context.Background(), os.Args[2:], os.Stdout, "cancel"); err != nil {
-			log.Print("Glivela transport cancellation not confirmed; retain checkpoint")
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "complete-private-transport" {
-		if err := transportCommand(context.Background(), os.Args[2:], os.Stdout, "complete"); err != nil {
-			log.Print("Glivela transport completion failed; retain checkpoint for recovery")
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "prepare-private-transport" {
-		if err := prepareTransportCommand(context.Background(), os.Args[2:], os.Stdout); err != nil {
-			log.Print("Glivela transport preparation not completed; retain checkpoint and original configuration")
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "migrate-business-sqlite" {
-		if err := migrateBusinessCommand(os.Args[2:], os.Stdout); err != nil {
-			log.Printf("Glivela SQLite migration refused: %v", err)
-			os.Exit(1)
-		}
-		return
-	}
 	if len(os.Args) > 1 && os.Args[1] == "restore-controller-backup" {
 		if err := restoreControllerCommand(os.Args[2:], os.Stdout); err != nil {
 			log.Printf("Glivela controller restore refused: %v", err)
@@ -317,12 +288,7 @@ func runConfiguration(ctx context.Context, cfg configuration) error {
 			(control.SpeedRunner{Client: client, Directory: cfg.Directory, CoreBinary: cfg.Xray.Binary, CoreSHA256: cfg.Xray.BinarySHA256, IperfBinary: cfg.Xray.IperfBinary, IperfSHA256: cfg.Xray.IperfSHA256}).Run(speedContext)
 		}()
 		if cfg.Xray.Role == "entry" {
-			maintenance, err := startLiveMaintenance(ctx, nodeRuntime, client)
-			if err != nil {
-				return err
-			}
-			defer maintenance.Close()
-			return runEntryReconcilers(ctx, nodeRunner, control.RouteRunner{Client: client, LatencyClient: client, CoreBinary: cfg.Xray.Binary, CoreSHA256: cfg.Xray.BinarySHA256}, maintenance)
+			return runEntryReconcilers(ctx, nodeRunner, control.RouteRunner{Client: client, LatencyClient: client, CoreBinary: cfg.Xray.Binary, CoreSHA256: cfg.Xray.BinarySHA256})
 		}
 		latencyCtx, stopLatency := context.WithCancel(ctx)
 		latencyDone := make(chan struct{})
@@ -414,7 +380,7 @@ func runConfiguration(ctx context.Context, cfg configuration) error {
 
 // Entry-owned configuration and end-to-end checks use the same authenticated
 // identity but independent bounded loops. Neither calls a Vastora task API.
-func runEntryReconcilers(parent context.Context, node control.NodeRunner, routes control.RouteRunner, maintenance ...*liveMaintenance) error {
+func runEntryReconcilers(parent context.Context, node control.NodeRunner, routes control.RouteRunner) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	finished := make(chan error, 2)
@@ -426,37 +392,7 @@ func runEntryReconcilers(parent context.Context, node control.NodeRunner, routes
 	// Entry health leases are short-lived. Report independently of the slower
 	// route verification loop so valid evidence reaches subscription readers
 	// before its original deadline; never extend the runtime's lease here.
-	go func() {
-		if len(maintenance) == 0 {
-			finished <- node.Run(ctx, 2*time.Second, report)
-			return
-		}
-		const baseInterval = 2 * time.Second
-		const maxFailureInterval = 15 * time.Second
-		delay := baseInterval
-		for {
-			step, stop := context.WithTimeout(ctx, node.StepTimeout())
-			err := maintenance[0].step(step, node)
-			stop()
-			report(err)
-			if err == nil {
-				delay = baseInterval
-			} else {
-				delay = min(delay*2, maxFailureInterval)
-			}
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				finished <- ctx.Err()
-				return
-			case <-timer.C:
-			case <-node.Changed():
-				timer.Stop()
-				delay = baseInterval
-			}
-		}
-	}()
+	go func() { finished <- node.Run(ctx, 2*time.Second, report) }()
 	go func() { finished <- routes.Run(ctx, 10*time.Second, report) }()
 	err := <-finished
 	cancel()

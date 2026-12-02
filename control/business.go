@@ -207,11 +207,6 @@ func (s *Store) LoadBusiness(keyPath string) (loadErr error) {
 	if s.business != nil {
 		return errors.New("control: business state already loaded")
 	}
-	for _, node := range s.nodes {
-		if node.EntryQuota != nil && keyPath != "" {
-			return errors.New("control: staged quota cannot load a second business owner")
-		}
-	}
 	directory := filepath.Dir(s.path)
 	owned, err := businessAdoptionStarted(directory)
 	if err != nil {
@@ -221,61 +216,51 @@ func (s *Store) LoadBusiness(keyPath string) (loadErr error) {
 		if owned {
 			return errors.New("control: owned business requires its storage key")
 		}
-		_, err := os.Lstat(filepath.Join(directory, "business.pending.json"))
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return errors.New("control: business checkpoint requires its storage key")
+		return nil
 	}
 	key, err := readBusinessKey(keyPath)
 	if err != nil {
 		return err
 	}
 	defer clear(key)
+	if !owned {
+		return errors.New("control: business database unavailable or not initialized")
+	}
 	var material glivela.ImportMaterial
 	var snapshot string
 	var database *businessSQLite
-	if owned {
-		_, statErr := os.Lstat(filepath.Join(directory, businessSQLiteFile))
-		switch {
-		case statErr == nil:
-			database, material, err = openBusinessSQLite(directory, key)
-			if err != nil {
-				return err
-			}
-			defer func() {
-				if loadErr != nil {
-					database.db.Close()
-					s.business = nil
-				}
-			}()
-			snapshot = database.snapshot
-		case errors.Is(statErr, os.ErrNotExist):
-			return errors.New("control: owned SQLite business database missing; migrate the stopped legacy state or restore an SQLite backup")
-		default:
-			return statErr
+	_, statErr := os.Lstat(filepath.Join(directory, businessSQLiteFile))
+	switch {
+	case statErr == nil:
+		database, material, err = openBusinessSQLite(directory, key)
+		if err != nil {
+			return err
 		}
-	} else {
-		material, snapshot, err = readStagedImport(directory, key)
-	}
-	if err != nil {
-		return errors.New("control: business checkpoint unavailable or invalid")
+		defer func() {
+			if loadErr != nil {
+				database.db.Close()
+				s.business = nil
+			}
+		}()
+		snapshot = database.snapshot
+	case errors.Is(statErr, os.ErrNotExist):
+		return errors.New("control: owned SQLite business database missing; restore an SQLite backup")
+	default:
+		return statErr
 	}
 	presentation, err := loadSubscriptionPresentation(directory, material)
 	if err != nil {
 		return err
 	}
-	if owned {
-		if err := validateSupportedForwarding(material, s.nodes); err != nil {
-			return err
-		}
-		// Schema 0/1 checkpoints with no legacy forwarding need only the
-		// version marker. Validate the resulting projection before saving it.
-		if material.ServerTransportVersion != glivela.CurrentServerTransportVersion {
-			material.ServerTransportVersion = glivela.CurrentServerTransportVersion
-			if err := material.Validate(); err != nil {
-				return errRetiredForwarding
-			}
+	if err := validateSupportedForwarding(material, s.nodes); err != nil {
+		return err
+	}
+	// Schema 0/1 checkpoints with no legacy forwarding need only the
+	// version marker. Validate the resulting projection before saving it.
+	if material.ServerTransportVersion != glivela.CurrentServerTransportVersion {
+		material.ServerTransportVersion = glivela.CurrentServerTransportVersion
+		if err := material.Validate(); err != nil {
+			return errRetiredForwarding
 		}
 	}
 	if material.Ownership != nil {
@@ -300,12 +285,10 @@ func (s *Store) LoadBusiness(keyPath string) (loadErr error) {
 	s.subscriptionNames = presentation.Names
 	s.subscriptionLandings = presentation.Landings
 	s.business = &businessState{sqlite: database, snapshotID: snapshot, material: material, keyPath: keyPath, keySHA256: sha256.Sum256(key), sourceSHA256: sha256.Sum256(material.RetainedSource)}
-	if owned {
-		// Persist any validated schema update after reconciling the projection.
-		if err := s.saveOwnedBusinessLocked(material); err != nil {
-			s.business = nil
-			return err
-		}
+	// Persist any validated schema update after reconciling the projection.
+	if err := s.saveOwnedBusinessLocked(material); err != nil {
+		s.business = nil
+		return err
 	}
 	return nil
 }
@@ -401,9 +384,6 @@ func (s *Store) businessLocked(now time.Time) BusinessInventory {
 				ReportedAt:          node.ReportedAt,
 				Peers:               peers,
 			})
-			if node.EntryQuota != nil {
-				view.Endpoints = append(view.Endpoints, BusinessEndpoint{ID: node.ID, EntryID: node.ID, Name: node.ID, NextResetAt: node.EntryQuota.NextResetAt.Format(time.RFC3339)})
-			}
 		}
 		for id := range names {
 			view.Nodes = append(view.Nodes, BusinessNode{ID: id, Name: id})
@@ -427,7 +407,7 @@ func (s *Store) businessLocked(now time.Time) BusinessInventory {
 		view.ServerTransports = append(view.ServerTransports, viewResource)
 	}
 	slices.SortFunc(view.ServerTransports, func(a, b ServerTransportView) int { return strings.Compare(a.ID, b.ID) })
-	view.State, view.SnapshotID = "awaiting-handover", s.business.snapshotID
+	view.State, view.SnapshotID = "pending", s.business.snapshotID
 	if m.Ownership != nil {
 		// Ownership is independent of node and route acceptance below.
 		view.State = "owned"

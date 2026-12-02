@@ -58,7 +58,7 @@ func groupedPathPlans(byID map[string]Node, m glivela.ImportMaterial, grant gliv
 		if target == nil || node.CertificateID != member.CertificateID || member.NodeID == grant.EntryID ||
 			entryHost != "" && runtimeHostID(m, node) == entryHost ||
 			entryRetired(m, node.ID) || !configured && (node.MaxLandingRenderVersion < landing.RenderVersion ||
-			suspended(node.ID) || node.TransportTail != nil) {
+			suspended(node.ID)) {
 			continue
 		}
 		exitIP := target.EgressIP
@@ -108,7 +108,7 @@ func groupedPathPlans(byID map[string]Node, m glivela.ImportMaterial, grant gliv
 				if relay.Desired.Landing == nil || relay.CertificateID != relayMember.CertificateID ||
 					relayHost != "" && (relayHost == entryHost || relayHost == runtimeHostID(m, node)) ||
 					entryRetired(m, relay.ID) || !configured && (relay.MaxLandingRenderVersion < landing.RenderVersion ||
-					relay.TransportTail != nil || relayMember.IsDrained(now) || suspended(relay.ID)) {
+					relayMember.IsDrained(now) || suspended(relay.ID)) {
 					continue
 				}
 				entrySource, ingress, _, egress, _, ok := resolveRelayMemberHops(entry, config, relayMember, route)

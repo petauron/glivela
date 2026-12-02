@@ -27,7 +27,7 @@ for sh_script in \
 done
 
 # Workflow policy invariants: zero downloadable artifacts, disabled Docker build
-# records, strict fail-closed CI gate, cached upstream assets & legacy-export modules.
+# records, strict fail-closed CI gate, and cached upstream assets.
 for workflow in "$ci_workflow" "$release_workflow"; do
   if grep -Eq 'actions/(upload|download)-artifact' "$workflow"; then
     echo "$workflow must not upload or download Actions artifacts." >&2
@@ -35,7 +35,6 @@ for workflow in "$ci_workflow" "$release_workflow"; do
   fi
   require_line "$workflow" "DOCKER_BUILD_RECORD_UPLOAD: 'false'"
   require_line "$workflow" 'GLIVELA_UPSTREAM_CACHE_DIR: ${{ runner.temp }}/glivela-upstream-cache'
-  require_line "$workflow" 'tools/legacy-export/go.sum'
 done
 
 require_line "$ci_workflow" '    name: CI / gate'
@@ -68,9 +67,6 @@ assert_flags "$out" go=false ui=true native=true selection=false release_only=fa
 
 out="$(printf '%s\n' 'control/runtime.go' | sh "$classifier" --files)"
 assert_flags "$out" go=true ui=false native=true selection=true release_only=false
-
-out="$(printf '%s\n' 'tools/legacy-export/main.go' | sh "$classifier" --files)"
-assert_flags "$out" go=true ui=false native=true selection=false release_only=false
 
 out="$(printf '%s\n' 'subscription_profiles/README.md' | sh "$classifier" --files)"
 assert_flags "$out" go=true ui=false native=true selection=true release_only=false

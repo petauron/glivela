@@ -560,45 +560,6 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(status)
-		case "/v1/admin/entries/refresh-prepared-quota":
-			var request struct {
-				ID              string          `json:"id"`
-				CertificateID   string          `json:"certificateId"`
-				ExpectedCutover time.Time       `json:"expectedCutoverAt"`
-				Quota           *EntryQuotaSeed `json:"quota"`
-				RouteHealth     map[string]bool `json:"routeHealth"`
-			}
-			if decode(http.MaxBytesReader(w, r.Body, 4096), &request) != nil || request.Quota == nil || !glivela.ValidIdentifier(request.ID) || !glivela.ValidIdentity(request.CertificateID) || admins[request.CertificateID] {
-				http.Error(w, "invalid prepared quota refresh", http.StatusBadRequest)
-				return
-			}
-			if err := store.RefreshPreparedEntryQuota(request.ID, request.CertificateID, request.ExpectedCutover, *request.Quota, request.RouteHealth); err != nil {
-				http.Error(w, "prepared quota refresh refused", http.StatusConflict)
-				return
-			}
-			w.WriteHeader(http.StatusNoContent)
-		case "/v1/admin/probe-targets":
-			var request ProbeUpdate
-			if decode(http.MaxBytesReader(w, r.Body, maxMessage), &request) != nil {
-				http.Error(w, "invalid probe update", http.StatusBadRequest)
-				return
-			}
-			if store.UpdateProbeTargets(request) != nil {
-				http.Error(w, "probe update refused", http.StatusConflict)
-				return
-			}
-			w.WriteHeader(http.StatusAccepted)
-		case "/v1/admin/private-transport":
-			var request TransportSwitch
-			if decode(http.MaxBytesReader(w, r.Body, maxMessage), &request) != nil {
-				http.Error(w, "invalid transport request", http.StatusBadRequest)
-				return
-			}
-			if store.SwitchPrivateTransport(request) != nil {
-				http.Error(w, "transport switch refused", http.StatusConflict)
-				return
-			}
-			w.WriteHeader(http.StatusAccepted)
 		case "/v1/admin/entries/rebind":
 			var request EntryRebind
 			if decode(http.MaxBytesReader(w, r.Body, 4096), &request) != nil {
@@ -643,7 +604,6 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 				CertificateID string           `json:"certificateId"`
 				Plan          glivela.XrayPlan `json:"plan"`
 				Network       *EntryNetwork    `json:"network"`
-				Quota         *EntryQuotaSeed  `json:"quota,omitempty"`
 			}
 			if decode(http.MaxBytesReader(w, r.Body, maxMessage), &request) != nil || request.Network == nil || !glivela.ValidIdentifier(request.ID) || !glivela.ValidIdentity(request.CertificateID) || admins[request.CertificateID] {
 				http.Error(w, "invalid entry identity or plan", http.StatusBadRequest)
@@ -654,15 +614,7 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 				http.Error(w, "invalid entry policy", http.StatusBadRequest)
 				return
 			}
-			var quota *EntryQuota
-			if request.Quota != nil {
-				quota, desired, err = newEntryQuota(*request.Quota, desired)
-				if err != nil {
-					http.Error(w, "invalid entry quota handover", http.StatusBadRequest)
-					return
-				}
-			}
-			if err := store.Put(Node{ID: request.ID, CertificateID: request.CertificateID, Desired: desired, EntryQuota: quota}); err != nil {
+			if err := store.Put(Node{ID: request.ID, CertificateID: request.CertificateID, Desired: desired}); err != nil {
 				http.Error(w, "entry update refused", http.StatusConflict)
 				return
 			}

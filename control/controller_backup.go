@@ -59,7 +59,7 @@ func openControllerBackup(raw, key []byte) (controllerBackup, error) {
 		return value, errors.New("control: controller backup authentication failed")
 	}
 	defer clear(plain)
-	if decode(bytes.NewReader(plain), &value) != nil || (value.Version != 1 && value.Version != 2) || value.CreatedAt.IsZero() || value.CreatedAt.After(time.Now().Add(5*time.Minute)) || len(value.Files) < 3 || len(value.Files) > 9 {
+	if decode(bytes.NewReader(plain), &value) != nil || value.Version != 2 || value.CreatedAt.IsZero() || value.CreatedAt.After(time.Now().Add(5*time.Minute)) || len(value.Files) < 3 || len(value.Files) > 9 {
 		return controllerBackup{}, errors.New("control: invalid controller backup contents")
 	}
 	for _, name := range []string{"nodes.json", "business.adoption.json"} {
@@ -73,33 +73,13 @@ func openControllerBackup(raw, key []byte) (controllerBackup, error) {
 			return controllerBackup{}, errors.New("control: invalid availability backup")
 		}
 	}
-	if value.Version == 1 {
-		var ledger stagedImport
-		if decode(bytes.NewReader(value.Files["business.json"]), &ledger) != nil {
-			return controllerBackup{}, errors.New("control: invalid backup ledger")
-		}
-		if ledger.Version == 2 && !json.Valid(value.Files[businessArchiveFile]) {
-			return controllerBackup{}, errors.New("control: missing backup archive")
-		}
-	} else {
-		var database []byte
-		if json.Unmarshal(value.Files[businessSQLiteFile], &database) != nil || !bytes.HasPrefix(database, []byte("SQLite format 3\x00")) {
-			return controllerBackup{}, errors.New("control: missing SQLite backup")
-		}
+	var database []byte
+	if json.Unmarshal(value.Files[businessSQLiteFile], &database) != nil || !bytes.HasPrefix(database, []byte("SQLite format 3\x00")) {
+		return controllerBackup{}, errors.New("control: missing SQLite backup")
 	}
 	for name := range value.Files {
 		switch name {
-		case "nodes.json", "business.adoption.json", "availability.json", "quality.json", subscriptionNamesFile, hostBindingsFile:
-		case "business.json", businessArchiveFile:
-			if value.Version == 1 {
-				continue
-			}
-			return controllerBackup{}, errors.New("control: legacy file in SQLite backup")
-		case businessSQLiteFile, socketCutoversFile:
-			if value.Version == 2 {
-				continue
-			}
-			return controllerBackup{}, errors.New("control: SQLite file in legacy backup")
+		case "nodes.json", "business.adoption.json", "availability.json", "quality.json", subscriptionNamesFile, hostBindingsFile, businessSQLiteFile, socketCutoversFile:
 		default:
 			return controllerBackup{}, errors.New("control: unknown backup file")
 		}
@@ -370,11 +350,6 @@ func RestoreControllerBackup(source, keyPath, destination string) error {
 	for _, node := range nodes {
 		if err := validateSupportedEntry(node.Desired); err != nil {
 			return err
-		}
-		if node.TransportPrevious != nil {
-			if err := validateSupportedEntry(*node.TransportPrevious); err != nil {
-				return err
-			}
 		}
 		byCertificate[node.CertificateID] = node
 	}

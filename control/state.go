@@ -18,14 +18,10 @@ import (
 )
 
 type Node struct {
-	Network             *NetworkSettings `json:"network,omitempty"`
-	PrivateListenerPort int              `json:"privateListenerPort,omitempty"`
-	// Execution configuration only: never a quota or accounting rollback.
-	TransportPrevious       *Desired              `json:"transportPrevious,omitempty"`
-	TransportTail           *TransportTail        `json:"transportTail,omitempty"`
+	Network                 *NetworkSettings      `json:"network,omitempty"`
+	PrivateListenerPort     int                   `json:"privateListenerPort,omitempty"`
 	PublicationSuspended    bool                  `json:"publicationSuspended,omitempty"`
 	AvailabilityRevision    uint64                `json:"availabilityRevision,omitempty"`
-	EntryQuota              *EntryQuota           `json:"entryQuota,omitempty"`
 	RouteEntries            map[string]RouteEntry `json:"routeEntries,omitempty"`
 	Checks                  map[string]RouteCheck `json:"checks,omitempty"`
 	ID                      string                `json:"id"`
@@ -137,22 +133,8 @@ func OpenStore(path string) (*Store, error) {
 		if err := validateSupportedEntry(node.Desired); err != nil {
 			return nil, err
 		}
-		if node.TransportPrevious != nil {
-			if err := validateSupportedEntry(*node.TransportPrevious); err != nil {
-				return nil, err
-			}
-		}
-		if node.TransportPrevious != nil && (node.TransportPrevious.Validate() != nil || node.TransportPrevious.Revision >= node.Desired.Revision || (node.TransportPrevious.Entry == nil) != (node.Desired.Entry == nil)) {
-			return nil, errors.New("control: invalid previous transport configuration")
-		}
-		if node.TransportTail != nil && validateTransportTail(node, node.TransportTail) != nil {
-			return nil, errors.New("control: invalid private transport checkpoint")
-		}
 		if node.AvailabilityRevision > s.availability.Revision {
 			return nil, errors.New("control: availability state missing or rolled back")
-		}
-		if node.EntryQuota != nil && (node.EntryQuota.validate() != nil || node.EntryQuota.validateDesired(node.Desired) != nil) {
-			return nil, errors.New("control: invalid stored entry quota")
 		}
 		if !glivela.ValidIdentifier(node.ID) || !glivela.ValidIdentity(node.CertificateID) || node.Desired.Validate() != nil || seen[node.ID] || validateNodeRole(node) != nil {
 			return nil, errors.New("control: invalid node")
@@ -255,16 +237,6 @@ func (s *Store) putLocked(node Node) error {
 	if s.entryRetiredLocked(node.ID) {
 		return errors.New("control: entry is retired")
 	}
-	if node.EntryQuota != nil {
-		if s.business != nil || node.EntryQuota.validate() != nil || node.EntryQuota.validateDesired(node.Desired) != nil || node.EntryQuota.Raw != nil {
-			return errors.New("control: invalid initial staged quota")
-		}
-		for _, counter := range node.EntryQuota.Forwarded.Counters {
-			if counter.Upload != 0 || counter.Download != 0 {
-				return errors.New("control: initial forwarded counters must be empty")
-			}
-		}
-	}
 	if !glivela.ValidIdentifier(node.ID) || !glivela.ValidIdentity(node.CertificateID) || node.Desired.Validate() != nil || len(node.Checks) != 0 || validateNodeRole(node) != nil {
 		return errors.New("control: invalid enrollment")
 	}
@@ -275,9 +247,6 @@ func (s *Store) putLocked(node Node) error {
 	for key, old := range next {
 		if old.ID != node.ID {
 			continue
-		}
-		if old.EntryQuota != nil {
-			return errors.New("control: staged quota enrollment cannot replace retained counters or policy")
 		}
 		// Enrollment changes proxy policy, not administrator-owned listener or
 		// network settings, pending commands, results and path MTU records.
@@ -312,7 +281,6 @@ func (s *Store) putLocked(node Node) error {
 	node.EntryHealthBarrierAt = time.Time{}
 	node.ReportedAt = time.Time{}
 	node.Desired = node.Desired.clone()
-	node.EntryQuota = node.EntryQuota.clone()
 	node.RouteEntries = maps.Clone(node.RouteEntries)
 	next[node.CertificateID] = node
 	if node.Desired.Entry != nil {
@@ -347,7 +315,7 @@ func (s *Store) currentDesired(ctx context.Context, certificate string) (Desired
 		return Desired{}, err
 	}
 	node, ok := s.nodes[certificate]
-	if !ok || s.entryRetiredLocked(node.ID) || node.TransportTail != nil {
+	if !ok || s.entryRetiredLocked(node.ID) {
 		return Desired{}, errors.New("control: node state unavailable")
 	}
 	if s.business == nil || s.business.faulted || s.business.material.Ownership == nil {
@@ -371,9 +339,6 @@ func (s *Store) Exchange(ctx context.Context, certificate string, receipt *Obser
 	if !ok || s.entryRetiredLocked(node.ID) {
 		return Desired{}, errors.New("control: not enrolled")
 	}
-	if node.TransportTail != nil {
-		return Desired{}, errors.New("control: private transport maintenance requires explicit completion")
-	}
 	if err := s.observeBusinessTrafficLocked(node, receipt, time.Now().UTC()); err != nil {
 		return Desired{}, err
 	}
@@ -383,17 +348,7 @@ func (s *Store) Exchange(ctx context.Context, certificate string, receipt *Obser
 	node = s.nodes[certificate]
 	now := time.Now().UTC()
 	old := node
-	if node.EntryQuota != nil {
-		if s.business != nil {
-			return Desired{}, errors.New("control: staged quota and owned ledger cannot both write")
-		}
-		quota, desired, err := advanceEntryQuota(node.EntryQuota, node.Desired, receipt, now)
-		if err != nil {
-			return Desired{}, err
-		}
-		node.EntryQuota, node.Desired = quota, desired
-	}
-	if reflect.DeepEqual(node.EntryQuota, old.EntryQuota) && node.Desired.Entry != nil && receipt != nil && receipt.EntryHealth != nil && glivela.VerifyAppliedReceipt(node.Desired.DesiredArtifact, receipt.AppliedReceipt) == nil && !receipt.EntryHealth.SampledAt.IsZero() && !nodeSampleInFuture(receipt.EntryHealth.SampledAt, now) && !receipt.EntryHealth.SampledAt.After(node.EntryHealthBarrierAt) {
+	if node.Desired.Entry != nil && receipt != nil && receipt.EntryHealth != nil && glivela.VerifyAppliedReceipt(node.Desired.DesiredArtifact, receipt.AppliedReceipt) == nil && !receipt.EntryHealth.SampledAt.IsZero() && !nodeSampleInFuture(receipt.EntryHealth.SampledAt, now) && !receipt.EntryHealth.SampledAt.After(node.EntryHealthBarrierAt) {
 		// Delayed/replayed old success must not overwrite a newer blocked
 		// observation or extend freshness. It still receives current policy.
 		return node.Desired.clone(), nil
@@ -545,8 +500,7 @@ func (s *Store) exchangeRequiresCommitLocked(certificate string, old, current No
 		old.Desired.ConfigSHA256 != current.Desired.ConfigSHA256 ||
 		old.MaxLandingRenderVersion != current.MaxLandingRenderVersion ||
 		old.MaxEntryRenderVersion != current.MaxEntryRenderVersion ||
-		old.LandingGroupCapable != current.LandingGroupCapable ||
-		!reflect.DeepEqual(old.EntryQuota, current.EntryQuota) {
+		old.LandingGroupCapable != current.LandingGroupCapable {
 		return true
 	}
 	if old.Receipt == nil || current.Receipt == nil {

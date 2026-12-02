@@ -18,7 +18,6 @@ import (
 	"time"
 
 	glivela "github.com/petauron/glivela"
-	"github.com/petauron/glivela/landing"
 )
 
 // Reuses an explicitly supplied official core. No download, container, public
@@ -67,18 +66,6 @@ func testSS2022ProbeWithOfficialCore(t *testing.T, public bool) {
 	}
 	key := "AAECAwQFBgcICQoLDA0ODw=="
 	config := map[string]any{"log": map[string]any{"loglevel": "none"}, "inbounds": []any{map[string]any{"listen": listenAddress, "port": port, "protocol": "shadowsocks", "settings": map[string]any{"method": glivela.SS2022Method, "password": key, "network": "tcp"}}}, "outbounds": []any{map[string]any{"protocol": "freedom"}}}
-	apiListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	apiAddress := apiListener.Addr().String()
-	apiPort := apiListener.Addr().(*net.TCPAddr).Port
-	_ = apiListener.Close()
-	proxyInbound := config["inbounds"].([]any)[0].(map[string]any)
-	proxyInbound["tag"] = "probe-server"
-	config["inbounds"] = []any{proxyInbound, map[string]any{"listen": "127.0.0.1", "port": apiPort, "protocol": "dokodemo-door", "settings": map[string]any{"address": "127.0.0.1"}, "tag": "api"}}
-	config["api"] = map[string]any{"tag": "api", "services": []string{"HandlerService"}}
-	config["routing"] = map[string]any{"rules": []any{map[string]any{"type": "field", "inboundTag": []string{"api"}, "outboundTag": "api"}}}
 	// The synthetic TLS target is loopback. Permit only its exact port in this
 	// test fixture; production landing isolation is deliberately unchanged.
 	config["outbounds"] = []any{map[string]any{"protocol": "freedom", "settings": map[string]any{"finalRules": []any{map[string]any{"action": "allow", "network": "tcp", "ip": []string{"127.0.0.1/32"}, "port": target.Listener.Addr().(*net.TCPAddr).Port}}}}}
@@ -112,64 +99,6 @@ func testSS2022ProbeWithOfficialCore(t *testing.T, public bool) {
 		_ = cmd.Wait()
 		t.Log(coreLog.String())
 		t.Fatalf("real SS2022 probe did not pass: %+v %v", result, err)
-	}
-	if os.Getenv("GLIVELA_TEST_TRANSPORT_FENCE") == "1" {
-		fence := landing.TransportFence{Binding: "isolated-ss2022-integration", Listeners: []landing.TransportListener{{Address: listenAddress, Port: port, Network: "tcp"}}}
-		if err := fence.Install(ctx); err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			cleanup, done := context.WithTimeout(context.Background(), 5*time.Second)
-			defer done()
-			if err := fence.Remove(cleanup); err != nil {
-				t.Error("test fence cleanup failed", err)
-			}
-		}()
-		blocked := func() {
-			t.Helper()
-			if err := fence.Verify(ctx); err != nil {
-				t.Fatal(err)
-			}
-			probeCtx, stop := context.WithTimeout(ctx, 500*time.Millisecond)
-			defer stop()
-			if result, err := probeWithCore(probeCtx, p, binary, digest, roots); err == nil || result.Passed {
-				t.Fatal("client traffic crossed maintenance fence")
-			}
-		}
-		blocked()
-		remove := exec.CommandContext(ctx, binary, "api", "rmi", "--server="+apiAddress, "probe-server")
-		remove.Stdout, remove.Stderr = io.Discard, io.Discard
-		if err := remove.Run(); err != nil {
-			t.Fatal("actual inbound drain failed", err)
-		}
-		restoreData, _ := json.Marshal(map[string]any{"inbounds": []any{proxyInbound}})
-		restore := exec.CommandContext(ctx, binary, "api", "adi", "--server="+apiAddress)
-		restore.Stdin = bytes.NewReader(restoreData)
-		restore.Stdout, restore.Stderr = io.Discard, io.Discard
-		if err := restore.Run(); err != nil {
-			t.Fatal("same-process inbound restoration failed", err)
-		}
-		blocked()
-		// Restart the actual core while the independent maintenance fence stays
-		// installed, modelling candidate start and configuration restoration.
-		if err := cmd.Process.Kill(); err != nil {
-			t.Fatal(err)
-		}
-		_ = cmd.Wait()
-		cmd = exec.CommandContext(ctx, binary, "run", "-config", "stdin:")
-		cmd.Stdin = bytes.NewReader(data)
-		cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		blocked()
-		if err := fence.Remove(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if result, err := probeWithCore(ctx, p, binary, digest, roots); err != nil || !result.Passed {
-			t.Fatal("restored core failed after fence removal", err)
-		}
-		t.Log("actual Xray restart remained fenced; verified TLS route restored after removal")
 	}
 	p.ExpectedExit = "1.1.1.1"
 	if result, err := probeWithCore(ctx, p, binary, digest, roots); err == nil || result.Passed || result.Failure != "exit-mismatch" {

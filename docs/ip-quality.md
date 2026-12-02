@@ -36,30 +36,6 @@ Restore marks captured queued, pending or running diagnostics as interrupted.
 This does not change accounts, credentials, subscriptions, route permissions,
 usage counters, accounting baselines or desired node state.
 
-### Offline export and explicit import
-
-Use the existing isolated SQLite module; SQLite is not a runtime dependency:
-
-```sh
-cd tools/legacy-export
-go run . quality -database /private/path/center.db -output /private/path/quality-import.json
-```
-
-Prefer an already verified consistent backup covering the needed history. The
-export command can also read a live WAL database through a read-only SQLite
-transaction; it does not use `immutable=1`, copy a live database file, or modify
-the source. Output is created exclusively with mode 0600; it contains private
-host/IP/report data and must not be committed, logged or sent to a public issue.
-It includes all rows, normalizes abandoned in-flight work to `failed/interrupted`,
-and preserves reports/timestamps without creating execution authority.
-
-Send that file as the JSON body of an explicitly authorized authenticated
-`POST /v1/admin/ip-quality` request. The importer validates the complete batch
-and atomically adds missing exact host/address pairs. Existing pairs win and are
-not overwritten, including newer independent reports. Repeat import is safe;
-compare the returned report identities/timestamps/counts privately before
-retiring the source. Import never enrolls a node or changes business ownership.
-
 ## Manual node measurement
 
 An administrator selects an enrolled host's exact public exit identity. Entry

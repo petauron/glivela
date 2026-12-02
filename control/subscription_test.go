@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -23,19 +24,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// A real encrypted handover and controller load, with synthetic runtime
-// observations. This does not prove actual Docker or public inbound traffic.
+// A real encrypted SQLite business store and controller load, with synthetic
+// runtime observations. This does not prove public inbound traffic.
 func subscriptionFixture(t *testing.T, routed bool, decoyTarget ...string) (*Store, Desired, string, string) {
-	t.Helper()
-	return subscriptionFixtureWithLedger(t, routed, false, decoyTarget...)
-}
-
-func legacySubscriptionFixture(t *testing.T) (*Store, Desired, string, string) {
-	t.Helper()
-	return subscriptionFixtureWithLedger(t, false, true)
-}
-
-func subscriptionFixtureWithLedger(t *testing.T, routed, legacy bool, decoyTarget ...string) (*Store, Desired, string, string) {
 	t.Helper()
 	d := entryArtifact(t, "entry-example", 1)
 	if routed {
@@ -94,15 +85,10 @@ func subscriptionFixtureWithLedger(t *testing.T, routed, legacy bool, decoyTarge
 	if routed {
 		m.References.Nodes["landing-example"] = glivela.ImportNode{Name: "Example landing", PreviousStatus: "active"}
 	}
-	return ownedSubscriptionFixtureWithLedger(t, m, d, routed, legacy)
+	return ownedSubscriptionFixture(t, m, d, routed)
 }
 
 func ownedSubscriptionFixture(t *testing.T, m glivela.ImportMaterial, d Desired, routed bool) (*Store, Desired, string, string) {
-	t.Helper()
-	return ownedSubscriptionFixtureWithLedger(t, m, d, routed, false)
-}
-
-func ownedSubscriptionFixtureWithLedger(t *testing.T, m glivela.ImportMaterial, d Desired, routed, legacy bool) (*Store, Desired, string, string) {
 	t.Helper()
 	s := store(t)
 	dir := filepath.Dir(s.path)
@@ -114,46 +100,32 @@ func ownedSubscriptionFixtureWithLedger(t *testing.T, m glivela.ImportMaterial, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	transfer, storage := bytes.Repeat([]byte{31}, 32), bytes.Repeat([]byte{32}, 32)
-	sealed, err := glivela.SealImportMaterial(m, transfer, "snapshot-example")
+	ownership := ownershipFixture(m)
+	m.Ownership = &ownership
+	storage := bytes.Repeat([]byte{32}, 32)
+	intentRaw, err := json.Marshal(businessAdoptionIntent{
+		Version:       1,
+		SnapshotID:    "snapshot-example",
+		SourceSHA256:  ownership.SourceSHA256,
+		CaptureSHA256: ownership.CaptureSHA256,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := StageImport(dir, "snapshot-example", sealed, transfer, storage); err != nil {
+	if err := writeNewBusinessFile(dir, "business.adoption.json", intentRaw); err != nil {
 		t.Fatal(err)
 	}
-	if err := AdoptStagedBusiness(dir, "snapshot-example", ownershipFixture(m), storage); err != nil {
+	if err := createBusinessSQLite(dir, storage, "snapshot-example", m); err != nil {
 		t.Fatal(err)
 	}
 	key := filepath.Join(dir, "business.key")
 	if err := os.WriteFile(key, storage, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if legacy {
-		unlock, err := LockDirectory(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		original, snapshot, fingerprint, err := ReadOwnedBusinessForHistory(dir, storage)
-		if err == nil {
-			err = ReplaceOwnedBusinessHistory(dir, storage, fingerprint, original.RetainedSource)
-		}
-		unlock()
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Historical fixtures expose their original projection without starting
-		// a JSON writer. Only the offline tools may read or change these files.
-		s.business = &businessState{snapshotID: snapshot, material: original, keyPath: key}
-	} else {
-		if err := InstallBusinessSQLite(dir, key); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.LoadBusiness(key); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = s.Close() })
+	if err := s.LoadBusiness(key); err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = s.Close() })
 	entryCert, landingCert := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	if err := s.Put(Node{ID: d.Entry.RealityEndpoints[0].EntryID, CertificateID: entryCert, Desired: d}); err != nil {
 		t.Fatal(err)

@@ -190,7 +190,7 @@ func (s *Store) ChangeRoute(ctx context.Context, change RouteChange) (AccountCha
 			if groupCreate {
 				byID := groupPathNodeMap(s.nodes)
 				entry := byID[grant.EntryID]
-				if !entry.LandingGroupCapable || entry.TransportTail != nil {
+				if !entry.LandingGroupCapable {
 					return AccountChangeResult{}, errors.New("control: entry runtime does not support landing groups")
 				}
 				binding := glivela.LandingGroupBinding{

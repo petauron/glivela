@@ -1,6 +1,8 @@
 package control
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,6 +12,8 @@ import (
 	"github.com/google/uuid"
 	glivela "github.com/petauron/glivela"
 )
+
+func nodeStateHash(raw []byte) string { h := sha256.Sum256(raw); return hex.EncodeToString(h[:]) }
 
 // FreshBusiness contains only newly configured topology. Accounts and credentials
 // are created through the ordinary management APIs after initialization.
