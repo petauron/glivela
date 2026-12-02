@@ -22,15 +22,6 @@ export function assessmentType(language: Language, type: IPQualityAssessment["ip
   return copy(language, names[type][0], names[type][1]);
 }
 
-export function AssessmentTypeBadge({ language, assessment, checkedAt }: { language: Language; assessment?: IPQualityAssessment; checkedAt?: string }) {
-  const available = assessment && assessment.status !== "ip_changed";
-  const type = available ? assessment.ipType : "unknown";
-  const candidates = available && type === "unknown" && assessment.typeCandidates.length < 4 ? assessment.typeCandidates : [];
-  const label = candidates.length > 1 ? candidates.map((value) => assessmentType(language, value)).join("／") : assessmentType(language, type);
-  const title = checkedAt ? copy(language, `检测于 ${new Date(checkedAt).toLocaleString(language)}${assessment?.status === "expired" ? " · 历史类型" : ""}`, `Checked ${new Date(checkedAt).toLocaleString(language)}${assessment?.status === "expired" ? " · Historical type" : ""}`) : undefined;
-  return <Badge variant="outline" title={title} className={type === "residential" ? "quality-type-residential" : "text-muted-foreground"}>{label}</Badge>;
-}
-
 export function assessmentAdvice(language: Language, value: IPQualityAssessment["advice"]) {
   return value === "direct" ? copy(language, "可直连", "Direct suitable") : value === "compare" ? copy(language, "建议比较落地", "Compare egress") : copy(language, "建议复测", "Recheck needed");
 }

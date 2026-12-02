@@ -1,5 +1,13 @@
 import type { IPQualityAssessment, IPQualityReport, IPQualityService } from "../ip-quality-types";
-import { cleanIPQualityValue } from "../views/ipQualityModel";
+
+// Reports contain terminal ESC sequences that must be removed before display.
+// eslint-disable-next-line no-control-regex
+const ansiEscapePattern = /\u001b\[[0-?]*[ -/]*[@-~]/g;
+const serializedAnsiEscapePattern = /\\?x1b\[[0-?]*[ -/]*[@-~]/gi;
+
+export function cleanIPQualityValue(value?: string) {
+  return (value ?? "").replace(ansiEscapePattern, "").replace(serializedAnsiEscapePattern, "").replace(/\s+/g, " ").trim();
+}
 
 export type QualityBatchTarget = { nodeId: string; runtimeId: string; address: string };
 export type QualityTarget = QualityBatchTarget & { available: boolean };

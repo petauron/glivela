@@ -1651,7 +1651,3 @@ export async function executeRouteCanvasSave(params: {
   commitProgress();
   return { draft: workingDraft, session: workingSession };
 }
-
-export function isValidPoolIdInput(value: string): boolean {
-  return isValidIdentifier(value.trim());
-}

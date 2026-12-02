@@ -27,7 +27,6 @@ import type {
 } from "./control-types";
 
 export const RELAY_POOL_PORT = 24000;
-export const MAX_IDENTIFIER_LENGTH = 128;
 export const MAX_DISPLAY_NAME_RUNES = 512;
 export const MAX_DRAIN_REASON_RUNES = 128;
 export const MIN_OBSERVATORY_INTERVAL_SEC = 10;
@@ -112,8 +111,6 @@ export type PooledRouteSummary = {
 
 export type RouteTopologyKind = "pooled" | "two-hop";
 
-export type TopologyFilter = "all" | "pooled" | "two-hop" | "attention";
-
 export type TopologySelection =
   | { kind: "entry"; id: string }
   | { kind: "pool"; id: string }
@@ -126,10 +123,6 @@ export type TopologySelection =
 export type TopologyEntryNode = {
   id: string;
   name: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
   runtime?: Runtime;
   suspended: boolean;
   relayConfig?: EntryRelayConfig;
@@ -145,10 +138,6 @@ export type TopologyMemberSlot = {
   nodeId: string;
   name: string;
   order: number;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
   member: RelayPoolMemberView;
   runtime?: Runtime;
 };
@@ -157,10 +146,6 @@ export type TopologyPoolNode = {
   id: string;
   name: string;
   pool: RelayPoolView;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
   members: TopologyMemberSlot[];
   activeMemberCount: number;
   revocationPending: number;
@@ -170,10 +155,6 @@ export type TopologyPoolNode = {
 export type TopologyLandingNode = {
   id: string;
   name: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
   runtime?: Runtime;
   suspended: boolean;
   incomingTwoHop: number;
@@ -196,15 +177,7 @@ export type TopologyTwoHopEdge = {
   latency?: RouteLatency;
   latencyProbeKey?: string;
   groupProbeDelays?: number[];
-  corridorY: number;
-  corridorLeftX: number;
-  corridorRightX: number;
-  d: string;
-  labelX: number;
-  labelY: number;
 };
-
-type TopologyConnection = { d: string; labelX: number; labelY: number };
 
 export type TwoHopStatusCounts = {
   healthyCount: number;
@@ -214,48 +187,7 @@ export type TwoHopStatusCounts = {
   inactiveCount: number;
 };
 
-export type TopologyTwoHopGroup = TopologyConnection & {
-  landingId: string;
-  edges: TopologyTwoHopEdge[];
-  branches: string;
-  corridorY: number;
-  corridorLeftX: number;
-  corridorRightX: number;
-  labelText: string;
-  pillWidth: number;
-  status: TwoHopStatusCounts;
-};
-
-export type TopologyEntryPoolEdge = {
-  id: string;
-  entryId: string;
-  poolId: string;
-  routes: Route[];
-  desiredEnabledCount: number;
-  admittedRelayCount: number;
-  blocked: boolean;
-  entryReady: boolean;
-  d: string;
-  labelX: number;
-  labelY: number;
-};
-
-export type TopologyPoolLandingEdge = {
-  id: string;
-  path: FullPathStatus;
-  d: string;
-  labelX: number;
-  labelY: number;
-};
-
-export type TopologyCorridorSummary = TwoHopStatusCounts & {
-  dense: boolean;
-  tracksCollapsed: boolean;
-  summaryY: number;
-  totalCount: number;
-};
-
-export function summarizeTwoHopEdges(edges: readonly TopologyTwoHopEdge[]): TwoHopStatusCounts {
+function summarizeTwoHopEdges(edges: readonly TopologyTwoHopEdge[]): TwoHopStatusCounts {
   let healthyCount = 0;
   let slowCount = 0;
   let unhealthyCount = 0;
@@ -276,8 +208,16 @@ export function summarizeTwoHopEdges(edges: readonly TopologyTwoHopEdge[]): TwoH
   return { healthyCount, slowCount, unhealthyCount, staleOrEmptyCount, inactiveCount };
 }
 
-export const TWO_HOP_INLINE_LABEL_LIMIT = 4;
-export const TWO_HOP_GROUP_INLINE_LABEL_LIMIT = 12;
+export type TopologyEntryPoolEdge = {
+  id: string;
+  entryId: string;
+  poolId: string;
+  routes: Route[];
+  desiredEnabledCount: number;
+  admittedRelayCount: number;
+  blocked: boolean;
+  entryReady: boolean;
+};
 
 // Conservative proportional-font width estimator (in CSS/SVG px) so wide uppercase ASCII
 // characters (e.g. W/M) and CJK ideographs never overflow cards or collide with badges.
@@ -346,59 +286,6 @@ export function truncateSvgText(value: string, maxPx: number, fontSizePx: number
     out += glyph;
   }
   return `${out.trimEnd()}…`;
-}
-
-// In dense top corridors where horizontal bridge lanes sit only ~2-3 SVG units apart,
-// resolve pointer clicks strictly inside the shared horizontal bridge span by nearest
-// centerline Y; curved left/right transitions outside [commonLeftX, commonRightX] keep their own edge ID.
-export function findNearestDenseTwoHopEdge(
-  edges: readonly TopologyTwoHopEdge[],
-  svgX: number,
-  svgY: number,
-): TopologyTwoHopEdge | null {
-  if (edges.length === 0) return null;
-  let commonLeftX = Number.NEGATIVE_INFINITY;
-  let commonRightX = Number.POSITIVE_INFINITY;
-  for (const edge of edges) {
-    if (edge.corridorLeftX > commonLeftX) commonLeftX = edge.corridorLeftX;
-    if (edge.corridorRightX < commonRightX) commonRightX = edge.corridorRightX;
-  }
-  if (svgX < commonLeftX || svgX > commonRightX) return null;
-  let best: TopologyTwoHopEdge | null = null;
-  let bestDist = Number.POSITIVE_INFINITY;
-  for (const edge of edges) {
-    const dist = Math.abs(edge.corridorY - svgY);
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = edge;
-    }
-  }
-  return best && bestDist <= 14 ? best : null;
-}
-
-export function findNearestTwoHopGroup(
-  groups: readonly TopologyTwoHopGroup[],
-  svgX: number,
-  svgY: number,
-): TopologyTwoHopGroup | null {
-  if (groups.length === 0) return null;
-  let commonLeftX = Number.NEGATIVE_INFINITY;
-  let commonRightX = Number.POSITIVE_INFINITY;
-  for (const group of groups) {
-    if (group.corridorLeftX > commonLeftX) commonLeftX = group.corridorLeftX;
-    if (group.corridorRightX < commonRightX) commonRightX = group.corridorRightX;
-  }
-  if (svgX < commonLeftX || svgX > commonRightX) return null;
-  let best: TopologyTwoHopGroup | null = null;
-  let bestDist = Number.POSITIVE_INFINITY;
-  for (const group of groups) {
-    const dist = Math.abs(group.labelY - svgY);
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = group;
-    }
-  }
-  return best && bestDist <= 14 ? best : null;
 }
 
 function stripEndpointPort(endpoint?: string): string {
@@ -605,22 +492,11 @@ export function evaluateTwoHopLatencyState(
 }
 
 export type TopologyModel = {
-  width: number;
-  height: number;
-  corridorBottomY: number;
-  columns: {
-    entryX: number;
-    poolX: number;
-    landingX: number;
-  };
-  corridor: TopologyCorridorSummary;
   entries: TopologyEntryNode[];
   pools: TopologyPoolNode[];
   landings: TopologyLandingNode[];
   twoHopEdges: TopologyTwoHopEdge[];
-  twoHopGroups: TopologyTwoHopGroup[];
   entryPoolEdges: TopologyEntryPoolEdge[];
-  poolLandingEdges: TopologyPoolLandingEdge[];
   allFullPaths: FullPathStatus[];
 };
 
@@ -1220,14 +1096,12 @@ export function buildTopologyModel(params: {
   latencies: Map<string, RouteLatency>;
   now: number;
   latencyFailed: boolean;
-  filter: TopologyFilter;
-  entryFilter?: string;
 }): TopologyModel {
-  const { inventory, names, latencies, now, latencyFailed, filter, entryFilter } = params;
+  const { inventory, names, latencies, now, latencyFailed } = params;
   const nodeName = (id: string) => names.get(id) ?? id;
   const runtimesById = new Map(inventory.runtimes.map((rt) => [rt.id, rt]));
   const poolsAll = inventory.relayPools ?? [];
-  const routesRaw = inventory.routes.filter((r) => !entryFilter || r.entryId === entryFilter);
+  const routes = inventory.routes;
   const landingGroups = new Map((inventory.landingGroups ?? []).map((group) => [group.id, group]));
   const pathsByRoute = new Map<string, EntryObservatoryPathView[]>();
   if (landingGroups.size) {
@@ -1241,91 +1115,33 @@ export function buildTopologyModel(params: {
 
   const latencyIndex = indexTwoHopLatencies(latencies);
   const summaryByRouteId = new Map<string, PooledRouteSummary>();
-  for (const route of routesRaw) {
+  for (const route of routes) {
     if (routeTopologyKind(route) === "pooled") {
       summaryByRouteId.set(route.id, summarizePooledRoute(route, inventory, now, latencies, latencyIndex));
     }
   }
 
-  const routeMatchesFilter = (route: Route): boolean => {
-    const kind = routeTopologyKind(route);
-    if (filter === "pooled") return kind === "pooled";
-    if (filter === "two-hop") return kind === "two-hop";
-    if (filter === "attention") {
-      if (kind === "pooled") {
-        const s = summaryByRouteId.get(route.id);
-        if (!s) return true;
-        return (
-          s.blockedByEmptyPool ||
-          s.awaitingAdmission ||
-          s.unhealthyCount > 0 ||
-          s.staleCount > 0 ||
-          s.noSampleCount > 0 ||
-          !route.enabled ||
-          route.state !== "verified"
-        );
-      }
-      const primaryLat = findTwoHopLatency(latencies, route, route.egressId, route.port, latencyIndex);
-      const splitLat =
-        route.ipv4EgressId && route.ipv4EgressId !== route.egressId
-          ? findTwoHopLatency(latencies, route, route.ipv4EgressId, route.ipv4Port ?? 0, latencyIndex)
-          : undefined;
-      const latNeedsAttention = (lat: RouteLatency | undefined) => {
-        const state = evaluateTwoHopLatencyState(lat, now, latencyFailed);
-        return state !== "ready" && state !== "slow";
-      };
-      return (
-        !route.enabled ||
-        route.state !== "verified" ||
-        latNeedsAttention(primaryLat) ||
-        (!!route.ipv4EgressId && route.ipv4EgressId !== route.egressId && latNeedsAttention(splitLat))
-      );
-    }
-    return true;
-  };
-
-  const routes = routesRaw.filter(routeMatchesFilter);
   const twoHopRoutes = routes.filter((r) => routeTopologyKind(r) === "two-hop");
   const pooledRoutes = routes.filter((r) => routeTopologyKind(r) === "pooled");
 
   const entryIds = new Set<string>();
-  if (filter === "all") {
-    for (const rt of inventory.runtimes) {
-      if (rt.role === "entry" && (!entryFilter || rt.id === entryFilter)) entryIds.add(rt.id);
-    }
+  for (const rt of inventory.runtimes) {
+    if (rt.role === "entry") entryIds.add(rt.id);
   }
   for (const route of routes) entryIds.add(route.entryId);
-
-  const referencedPools = new Set(pooledRoutes.map((route) => route.relayPoolId));
-  const visiblePools =
-    filter === "two-hop"
-      ? []
-      : filter === "attention"
-        ? poolsAll.filter(
-            (p) =>
-              referencedPools.has(p.id) ||
-              (!entryFilter &&
-                ((p.revocation && !p.revocation.complete) ||
-                  p.members.some((m) => m.drained || m.nodeSuspended || !m.runtimeReady))),
-          )
-        : filter === "pooled" || entryFilter ? poolsAll.filter((p) => referencedPools.has(p.id)) : poolsAll;
 
   const landingIds = new Set<string>();
   for (const route of routes) {
     landingIds.add(route.egressId);
     if (route.ipv4EgressId) landingIds.add(route.ipv4EgressId);
   }
-  if (filter === "all" && !entryFilter) {
-    const relayOnlySet = new Set(poolsAll.flatMap((p) => p.members.map((m) => m.nodeId)));
-    for (const rt of inventory.runtimes) {
-      if (rt.role === "landing" && (!relayOnlySet.has(rt.id) || landingIds.has(rt.id))) {
-        landingIds.add(rt.id);
-      }
+  const relayOnlySet = new Set(poolsAll.flatMap((p) => p.members.map((m) => m.nodeId)));
+  for (const rt of inventory.runtimes) {
+    if (rt.role === "landing" && (!relayOnlySet.has(rt.id) || landingIds.has(rt.id))) {
+      landingIds.add(rt.id);
     }
   }
 
-  // Sort pool / three-hop participating entries and landings first so active relay-pool
-  // flows align horizontally near the top of the viewport instead of sitting far below two-hop-only nodes.
   const entryTier = (id: string) => {
     if (pooledRoutes.some((r) => r.entryId === id)) return 0;
     if (twoHopRoutes.some((r) => r.entryId === id)) return 1;
@@ -1340,61 +1156,13 @@ export function buildTopologyModel(params: {
   const sortedEntryIds = [...entryIds].sort((a, b) => entryTier(a) - entryTier(b) || nodeName(a).localeCompare(nodeName(b)));
   const sortedLandingIds = [...landingIds].sort((a, b) => landingTier(a) - landingTier(b) || nodeName(a).localeCompare(nodeName(b)));
 
-  // Fixed 1:1 CSS-pixel SVG coordinate geometry (capped at max-width: 1040px in CSS so wide screens never magnify text)
-  const width = 1040;
-  const colEntryX = 20;
-  const entryW = 216;
-  const entryH = 64;
-  const colPoolX = 356;
-  const poolW = 328;
-  const colLandingX = 804;
-  const landingW = 216;
-  const landingH = 64;
-  const baseCorridorLeftX = colPoolX - 24; // 332, strictly left of middle column
-  const baseCorridorRightX = colPoolX + poolW + 24; // 708, strictly right of middle column
-
-  // Count total two-hop segments and distinct landing exits so each exit group gets a readable,
-  // non-overlapping horizontal track above topStartY without crushing many exits into a fixed 44px strip.
-  let totalTwoHopLanes = 0;
-  const twoHopLandingIds = new Set<string>();
-  for (const route of twoHopRoutes) {
-    totalTwoHopLanes += 1;
-    twoHopLandingIds.add(route.egressId);
-    if (route.ipv4EgressId && route.ipv4EgressId !== route.egressId) {
-      totalTwoHopLanes += 1;
-      twoHopLandingIds.add(route.ipv4EgressId);
-    }
-  }
-  const denseTwoHop = totalTwoHopLanes > TWO_HOP_INLINE_LABEL_LIMIT;
-  const twoHopDestCount = twoHopLandingIds.size;
-  const tracksCollapsed = denseTwoHop && twoHopDestCount > TWO_HOP_GROUP_INLINE_LABEL_LIMIT;
-  const corridorSummaryY = 38;
-  const laneStartY = denseTwoHop ? 62 : 42;
-  const laneStepY = 17;
-  const groupTrackStepY = twoHopDestCount <= 6 ? 26 : 14;
-  const denseCorridorSpan = tracksCollapsed
-    ? 36
-    : Math.max(26, (twoHopDestCount - 1) * groupTrackStepY);
-  const corridorBottomY =
-    totalTwoHopLanes === 0
-      ? 30
-      : denseTwoHop
-        ? laneStartY + denseCorridorSpan + 12
-        : laneStartY + (totalTwoHopLanes - 1) * laneStepY + 12;
-  const topStartY = totalTwoHopLanes === 0 ? 38 : denseTwoHop ? corridorBottomY + 14 : corridorBottomY + 16;
-  const rowGap = 10;
-
-  const entries: TopologyEntryNode[] = sortedEntryIds.map((id, index) => {
+  const entries: TopologyEntryNode[] = sortedEntryIds.map((id) => {
     const rt = runtimesById.get(id);
     const { config, custom } = effectiveEntryObservatory(id, inventory.entryRelayConfigs);
     const entryRoutes = routes.filter((r) => r.entryId === id);
     return {
       id,
       name: nodeName(id),
-      x: colEntryX,
-      y: topStartY + index * (entryH + rowGap),
-      width: entryW,
-      height: entryH,
       runtime: rt,
       suspended: isSuspensionActive(inventory.availability?.nodes[id], now),
       relayConfig: inventory.entryRelayConfigs?.[id],
@@ -1433,25 +1201,12 @@ export function buildTopologyModel(params: {
     }
   }
 
-  let middleCursorY = topStartY;
-  const pools: TopologyPoolNode[] = visiblePools.map((pool) => {
-    const headerH = 44;
-    const memberH = 28;
-    const memberGap = 6;
-    const footerPad = 10;
-    const bodyH = pool.members.length > 0 ? pool.members.length * memberH + (pool.members.length - 1) * memberGap : 26;
-    const h = headerH + bodyH + footerPad;
-    const y = middleCursorY;
-    middleCursorY += h + 14;
+  const pools: TopologyPoolNode[] = poolsAll.map((pool) => {
     const members: TopologyMemberSlot[] = pool.members.map((member, idx) => ({
       poolId: pool.id,
       nodeId: member.nodeId,
       name: nodeName(member.nodeId),
       order: idx + 1,
-      x: colPoolX + 12,
-      y: y + headerH + idx * (memberH + memberGap),
-      width: poolW - 24,
-      height: memberH,
       member,
       runtime: runtimesById.get(member.nodeId),
     }));
@@ -1460,10 +1215,6 @@ export function buildTopologyModel(params: {
       id: pool.id,
       name: pool.name,
       pool,
-      x: colPoolX,
-      y,
-      width: poolW,
-      height: h,
       members,
       activeMemberCount: pool.members.filter((m) => !m.drained && !m.nodeSuspended && m.runtimeReady).length,
       revocationPending: revPending,
@@ -1471,17 +1222,13 @@ export function buildTopologyModel(params: {
     };
   });
 
-  const landings: TopologyLandingNode[] = sortedLandingIds.map((id, index) => {
+  const landings: TopologyLandingNode[] = sortedLandingIds.map((id) => {
     const rt = runtimesById.get(id);
     const incomingTwoHop = twoHopRoutes.filter((r) => r.egressId === id || r.ipv4EgressId === id).length;
     const incomingPooled = pooledRoutes.filter((r) => r.egressId === id).length;
     return {
       id,
       name: nodeName(id),
-      x: colLandingX,
-      y: topStartY + index * (landingH + rowGap),
-      width: landingW,
-      height: landingH,
       runtime: rt,
       suspended: isSuspensionActive(inventory.availability?.nodes[id], now),
       incomingTwoHop,
@@ -1493,17 +1240,7 @@ export function buildTopologyModel(params: {
   const poolById = new Map(pools.map((p) => [p.id, p]));
   const landingById = new Map(landings.map((l) => [l.id, l]));
 
-  // Build two-hop direct segmented corridor paths:
-  // rise cleanly in left gutter -> strictly horizontal bridge across top corridor (above all middle cards) -> descend cleanly in right gutter.
-  // Round-robin lane slots across distinct landings so expanding any single exit spreads its individual lines
-  // evenly across the full corridor height while every edge still retains a unique corridorY.
-  const rawTwoHopTargets: Array<{
-    route: Route;
-    entryNode: TopologyEntryNode;
-    landingNode: TopologyLandingNode;
-    isIpv4Split: boolean;
-    port: number;
-  }> = [];
+  const twoHopEdges: TopologyTwoHopEdge[] = [];
   for (const route of twoHopRoutes) {
     const entryNode = entryById.get(route.entryId);
     if (!entryNode) continue;
@@ -1516,148 +1253,38 @@ export function buildTopologyModel(params: {
     for (const target of targets) {
       const landingNode = landingById.get(target.landingId);
       if (!landingNode) continue;
-      rawTwoHopTargets.push({ route, entryNode, landingNode, isIpv4Split: target.isIpv4Split, port: target.port });
-    }
-  }
-
-  const laneSlotByRawIndex = new Map<number, number>();
-  if (denseTwoHop) {
-    const indicesByLanding = new Map<string, number[]>();
-    rawTwoHopTargets.forEach((item, idx) => {
-      const bucket = indicesByLanding.get(item.landingNode.id);
-      if (bucket) bucket.push(idx);
-      else indicesByLanding.set(item.landingNode.id, [idx]);
-    });
-    const buckets = [...indicesByLanding.values()];
-    let slot = 0;
-    let round = 0;
-    while (slot < rawTwoHopTargets.length) {
-      for (const bucket of buckets) {
-        if (round < bucket.length) {
-          laneSlotByRawIndex.set(bucket[round], slot++);
-        }
-      }
-      round++;
-    }
-  }
-
-  const twoHopEdges: TopologyTwoHopEdge[] = [];
-  rawTwoHopTargets.forEach((item, rawIndex) => {
-    const { route, entryNode, landingNode, isIpv4Split, port } = item;
-    const laneSlot = laneSlotByRawIndex.get(rawIndex) ?? rawIndex;
-    const sx = entryNode.x + entryNode.width;
-    const sy = entryNode.y + 14 + (laneSlot % 3) * 10;
-    const tx = landingNode.x;
-    const ty = landingNode.y + 14 + (laneSlot % 3) * 10;
-    const edgeCorridorLeftX = denseTwoHop ? baseCorridorLeftX - (laneSlot % 5) * 4 : baseCorridorLeftX;
-    const edgeCorridorRightX = denseTwoHop ? baseCorridorRightX + (laneSlot % 5) * 4 : baseCorridorRightX;
-    const corridorY = denseTwoHop
-      ? Math.round((laneStartY + (laneSlot / Math.max(1, rawTwoHopTargets.length - 1)) * denseCorridorSpan) * 10) / 10
-      : laneStartY + laneSlot * laneStepY;
-    const leftCtrlX = Math.round((sx + edgeCorridorLeftX) / 2);
-    const rightCtrlX = Math.round((edgeCorridorRightX + tx) / 2);
-    // 3-segment SVG path: left rise C -> strictly horizontal bridge L inside corridor -> right descent C
-    const d = `M ${sx} ${sy} C ${leftCtrlX} ${sy}, ${leftCtrlX} ${corridorY}, ${edgeCorridorLeftX} ${corridorY} L ${edgeCorridorRightX} ${corridorY} C ${rightCtrlX} ${corridorY}, ${rightCtrlX} ${ty}, ${tx} ${ty}`;
-    const labelOffset = ((laneSlot % 3) - 1) * 124;
-    const labelX = Math.round((baseCorridorLeftX + baseCorridorRightX) / 2 + labelOffset);
-    const labelY = corridorY;
-    const lat = findTwoHopLatency(latencies, route, landingNode.id, port, latencyIndex);
-    const latencyState = evaluateTwoHopLatencyState(lat, now, latencyFailed);
-    const suspended =
-      route.state === "temporarily-suspended" ||
-      isSuspensionActive(inventory.availability?.nodes[route.entryId], now) ||
-      isSuspensionActive(inventory.availability?.nodes[landingNode.id], now);
-    const binding = route.landingGroup;
-    const group = binding?.active ? landingGroups.get(landingNode.id) : undefined;
-    const groupReadyIds = isIpv4Split ? binding?.ipv4ReadyIds : binding?.primaryReadyIds;
-    const groupProbeDelays = group && route.enabled && route.state === "verified" && entryNode.runtime?.runtimeReady && !suspended
-      ? landingGroupPathSamples(pathsByRoute.get(route.id), route, group)
-        .filter((path) => path.alive && groupReadyIds?.includes(path.egressId) &&
-          !isSuspensionActive(inventory.availability?.nodes[path.egressId], now) &&
-          Number.isFinite(path.delayMs) && path.delayMs >= 0 && now - Date.parse(path.sampledAt) <= 60_000)
-        .map((path) => path.delayMs)
-      : undefined;
-    twoHopEdges.push({
-      id: `twohop:${route.id}:${landingNode.id}`,
-      route,
-      entryId: route.entryId,
-      landingId: landingNode.id,
-      isIpv4Split,
-      desiredEnabled: route.enabled,
-      entryReady: entryNode.runtime?.runtimeReady ?? false,
-      landingReady: landingNode.runtime?.runtimeReady ?? false,
-      suspended,
-      latencyState,
-      latencyMs: lat?.latencyMs,
-      checkedAt: lat?.checkedAt,
-      latency: lat,
-      groupProbeDelays,
-      latencyProbeKey: lat ? latencyKey(lat.entryId, lat.landingId, lat.port, lat.source, lat.address) : undefined,
-      corridorY,
-      corridorLeftX: edgeCorridorLeftX,
-      corridorRightX: edgeCorridorRightX,
-      d,
-      labelX,
-      labelY,
-    });
-  });
-
-  const corridor: TopologyCorridorSummary = {
-    dense: denseTwoHop,
-    tracksCollapsed,
-    summaryY: corridorSummaryY,
-    totalCount: twoHopEdges.length,
-    ...summarizeTwoHopEdges(twoHopEdges),
-  };
-
-  const twoHopGroups: TopologyTwoHopGroup[] = [];
-  if (denseTwoHop) {
-    const byLanding = new Map<string, TopologyTwoHopEdge[]>();
-    for (const edge of twoHopEdges) {
-      const bucket = byLanding.get(edge.landingId);
-      if (bucket) bucket.push(edge);
-      else byLanding.set(edge.landingId, [edge]);
-    }
-    const destinations = landings.filter((landing) => byLanding.has(landing.id));
-    // Up to 6 exits: each gets a spacious 26px full-width centered track with readable "Exit · N 条" pill.
-    // 7..12 exits: 14px track pitch with 2 alternating columns (28px same-column pill pitch, >=24px inter-column air).
-    const singleColumnLabels = destinations.length <= 6;
-    const groupColOffsets = singleColumnLabels ? [0] : [-94, 94];
-    const maxNamePx = singleColumnLabels ? 148 : 92;
-    const maxPillWidth = singleColumnLabels ? 224 : 164;
-    for (const [index, landing] of destinations.entries()) {
-      const edges = byLanding.get(landing.id)!;
-      const y =
-        destinations.length === 1
-          ? Math.round((laneStartY + denseCorridorSpan / 2) * 10) / 10
-          : Math.round((laneStartY + (denseCorridorSpan * index) / (destinations.length - 1)) * 10) / 10;
-      const trackLeftX = baseCorridorLeftX;
-      const trackRightX = destinations.length > 4 ? baseCorridorRightX + (index % 4) * 5 : baseCorridorRightX;
-      const ty = landing.y + 18;
-      const midX = (trackRightX + landing.x) / 2;
-      const branches = [...new Set(edges.map((edge) => edge.entryId))].map((id) => {
-        const entry = entryById.get(id)!;
-        const sx = entry.x + entry.width;
-        const sy = entry.y + 15;
-        const cx = (sx + trackLeftX) / 2;
-        return `M ${sx} ${sy} C ${cx} ${sy}, ${cx} ${y}, ${trackLeftX} ${y}`;
-      });
-      const shortName = truncateSvgText(nodeName(landing.id), maxNamePx, 10);
-      const labelText = `${shortName} · ${edges.length} 条`;
-      const pillWidth = Math.max(76, Math.min(maxPillWidth, Math.ceil(estimateSvgTextWidth(labelText, 10) + 22)));
-      twoHopGroups.push({
-        landingId: landing.id,
-        edges,
-        branches: branches.join(" "),
-        corridorY: y,
-        corridorLeftX: trackLeftX,
-        corridorRightX: baseCorridorRightX,
-        labelText,
-        pillWidth,
-        status: summarizeTwoHopEdges(edges),
-        d: `M ${trackLeftX} ${y} H ${trackRightX} C ${midX} ${y}, ${midX} ${ty}, ${landing.x} ${ty}`,
-        labelX: width / 2 + groupColOffsets[index % groupColOffsets.length],
-        labelY: y,
+      const lat = findTwoHopLatency(latencies, route, landingNode.id, target.port, latencyIndex);
+      const latencyState = evaluateTwoHopLatencyState(lat, now, latencyFailed);
+      const suspended =
+        route.state === "temporarily-suspended" ||
+        isSuspensionActive(inventory.availability?.nodes[route.entryId], now) ||
+        isSuspensionActive(inventory.availability?.nodes[landingNode.id], now);
+      const binding = route.landingGroup;
+      const group = binding?.active ? landingGroups.get(landingNode.id) : undefined;
+      const groupReadyIds = target.isIpv4Split ? binding?.ipv4ReadyIds : binding?.primaryReadyIds;
+      const groupProbeDelays = group && route.enabled && route.state === "verified" && entryNode.runtime?.runtimeReady && !suspended
+        ? landingGroupPathSamples(pathsByRoute.get(route.id), route, group)
+          .filter((path) => path.alive && groupReadyIds?.includes(path.egressId) &&
+            !isSuspensionActive(inventory.availability?.nodes[path.egressId], now) &&
+            Number.isFinite(path.delayMs) && path.delayMs >= 0 && now - Date.parse(path.sampledAt) <= 60_000)
+          .map((path) => path.delayMs)
+        : undefined;
+      twoHopEdges.push({
+        id: `twohop:${route.id}:${landingNode.id}`,
+        route,
+        entryId: route.entryId,
+        landingId: landingNode.id,
+        isIpv4Split: target.isIpv4Split,
+        desiredEnabled: route.enabled,
+        entryReady: entryNode.runtime?.runtimeReady ?? false,
+        landingReady: landingNode.runtime?.runtimeReady ?? false,
+        suspended,
+        latencyState,
+        latencyMs: lat?.latencyMs,
+        checkedAt: lat?.checkedAt,
+        latency: lat,
+        groupProbeDelays,
+        latencyProbeKey: lat ? latencyKey(lat.entryId, lat.landingId, lat.port, lat.source, lat.address) : undefined,
       });
     }
   }
@@ -1674,18 +1301,11 @@ export function buildTopologyModel(params: {
   }
 
   const entryPoolEdges: TopologyEntryPoolEdge[] = [];
-  let epIdx = 0;
   for (const [key, epRoutes] of entryPoolMap) {
     const [entryId, poolId] = key.split("::");
     const entryNode = entryById.get(entryId);
     const poolNode = poolById.get(poolId);
     if (!entryNode || !poolNode) continue;
-    const sx = entryNode.x + entryNode.width;
-    const sy = entryNode.y + entryNode.height / 2 + ((epIdx % 3) - 1) * 7;
-    const tx = poolNode.x;
-    const ty = poolNode.y + 22 + ((epIdx % 3) - 1) * 6;
-    const midX = Math.round((sx + tx) / 2);
-    const d = `M ${sx} ${sy} C ${midX} ${sy}, ${midX} ${ty}, ${tx} ${ty}`;
     const desiredEnabledCount = epRoutes.filter((r) => r.enabled).length;
     const admittedRelayCount = Math.max(0, ...epRoutes.map((r) => r.activeRelayIds?.length ?? r.activeRelays ?? 0));
     entryPoolEdges.push({
@@ -1697,114 +1317,17 @@ export function buildTopologyModel(params: {
       admittedRelayCount,
       blocked: desiredEnabledCount > 0 && admittedRelayCount === 0,
       entryReady: entryNode.runtime?.runtimeReady ?? false,
-      d,
-      labelX: midX,
-      labelY: Math.round((sy + ty) / 2) - 4,
-    });
-    epIdx++;
-  }
-
-  // Build Pool Member -> Fixed Landing full-path edges
-  const poolLandingEdges: TopologyPoolLandingEdge[] = [];
-  const memberOutgoingIndex = new Map<string, number>();
-  for (const path of allFullPaths) {
-    const poolNode = poolById.get(path.poolId);
-    const landingNode = landingById.get(path.egressId);
-    if (!poolNode || !landingNode) continue;
-    const memberSlot = poolNode.members.find((m) => m.nodeId === path.relayNodeId);
-    if (!memberSlot) continue;
-    const outKey = `${path.poolId}:${path.relayNodeId}`;
-    const idx = memberOutgoingIndex.get(outKey) ?? 0;
-    memberOutgoingIndex.set(outKey, idx + 1);
-    const sx = memberSlot.x + memberSlot.width;
-    const sy = memberSlot.y + memberSlot.height / 2;
-    const tx = landingNode.x;
-    const ty = landingNode.y + landingNode.height / 2 + ((idx % 3) - 1) * 8;
-    const midX = Math.round((sx + tx) / 2);
-    const d = `M ${sx} ${sy} C ${midX} ${sy}, ${midX} ${ty}, ${tx} ${ty}`;
-    poolLandingEdges.push({
-      id: path.id,
-      path,
-      d,
-      labelX: midX,
-      labelY: Math.round((sy + ty) / 2) - 4,
     });
   }
-
-  const bottomEntry = entries.length ? entries[entries.length - 1].y + entryH : topStartY + 80;
-  const bottomMiddle = middleCursorY > topStartY ? middleCursorY : topStartY + 80;
-  const bottomLanding = landings.length ? landings[landings.length - 1].y + landingH : topStartY + 80;
-  const height = Math.max(220, Math.max(bottomEntry, bottomMiddle, bottomLanding) + 24);
 
   return {
-    width,
-    height,
-    corridorBottomY,
-    columns: {
-      entryX: colEntryX,
-      poolX: colPoolX,
-      landingX: colLandingX,
-    },
-    corridor,
     entries,
     pools,
     landings,
     twoHopEdges,
-    twoHopGroups,
     entryPoolEdges,
-    poolLandingEdges,
     allFullPaths,
   };
-}
-
-export function isPathSelectedOrConnected(selection: TopologySelection, path: FullPathStatus): boolean {
-  if (!selection) return true;
-  switch (selection.kind) {
-    case "entry":
-      return path.entryId === selection.id;
-    case "pool":
-      return path.poolId === selection.id;
-    case "member":
-      return path.poolId === selection.poolId && path.relayNodeId === selection.nodeId;
-    case "landing":
-      return path.egressId === selection.id;
-    case "path":
-      return path.id === selection.id;
-    case "two-hop":
-      return false;
-  }
-}
-
-export function isTwoHopSelectedOrConnected(selection: TopologySelection, edge: TopologyTwoHopEdge): boolean {
-  if (!selection) return true;
-  switch (selection.kind) {
-    case "entry":
-      return edge.entryId === selection.id;
-    case "landing":
-      return edge.landingId === selection.id;
-    case "two-hop":
-      return edge.id === selection.id;
-    default:
-      return false;
-  }
-}
-
-export function isEntryPoolSelectedOrConnected(selection: TopologySelection, edge: TopologyEntryPoolEdge, allPaths: FullPathStatus[]): boolean {
-  if (!selection) return true;
-  switch (selection.kind) {
-    case "entry":
-      return edge.entryId === selection.id;
-    case "pool":
-      return edge.poolId === selection.id;
-    case "member":
-      return edge.poolId === selection.poolId;
-    case "landing":
-      return allPaths.some((p) => p.entryId === edge.entryId && p.poolId === edge.poolId && p.egressId === selection.id);
-    case "path":
-      return allPaths.some((p) => p.id === selection.id && p.entryId === edge.entryId && p.poolId === edge.poolId);
-    case "two-hop":
-      return false;
-  }
 }
 
 export type RouteReadinessState =
@@ -3115,7 +2638,6 @@ export function buildCorridorTopologyLayout(params: {
     latencies,
     now,
     latencyFailed,
-    filter: "all",
   });
   const attributableRoutesAll = new Map<string, Route>();
   const unattributableRouteIdsAll = new Set<string>();

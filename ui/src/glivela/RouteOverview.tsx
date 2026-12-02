@@ -504,7 +504,6 @@ export function RouteOverview({
         latencies,
         now,
         latencyFailed,
-        filter: "all",
       }),
     [inventory, names, latencies, now, latencyFailed],
   );
