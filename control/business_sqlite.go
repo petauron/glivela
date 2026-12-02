@@ -22,6 +22,7 @@ var errInvalidBusinessSQLite = errors.New("control: invalid SQLite business stor
 type businessSQLite struct {
 	db       *sql.DB
 	path     string
+	file     os.FileInfo
 	snapshot string
 	rows     businessRows
 }
@@ -125,7 +126,12 @@ func openBusinessSQLite(directory, keyPath string) (*businessSQLite, glivela.Imp
 		db.Close()
 		return nil, empty, errInvalidBusinessSQLite
 	}
-	b := &businessSQLite{db: db, path: dbPath}
+	info, err := sqliteBusinessFile(dbPath)
+	if err != nil {
+		db.Close()
+		return nil, empty, err
+	}
+	b := &businessSQLite{db: db, path: dbPath, file: info}
 	material, err := b.load()
 	if err != nil {
 		db.Close()
@@ -185,6 +191,11 @@ func (b *businessSQLite) load() (glivela.ImportMaterial, error) {
 }
 
 func (b *businessSQLite) save(next businessRows, accountingOnly bool) (bool, error) {
+	if b.file != nil {
+		if current, err := sqliteBusinessFile(b.path); err != nil || !os.SameFile(b.file, current) {
+			return false, errors.New("control: SQLite business file changed on disk")
+		}
+	}
 	changed := make(businessRows)
 	for id, raw := range next {
 		if !bytes.Equal(raw, b.rows[id]) {

@@ -23,11 +23,28 @@ import (
 
 func businessBytes(t *testing.T, s *Store) []byte {
 	t.Helper()
-	var raw []byte
-	if err := s.business.sqlite.db.QueryRow("SELECT payload FROM business_manifest WHERE id=1").Scan(&raw); err != nil {
+	rows, err := s.business.sqlite.db.Query("SELECT section, record_id, payload FROM business_records ORDER BY section, record_id")
+	if err != nil {
 		t.Fatal(err)
 	}
-	return raw
+	defer rows.Close()
+	var buf bytes.Buffer
+	for rows.Next() {
+		var section, id, payload string
+		if err := rows.Scan(&section, &id, &payload); err != nil {
+			t.Fatal(err)
+		}
+		buf.WriteString(section)
+		buf.WriteByte(0)
+		buf.WriteString(id)
+		buf.WriteByte(0)
+		buf.WriteString(payload)
+		buf.WriteByte('\n')
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }
 
 func TestOwnedResetCatchupRetainsSiteTimezoneAndDoesNotReplayCounters(t *testing.T) {
