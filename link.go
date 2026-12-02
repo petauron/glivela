@@ -61,15 +61,6 @@ func protocolLinkIdentity(link *url.URL, protocol ProtocolKind) string {
 	return Identity(link.User.Username())
 }
 
-func sameLinkIdentity(left, right string) bool {
-	a, err := parseVLESSLink(left)
-	if err != nil {
-		return false
-	}
-	b, err := parseVLESSLink(right)
-	return err == nil && a.Host == b.Host && a.User.Username() == b.User.Username() && sameRealityTransport(a, b)
-}
-
 func sameProtocolLinkIdentity(left, right string, protocol ProtocolKind) bool {
 	a, err := parseProtocolLink(left, protocol)
 	if err != nil {

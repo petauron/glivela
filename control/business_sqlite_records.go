@@ -3,7 +3,6 @@ package control
 import (
 	"encoding/json"
 	"errors"
-	"sort"
 	"strconv"
 
 	glivela "github.com/petauron/glivela"
@@ -270,18 +269,4 @@ func decodeBusinessRows(rows businessRows) (glivela.ImportMaterial, error) {
 		return material, invalid
 	}
 	return material, nil
-}
-
-func sortedBusinessRowKeys(rows businessRows) []businessRowKey {
-	keys := make([]businessRowKey, 0, len(rows))
-	for key := range rows {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].section == keys[j].section {
-			return keys[i].id < keys[j].id
-		}
-		return keys[i].section < keys[j].section
-	})
-	return keys
 }

@@ -404,9 +404,9 @@ type observationDriverFixture struct {
 	sample       *EntryTraffic
 }
 
-func (d *observationDriverFixture) observe(context.Context, Desired) (bool, *EntryTraffic) {
+func (d *observationDriverFixture) observe(context.Context, Desired) (bool, *EntryTraffic, *EntryObservatoryReport) {
 	d.observations++
-	return d.ready, d.sample
+	return d.ready, d.sample, nil
 }
 func TestNativeObservationSharesOnlyCurrentRound(t *testing.T) {
 	r, original := nativeFixture(t)

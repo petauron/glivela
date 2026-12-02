@@ -604,11 +604,6 @@ func (r *NativeRuntime) Inspect(ctx context.Context) (Observation, error) {
 	}); ok {
 		combined = true
 		observation.RuntimeReady, observation.Traffic, observation.Observatory = entry.observe(ctx, a)
-	} else if entry, ok := r.Driver.(interface {
-		observe(context.Context, Desired) (bool, *EntryTraffic)
-	}); ok {
-		combined = true
-		observation.RuntimeReady, observation.Traffic = entry.observe(ctx, a)
 	} else {
 		observation.RuntimeReady = r.Driver.Healthy(ctx, a) == nil
 	}

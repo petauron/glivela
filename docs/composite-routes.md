@@ -38,12 +38,10 @@ Repeated same-label combinations retain deterministic readable sequence marks.
 The UI keeps the existing compact React/shadcn controls and states these MVP
 constraints without promising the removed strict DNS behavior.
 
-Vastora owns schema 111, desired/applied authorization, atomic JSON deployment,
-dual verified leases, and snapshot filtering. Pin its dependency to the actual
-immutable Glivela commit before standalone CI/release; use only an external
-`go.work` during joint development, never a committed local-path fallback.
-Official Xray 26.7.28 already supports these routing/outbound settings. Native
-family policies may independently require the host's newer official core.
+Glivela's controller owns desired/applied authorization, SQLite business
+persistence (`business.sqlite`), atomic node deployment, and snapshot filtering.
+Official Xray releases bundled with Glivela support these routing, outbound,
+and native family-resolution settings.
 
 Configuration, UI, authority, subscription identity, quota, and opt-in official
 core lab tests are provided. CI's configuration gate invokes the pinned

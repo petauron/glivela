@@ -61,11 +61,6 @@ func measureRouteLatencyOnce(ctx context.Context, client LatencyClient) (bool, e
 	return true, err
 }
 
-func measureRouteLatency(ctx context.Context, client LatencyClient) error {
-	_, err := measureRouteLatencyOnce(ctx, client)
-	return err
-}
-
 // RunLatency polls bounded TCP latency probes on a landing/relay node using
 // the existing authenticated gRPC channel. Idle nodes with no assigned probes
 // perform no network dials.

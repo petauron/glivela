@@ -71,14 +71,7 @@ func transportCommand(parent context.Context, args []string, output io.Writer, a
 		return err
 	}
 	defer client.Close()
-	timeout := time.Minute
-	if action == "prepare" {
-		// The bundled core keeps idle DoH connections for five minutes.
-		// Wait for natural drainage before sampling; final-tail freshness
-		// remains independently limited to one minute by the runtime.
-		timeout = 6 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(parent, timeout)
+	ctx, cancel := context.WithTimeout(parent, time.Minute)
 	defer cancel()
 	driver := &control.NativeEntryDriver{SystemdDriver: installed, Directory: cfg.Directory}
 	driver.SetPublicPeerVerifier(client.VerifyPublicPeer)
@@ -95,17 +88,5 @@ func transportCommand(parent context.Context, args []string, output io.Writer, a
 		}
 		return json.NewEncoder(output).Encode(map[string]string{"status": "transport-applied-and-accounting-acknowledged"})
 	}
-	tail, err := runtime.PrepareTransportTail(ctx)
-	if err != nil {
-		return err
-	}
-	// The durable checkpoint remains on disk even if the response is lost.
-	// Retrying the command resends it, never invents zero or restarts the core.
-	if err := client.RecordTransportTail(ctx, tail); err != nil {
-		return err
-	}
-	if err := runtime.StopPreparedTransport(ctx); err != nil {
-		return err
-	}
-	return json.NewEncoder(output).Encode(map[string]string{"status": "final-counters-committed-worker-stopped"})
+	return errors.New("unsupported offline transport action")
 }

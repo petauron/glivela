@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -537,16 +536,6 @@ func TestSubscriptionOriginIsPrivateAndHasNoControlAuthority(t *testing.T) {
 	SubscriptionHandler(s).ServeHTTP(w, r)
 	if w.Code != 404 {
 		t.Fatal("forwarded account identity trusted")
-	}
-}
-
-func TestSubscriptionFixturesRemainValid(t *testing.T) {
-	s, _, _, _ := subscriptionFixture(t, true)
-	if err := s.business.material.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := json.Marshal(s.Business()); err != nil {
-		t.Fatal(err)
 	}
 }
 

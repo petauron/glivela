@@ -357,14 +357,6 @@ func (d SystemdDriver) landingInterface(plan landing.Plan) (string, error) {
 	return found, nil
 }
 
-func (d SystemdDriver) landingFirewall(plan landing.Plan) (landing.ServerFirewall, error) {
-	iface, err := d.landingInterface(plan)
-	if err != nil {
-		return landing.ServerFirewall{}, err
-	}
-	return plan.Firewall(d.WorkerUID, iface)
-}
-
 // Removal reconstructs only the exact retained policy on local interfaces.
 // Its old public address need not still be assigned: full table ownership and
 // rule readback remain mandatory, while activation still validates new binds.

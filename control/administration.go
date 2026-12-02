@@ -58,7 +58,6 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 			}
 		}
 	}
-	nodes := Handler(store)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.PeerCertificates) == 0 {
@@ -83,7 +82,7 @@ func controllerHandler(store *Store, administrators []string) (http.Handler, err
 				http.Error(w, "node is retired", http.StatusForbidden)
 				return
 			}
-			nodes.ServeHTTP(w, r)
+			http.Error(w, "node operation requires gRPC", http.StatusNotFound)
 			return
 		}
 		if !admin {

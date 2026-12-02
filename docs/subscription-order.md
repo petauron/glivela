@@ -12,7 +12,7 @@ to compare authorized entries with the account's publishable proxies.
 Names are display-only. Order is keyed by the existing native credential and
 protocol or route ID (historical client-chain IDs remain read-only compatible
 after client-side chain retirement). Saving changes only account presentation
-data in the existing encrypted `business.json`; it does not project node plans,
+data in the controller's `business.sqlite` database; it does not project node plans,
 advance account policy revisions, regenerate keys/tokens, edit routes or alter
 traffic. Consistent controller backups already contain this business file.
 
