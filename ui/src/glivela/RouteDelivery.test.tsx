@@ -231,7 +231,7 @@ describe("SubscriptionOrderEditor AbortController ownership & draft protection",
 
     // Update refreshToken while sort draft is dirty -> preserves draft, marks staleDueToDraft, does NOT refetch
     await act(async () => {
-      activeRoot?.render(
+      mount.rerender(
         <SubscriptionOrderEditor
           accountId="acct-1"
           active
@@ -306,7 +306,7 @@ describe("RouteWorkspace exact ID focus, stale selection clear, and detail hiera
       }
     });
     await act(async () => {
-      activeRoot?.render(
+      mount.rerender(
         <RouteWorkspace
           inventory={inv}
           names={names}
@@ -342,7 +342,7 @@ describe("RouteWorkspace exact ID focus, stale selection clear, and detail hiera
       ],
     });
     await act(async () => {
-      activeRoot?.render(
+      mount.rerender(
         <RouteWorkspace
           inventory={updatedInv}
           names={names}
@@ -1029,11 +1029,7 @@ describe("first-use sync, empty-subscription diagnosis, no-account gate, and dis
     );
 
     const unmountCurrent = () => {
-      if (activeRoot) {
-        act(() => activeRoot?.unmount());
-        activeRoot = null;
-      }
-      document.body.replaceChildren();
+      mount.unmount();
     };
 
     // 1. Zero accounts -> Routes primary header action directs straight to account creation instead of dead-end canvas

@@ -46,17 +46,27 @@ export function MockSelectControl({
   );
 }
 
+export type TestMountFn = {
+  (node: ReactNode): HTMLDivElement;
+  rerender(node: ReactNode): void;
+  unmount(): void;
+};
+
 export function createTestMount(options?: {
   clearLocalStorage?: boolean;
   useRealTimers?: boolean;
-}) {
+}): TestMountFn {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const activeRoots: Root[] = [];
-  afterEach(() => {
+  const unmountAll = () => {
     while (activeRoots.length > 0) {
       const root = activeRoots.pop();
       act(() => root?.unmount());
     }
+    document.body.replaceChildren();
+  };
+  afterEach(() => {
+    unmountAll();
     if (options?.clearLocalStorage) {
       window.localStorage.clear();
     }
@@ -65,10 +75,9 @@ export function createTestMount(options?: {
     }
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    document.body.replaceChildren();
   });
 
-  return function mount(node: ReactNode): HTMLDivElement {
+  const mount = ((node: ReactNode): HTMLDivElement => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -77,7 +86,14 @@ export function createTestMount(options?: {
       root.render(node);
     });
     return container;
+  }) as TestMountFn;
+
+  mount.rerender = (node: ReactNode) => {
+    activeRoots.at(-1)?.render(node);
   };
+  mount.unmount = unmountAll;
+
+  return mount;
 }
 
 export function makeCert(char: string): string {

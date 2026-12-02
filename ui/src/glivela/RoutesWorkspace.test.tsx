@@ -255,7 +255,7 @@ describe("Unified Routes Workspace (#250)", () => {
     // Accounts and authorized peers are present, without any existing forwarding routes.
     server = unifiedInventory({ routes: [], relayPools: [] });
     await act(async () => {
-      activeRoot?.render(<GlivelaControl key="with-accounts" standalone initialPage="routes" />);
+      mount.rerender(<GlivelaControl key="with-accounts" standalone initialPage="routes" />);
     });
     await flush();
 
@@ -929,7 +929,7 @@ describe("Unified Routes Workspace (#250)", () => {
 
     // 5. Read-only mode allows opening「管理落地」for inspection while keeping controls disabled
     await act(async () => {
-      activeRoot?.render(<GlivelaControl key="readonly-list" standalone initialPage="routes" initialRoutesView="list" readOnly />);
+      mount.rerender(<GlivelaControl key="readonly-list" standalone initialPage="routes" initialRoutesView="list" readOnly />);
     });
     await flush();
     await act(async () => container.querySelector<HTMLButtonElement>('tr[data-route-id="rt-prepared"] button.gl-route-landing-trigger')!.click());
