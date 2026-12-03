@@ -206,7 +206,7 @@ export function CreateAccount({ inventory, names, regions, now = Date.now(), dis
   }}><FieldGroup>
     <Field>
       <FieldLabel>名称<Input type={privacy.masked ? "password" : "text"} required value={name} disabled={disabled} placeholder="例如：家庭主账户" onChange={event => setName(event.target.value)} /></FieldLabel>
-      <FieldDescription>新账户有独立的订阅链接和用量记录。请填写便于辨识的正式名称，创建后当前不支持在线修改。</FieldDescription>
+      <FieldDescription>新账户有独立的订阅链接和用量记录，需在客户端重新导入。请填写便于辨识的正式名称，创建后当前不支持在线修改。</FieldDescription>
     </Field>
     {activeEndpoints.length === 0 ? (
       <div className="gl-rc-alerts" role="alert">
@@ -221,7 +221,7 @@ export function CreateAccount({ inventory, names, regions, now = Date.now(), dis
     ) : (
       <div className="gl-create-account-entries">
         <FieldLabel>选择单跳入口（必选，已选 {entries.length}/{activeEndpoints.length}）</FieldLabel>
-        <FieldDescription>勾选入口会授权此账户的单跳代理，优先选择已就绪的入口。保存后在账户页核对实际可发布的节点，再复制链接并在客户端试连。</FieldDescription>
+        <FieldDescription>勾选入口会授权此账户的单跳代理（创建后不能更改），优先选择已就绪的入口。保存后在账户页核对实际可发布的节点，再复制链接并在客户端试连。</FieldDescription>
         {recommended && entries.length === 0 ? (
           <Button type="button" variant="outline" disabled={disabled} onClick={() => {
             recommendedInput.current?.focus();

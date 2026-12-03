@@ -372,12 +372,22 @@ export function AccountWorkspace({
         {singleHopGuide && inventory.accounts.length ? (
           <section className="gl-message" aria-label="单跳订阅引导">
             <h2 ref={guideHeadingRef} tabIndex={-1}>单跳订阅</h2>
-            <p>单跳由同一台入口接入和出网。可以继续使用已授权入口的订阅，也可以创建独立账户。</p>
+            <p>单跳由同一台入口接入和出网。可查看现有账户已授权入口的订阅，或新增独立账户。</p>
             {inventory.accounts.length > 1 ? (
               <SelectControl aria-label="选择现有订阅账户" value={guideAccount?.account.id ?? ""}
                 onValueChange={setGuideAccountId} placeholder="选择账户"
                 options={inventory.accounts.map(({ account }) => ({ value: account.id, label: accountLabelFor(account.id) }))}/>
             ) : null}
+            {guideAccount ? (
+              <p>
+                {Array.isArray(guideAccount.entryIds)
+                  ? guideAccount.entryIds.length > 0
+                    ? `当前所选账户已授权 ${guideAccount.entryIds.length} 个单跳入口，可点击「查看现有订阅」核对完整入口与发布状态。`
+                    : "当前所选账户暂无已授权的单跳入口（0 个），订阅不包含单跳节点；仍可查看现有订阅状态。"
+                  : "当前接口未返回已授权入口列表，可点击「查看现有订阅」核对。"}
+              </p>
+            ) : null}
+            <p>现有账户不能更改已授权的单跳入口。新增独立账户会生成新链接，需在客户端重新导入。原账户及用量保留。</p>
             <div className="gl-overview-actions">
               <Button type="button" disabled={!guideAccount}
                 onClick={() => guideAccount && onOpenSubscriptionStatus(guideAccount.account.id)}>查看现有订阅</Button>
@@ -645,12 +655,23 @@ export function AccountWorkspace({
                 </div>
               )}
 
-              {current.entryIds?.length ? (
-                <details className="gl-context-details gl-native-entries">
-                  <summary>
-                    <strong>单跳入口发布状态</strong>
-                    <span>{current.entryIds.length} 个已授权入口</span>
-                  </summary>
+              <details className="gl-context-details gl-native-entries" open>
+                <summary>
+                  <strong>单跳入口发布状态</strong>
+                  <span>
+                    {Array.isArray(current.entryIds)
+                      ? `${current.entryIds.length} 个已授权入口（不可修改）`
+                      : "已授权入口列表未返回（不可修改）"}
+                  </span>
+                </summary>
+                <p className="gl-context-copy">
+                  {Array.isArray(current.entryIds)
+                    ? current.entryIds.length === 0
+                      ? "当前账户暂无已授权单跳入口（0 个），且无法向原账户补加；如需使用单跳入口，请新增独立账户。"
+                      : "已授权入口在创建时确定，不能更改；如需使用其他入口，请新增独立账户。"
+                    : "当前接口未返回已授权入口列表；已授权入口在创建时确定，不能更改。"}
+                </p>
+                {current.entryIds?.length ? (
                   <ul className="gl-overview-route-list" aria-label="本账户的单跳入口发布状态">
                     {current.entryIds.map((entryId) => (
                       <li className="gl-overview-route-row" key={entryId}>
@@ -660,8 +681,8 @@ export function AccountWorkspace({
                       </li>
                     ))}
                   </ul>
-                </details>
-              ) : null}
+                ) : null}
+              </details>
 
               {trackedPublishChecks.length > 0 ? (
                 <ul className="gl-sub-tracked-list" aria-label="目标线路的订阅发布核对">
@@ -767,12 +788,13 @@ export function AccountWorkspace({
           />
 
           <section className="gl-account-editor">
+            <h3>额度与启停配置</h3>
             <label className="gl-readonly-field">
               账户名称
               <Input readOnly value={privacy.masked ? accountLabelFor(current.account.id) : current.account.displayName} title="当前接口不支持在线修改账户名称" />
             </label>
             <p className="gl-context-copy gl-account-rename-note">
-              当前暂不支持在线修改账户名称（标识：<code>{privacy.identifier(current.account.id)}</code>）。新建账户属于独立身份，会生成新的订阅链接与独立用量账本，不会迁移原账户链接、额度计数或历史记录。
+              此表单仅调整额度、到期与启停，不支持在线修改账户名称（标识：<code>{privacy.identifier(current.account.id)}</code>）或更改已授权入口。新建账户属于独立身份，会生成新的订阅链接与独立用量账本，不会迁移原账户链接、额度计数或历史记录。
             </p>
             <PlanEditor
               key={`${current.account.id}/${current.account.desiredRevision}`}
