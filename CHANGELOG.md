@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/petauron/glivela/compare/v0.12.0...v0.12.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **ui:** clarify subscription publication and route diagnostics ([#333](https://github.com/petauron/glivela/issues/333)) ([b17b212](https://github.com/petauron/glivela/commit/b17b212973acc4b6095d6fa5b79314fd14d47be6)), closes [#332](https://github.com/petauron/glivela/issues/332)
+
 ## [0.12.0](https://github.com/petauron/glivela/compare/v0.11.0...v0.12.0) (2026-12-01)
 
 
