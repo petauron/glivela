@@ -352,6 +352,107 @@ describe("Unified Routes Workspace (#250)", () => {
     expect(document.activeElement).toBe(shortcut);
   });
 
+  it("clarifies immutable single-hop entries before creating an independent account and distinguishes zero vs missing entryIds across guide, detail, draft, and read-only states", async () => {
+    const server = unifiedInventory({
+      accounts: [
+        makeAccount("acct-one", "单入口账户", { desiredRevision: "5", entryIds: ["entry-a"] }),
+        makeAccount("acct-zero", "零入口账户", { desiredRevision: "3", entryIds: [] }),
+        makeAccount("acct-legacy", "旧接口账户", { desiredRevision: "2" }),
+      ],
+      routes: [],
+      relayPools: [],
+    });
+    let linkReads = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const op = String(url).split("/v1/admin/")[1];
+      if (op === "business") return jsonRes(structuredClone(server));
+      if (op === "account-subscription") linkReads++;
+      if (op === "subscription-order") return jsonRes({ revision: "5", inventory: "native/vless/entry-a", available: true, items: [{ id: "native/vless/entry-a", entryId: "entry-a", name: "上海入口", kind: "native", protocol: "vless" }] });
+      if (op === "route-latencies") return jsonRes({ latencies: [] });
+      if (op === "network-optimization") return jsonRes({ nodes: [] });
+      if (op === "ip-quality") return jsonRes({ targets: [], checks: [] });
+      return jsonRes({ ok: true });
+    }));
+
+    const container = mount(<GlivelaControl standalone initialPage="routes" />);
+    await flush();
+
+    const openSingleHopGuide = async () => {
+      await act(async () => findNavButton(container, "线路").click());
+      await act(async () => findButtonByText(container.querySelector(".gl-page-actions")!, "新增线路").click());
+      await act(async () => findButtonByText(document.body, "单跳 · 一台节点").click());
+      await flush();
+    };
+
+    await openSingleHopGuide();
+    const guide = container.querySelector<HTMLElement>('[aria-label="单跳订阅引导"]')!;
+    const createBtn = findButtonByText(guide, "新增独立账户");
+    const noticeText = "现有账户不能更改已授权的单跳入口。新增独立账户会生成新链接，需在客户端重新导入。原账户及用量保留。";
+    const noticeEl = [...guide.querySelectorAll("p")].find((p) => p.textContent?.includes(noticeText));
+    expect(noticeEl).toBeTruthy();
+    expect(Boolean(noticeEl!.compareDocumentPosition(createBtn) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    // Selecting accounts in the guide distinguishes authorized count, zero entries, and missing entryIds without dumping raw entry IDs
+    const guideSelect = guide.querySelector<HTMLSelectElement>('select[aria-label="选择现有订阅账户"]')!;
+    await act(async () => setSelectValue(guideSelect, "acct-one"));
+    expect(guide.textContent).toContain("已授权 1 个单跳入口");
+    expect(guide.textContent).not.toContain("entry-a");
+
+    await act(async () => setSelectValue(guideSelect, "acct-zero"));
+    expect(guide.textContent).toContain("暂无已授权的单跳入口（0 个）");
+
+    await act(async () => setSelectValue(guideSelect, "acct-legacy"));
+    expect(guide.textContent).toContain("当前接口未返回已授权入口列表");
+
+    // Independent account dialog also states client re-import
+    await act(async () => createBtn.click());
+    const createDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(createDialog.textContent).toContain("需在客户端重新导入");
+    await act(async () => createDialog.querySelector<HTMLButtonElement>('[data-slot="sheet-close"]')!.click());
+
+    // View zero-entry account subscription status -> always shows .gl-native-entries with explicit zero-entry notice and quota-scoped editor
+    await act(async () => setSelectValue(guideSelect, "acct-zero"));
+    await act(async () => findButtonByText(guide, "查看现有订阅").click());
+    await flush();
+    expect(linkReads).toBe(0);
+    const nativeDetails = container.querySelector<HTMLDetailsElement>('[aria-label="账户详情"] .gl-native-entries')!;
+    expect(nativeDetails).not.toBeNull();
+    expect(nativeDetails.open).toBe(true);
+    expect(nativeDetails.textContent).toContain("0 个已授权入口（不可修改）");
+    expect(nativeDetails.textContent).toContain("无法向原账户补加");
+    const editor = container.querySelector<HTMLElement>(".gl-account-editor")!;
+    expect(editor.querySelector("h3")?.textContent).toBe("额度与启停配置");
+    expect(editor.textContent).toContain("更改已授权入口");
+
+    // Legacy account (missing entryIds) distinguishes missing list from zero entries
+    await act(async () => findButtonByText(container.querySelector('tr[data-account-id="acct-legacy"]')!, "查看订阅状态").click());
+    await flush();
+    expect(container.querySelector('[aria-label="账户详情"] .gl-native-entries')?.textContent).toContain("已授权入口列表未返回（不可修改）");
+
+    // Authorized account shows entry list and preserves draft protection on guide's 新增独立账户
+    await act(async () => findButtonByText(container.querySelector('tr[data-account-id="acct-one"]')!, "编辑配置").click());
+    await flush();
+    const oneDetails = container.querySelector<HTMLElement>('[aria-label="账户详情"] .gl-native-entries')!;
+    expect(oneDetails.textContent).toContain("1 个已授权入口（不可修改）");
+    expect(oneDetails.textContent).toContain("上海入口");
+    const quotaInput = container.querySelector<HTMLInputElement>('.gl-account-editor input[inputmode="decimal"]')!;
+    await act(async () => setInputValue(quotaInput, "50"));
+    await openSingleHopGuide();
+    const draftGuide = container.querySelector<HTMLElement>('[aria-label="单跳订阅引导"]')!;
+    expect(findButtonByText(draftGuide, "新增独立账户").disabled).toBe(true);
+    expect(draftGuide.textContent).toContain("请先在现有账户保存或放弃更改");
+    expect(linkReads).toBe(0);
+
+    // Read-only mode keeps 查看现有订阅 available while disabling 新增独立账户 and 查看订阅链接
+    await act(async () => {
+      mount.rerender(<GlivelaControl key="readonly-single-hop" standalone initialPage="accounts" readOnly />);
+    });
+    await flush();
+    expect(findButtonByText(container.querySelector('[aria-label="订阅访问"]')!, "查看订阅链接").disabled).toBe(true);
+    expect(container.querySelector('[aria-label="账户详情"] .gl-native-entries')?.textContent).toContain("1 个已授权入口（不可修改）");
+    expect(linkReads).toBe(0);
+  });
+
   it("preserves list search, filter, and selected detail across view switches, aborts link-speeds when leaving list, and suppresses hidden inspector overlay", async () => {
     const server = unifiedInventory();
     const linkSpeedSignals: AbortSignal[] = [];
