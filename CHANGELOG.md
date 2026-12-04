@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.2](https://github.com/petauron/glivela/compare/v0.12.1...v0.12.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* clarify single-hop subscription entry authorization ([#345](https://github.com/petauron/glivela/issues/345)) ([4f713fc](https://github.com/petauron/glivela/commit/4f713fc10e3fb1a74d1008580eea9bb6cae0813e))
+
 ## [0.12.1](https://github.com/petauron/glivela/compare/v0.12.0...v0.12.1) (2026-12-03)
 
 
